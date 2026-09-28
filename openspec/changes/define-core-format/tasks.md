@@ -2,9 +2,11 @@
 
 ## 1. Workspace scaffolding
 
-- [ ] 1.1 Create the Cargo workspace with `crates/klenba-core`, `crates/klenba-server` and `crates/klenba-client` (server and client as skeletons depending on core, edition 2024), plus a Rust `.gitignore`; verify `cargo build --workspace` succeeds
+- [ ] 1.1 Create the Cargo workspace with `crates/klenba-core`, `crates/klenba-server` and `crates/klenba-client` (server and client as skeletons depending on core, edition 2024), plus a Rust `.gitignore`, and set `[profile.dev.package."*"] opt-level = 3` so dependencies such as Argon2 and BLAKE3 run optimised in tests; verify `cargo build --workspace` succeeds
 - [ ] 1.2 Pin the toolchain with `rust-toolchain.toml` and configure `rustfmt` and `clippy` (deny warnings in CI mode); verify `cargo fmt --check` and `cargo clippy --workspace -- -D warnings` pass
 - [ ] 1.3 Enforce that `klenba-core` has no I/O dependencies (no filesystem, network, database or async runtime crates) and forbids `unsafe`; verify with `#![forbid(unsafe_code)]` and a dependency review noted in the crate README
+- [ ] 1.4 Add a Forgejo Actions workflow at `.forgejo/workflows/ci.yml` that runs `cargo fmt --check`, `cargo clippy --workspace -- -D warnings` and `cargo test --workspace` on every push and pull request, inside the official `rust` container image with the toolchain from `rust-toolchain.toml`, using no third-party actions beyond checkout and a `runs-on` label that matches the registered runners; verify a pushed commit shows a green run on the forge
+- [ ] 1.5 Add a `cargo-deny` configuration that fails on security advisories, disallowed licenses and dependency sources other than crates.io, and run `cargo deny check` as a step in the CI workflow; verify it passes locally and in the CI run
 
 ## 2. Core primitives and format document
 
