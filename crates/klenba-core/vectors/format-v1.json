@@ -1,0 +1,203 @@
+{
+  "about": "Fixed inputs and the exact bytes klenba format version 1 produces. Hex is lowercase. See docs/format.md.",
+  "chunking": {
+    "chunk_ids": [
+      {
+        "id": "ddb4acb25e5dbd3cb1476eef6a28d880be26a948f74b3dc63d07e790798f2170",
+        "plaintext": "68656c6c6f2c206b6c656e6261"
+      },
+      {
+        "id": "5a4bb33c7cf992418e0356890f465e01abccfc8c0d211aebb4eb60fd3116eda4",
+        "plaintext": ""
+      }
+    ],
+    "chunks": [
+      {
+        "id": "29e891579e5d6ee38824e8030758603fc57a5f8cce18ab9a5b0b0034cfbdc475",
+        "len": 2231792,
+        "offset": 0
+      },
+      {
+        "id": "b90c4a4ce3d53b54ce1bb89a10e8545c9bdb1da81297ba49dc698e5b3de4cdca",
+        "len": 3520670,
+        "offset": 2231792
+      },
+      {
+        "id": "66ffd12e21d87c8c3f03f87412ab8732818ce44ce64950d131d43b190c80f09f",
+        "len": 2159306,
+        "offset": 5752462
+      },
+      {
+        "id": "9468bc5b6869ddb31d73be557f568455f5c4dee8684369d21fcf187d2cd83db0",
+        "len": 2253699,
+        "offset": 7911768
+      },
+      {
+        "id": "2182dc0beec01bf6d10fb3494bc1edf0b4509345f9dbf4f966efdd884beea40f",
+        "len": 2418679,
+        "offset": 10165467
+      }
+    ],
+    "gear_table_first_4": [
+      "37ecc499d10a07e3",
+      "3b67db6ebd2ad13f",
+      "923cfc4ca17e6482",
+      "bb86081a82158c33"
+    ],
+    "gear_table_last": "a680ac69efea543a",
+    "input": "first 12584146 bytes of the BLAKE3 XOF of \"klenba chunking test input\"",
+    "namespace_key": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+  },
+  "envelope": [
+    {
+      "associated_data": "0101c0c1c2c3c4c5c6c7c8c9cacbcccdcecf0f6b6c656e62612f6368756e6b2f76310102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "context": {
+        "chunk_id": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+        "purpose": "chunk"
+      },
+      "envelope": "0101c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7aa413a76e931c8c3b94d7fde42f908fda7458843e70a09cfc688eff6",
+      "key": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "key_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "nonce": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7",
+      "plaintext": "6b6c656e6261206368756e6b"
+    },
+    {
+      "associated_data": "0101c0c1c2c3c4c5c6c7c8c9cacbcccdcecf0e6b6c656e62612f6d6574612f7631101112131415161718191a1b1c1d1e1f303132333435363738393a3b3c3d3e3f0000000000000007",
+      "context": {
+        "entry_id": "303132333435363738393a3b3c3d3e3f",
+        "namespace_id": "101112131415161718191a1b1c1d1e1f",
+        "purpose": "metadata",
+        "rev": 7
+      },
+      "envelope": "0101c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7aa413a76e931c8cdb44c70d11d8aea5ae6558640542df7e2b115c7668b200f",
+      "key": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "key_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "nonce": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7",
+      "plaintext": "6b6c656e6261206d65746164617461"
+    },
+    {
+      "associated_data": "0101c0c1c2c3c4c5c6c7c8c9cacbcccdcecf0e6b6c656e62612f777261702f763103505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+      "context": {
+        "key_id": "606162636465666768696a6b6c6d6e6f",
+        "kind": 3,
+        "owner": "505152535455565758595a5b5c5d5e5f",
+        "purpose": "wrapped_key"
+      },
+      "envelope": "0101c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7b15c2d6bff259ed7a9416bce0083f5168418154bef84f92f5371d77ba2eaacb324b5385220078980dd7263cf922c2dc1",
+      "key": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "key_id": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "nonce": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7",
+      "plaintext": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f"
+    }
+  ],
+  "format_version": 1,
+  "key_bundle": {
+    "cbor": "a7617601676b657970616972a3666b65795f69645008090a0b0c0d0e0f10111213141516176a7075626c69635f6b65795820090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627286f777261707065645f70726976617465585adddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd67757365725f6964500102030405060708090a0b0c0d0e0f106870617373776f7264a66170016174026473616c7450030405060708090a0b0c0d0e0f101112656d5f6b6962194c00666b65795f6964500405060708090a0b0c0d0e0f101112136e777261707065645f6d6173746572585aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa687265636f76657279a2666b65795f69645005060708090a0b0c0d0e0f10111213146e777261707065645f6d6173746572585abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb6d6d61737465725f6b65795f69645002030405060708090a0b0c0d0e0f10116e6e616d6573706163655f6b65797381a3666b65795f6964500708090a0b0c0d0e0f101112131415166777726170706564585acccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc6c6e616d6573706163655f696450060708090a0b0c0d0e0f101112131415",
+    "description": "user_id, master_key_id, salt, key IDs and public key count up from 01..09 as 16/32-byte sequences; wrapped keys are 90 bytes of aa, bb, cc, dd; Argon2 parameters are the minimum (19456 KiB, 2, 1)"
+  },
+  "metadata": [
+    {
+      "cbor": "a5646b696e646466696c65646e616d6569524541444d452e6d646473697a651904d2686d74696d655f6e731b17f789599e754d156a65786563757461626c65f5",
+      "entry_id": "303132333435363738393a3b3c3d3e3f",
+      "envelope": "0101202122232425262728292a2b2c2d2e2fd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e708dc11afb74d3dd3e2afc8d5c4949e1209e4ebeb7e92e243e9eb86b9b848d84741353d63d0eaa2968a23faffc6dc46a0589e43001a6a0fb16f64cef02f40581039d068343b985f1b0b65c20de5771cd6",
+      "executable": true,
+      "kind": "file",
+      "mtime_ns": 1727000000123456789,
+      "name": "README.md",
+      "nonce": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7",
+      "rev": 3,
+      "size": 1234
+    },
+    {
+      "cbor": "a5646b696e6463646972646e616d656650686f746f736473697a6500686d74696d655f6e73206a65786563757461626c65f4",
+      "entry_id": "303132333435363738393a3b3c3d3e3f",
+      "envelope": "0101202122232425262728292a2b2c2d2e2fd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e708dc11afb74d3ad1e2b1c9dfcb98961130dec1de55acc31eedf587cab95fc93728820a60d7a3a596ad28ea91a54aad95a31f95040814a63715fb0c2c6b9eba5aa5ac",
+      "executable": false,
+      "kind": "dir",
+      "mtime_ns": -1,
+      "name": "Photos",
+      "nonce": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7",
+      "rev": 3,
+      "size": 0
+    }
+  ],
+  "name_tag": [
+    {
+      "name": "README.md",
+      "name_tag": "c7525e43927d27898af5f231991355b31b2fb348e1d939d949a60ea5faa43674",
+      "normalized": "readme.md",
+      "parent_id": "00000000000000000000000000000000"
+    },
+    {
+      "name": "readme.md",
+      "name_tag": "c7525e43927d27898af5f231991355b31b2fb348e1d939d949a60ea5faa43674",
+      "normalized": "readme.md",
+      "parent_id": "00000000000000000000000000000000"
+    },
+    {
+      "name": "README.md",
+      "name_tag": "b6671e27482185026fa218c275d332d3be2232e869c3a8686d63c267112d02a7",
+      "normalized": "readme.md",
+      "parent_id": "909192939495969798999a9b9c9d9e9f"
+    },
+    {
+      "name": "Straße",
+      "name_tag": "4b1bd5da9b03eb1894d8558b4de1b237aef8aaaf568c8600d2593dd5e80362a4",
+      "normalized": "strasse",
+      "parent_id": "909192939495969798999a9b9c9d9e9f"
+    },
+    {
+      "name": "café",
+      "name_tag": "4807b6feb0a40ed70ce6201dac6b16d91e6a5eaf69ca690176b2983ccafa4baa",
+      "normalized": "café",
+      "parent_id": "909192939495969798999a9b9c9d9e9f"
+    }
+  ],
+  "namespace_subkeys": {
+    "content": "7cabf1b6a14c5d86bc6359555519d984f64109e066013382933dfbf1e7ed5857",
+    "dedup": "3def9768cf00604d854b970d5c474640fd8624c3e05cfc848245e65b67be0eb5",
+    "key_id": "202122232425262728292a2b2c2d2e2f",
+    "metadata": "6658407fba1518a69ed2513fac2861569fe40241af5d04776566ab3a3e3abb08",
+    "name_tag": "7b14e5e822c43a0ba2126e68ed06ddf7318e533daed840173e80c600e953ab06",
+    "namespace_id": "101112131415161718191a1b1c1d1e1f",
+    "namespace_key": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+  },
+  "password": [
+    {
+      "auth_key": "c5e25422bd5757bbd75a8bd43b73e25c19aa67cce959f8b8b9ff56d2dbe00e07",
+      "iterations": 2,
+      "kek": "e1dca21ed790f53146f287aebdb73d537c565184fbf0fd6ff1547c84bded4f94",
+      "memory_kib": 19456,
+      "parallelism": 1,
+      "password": "correct horse battery staple",
+      "salt": "000102030405060708090a0b0c0d0e0f"
+    },
+    {
+      "auth_key": "18bf05c86de888faa3e5ab27a4267d8ca91fe9e8e1835d2d3fcee1dbedfb6d97",
+      "iterations": 3,
+      "kek": "19ea838b31714f7f71eab0b0de3a083324088bbba4221c83f61ca526023c19a2",
+      "memory_kib": 65536,
+      "parallelism": 4,
+      "password": "pässwörd",
+      "salt": "000102030405060708090a0b0c0d0e0f"
+    }
+  ],
+  "recovery_key": [
+    {
+      "auth_key": "e271a86ee723023abc599dac9c20e25a23ec0ce6a16c20fedf55c14700a52e10",
+      "entropy": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+      "kek": "90920b868dfa655795d8bd1096b9c897a2c3a0b5a07488dd3fd6377b079c2d4a",
+      "words": "legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+    },
+    {
+      "auth_key": "4ca1198a5af7b1fd72672b479d5f220280446ea81d44b2d97f98f31cae7d5512",
+      "entropy": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "kek": "a88180023b5460b8702707813bfa2cfc9744a58e9405f5ac8172eedd3e6f1021",
+      "words": "letter army path animal flash duck captain course merit good glove busy animal sing exact naive notable rubber chapter cry right excite kidney utility"
+    }
+  ],
+  "x25519": {
+    "private_key": "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+    "public_key": "4d27bcee3135c4944b28d27dd809b07be10c35160d20131caa7e85575498d07c"
+  }
+}

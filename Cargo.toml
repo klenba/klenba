@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+klenba-core = { path = "crates/klenba-core" }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Optimise dependencies (Argon2, BLAKE3, ChaCha20) even in dev and test builds so
+# the crypto-heavy test suite stays fast; our own code stays unoptimised for debugging.
+[profile.dev.package."*"]
+opt-level = 3

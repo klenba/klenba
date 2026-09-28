@@ -15,7 +15,11 @@ When an account is created, the client SHALL generate, from a cryptographically 
 
 #### Scenario: Complete key bundle is produced
 - **WHEN** an account is created
-- **THEN** the result contains the recovery key (to show to the user once) and a key bundle holding: the password salt and parameters, the password auth verifier input, the recovery auth verifier input, the master key wrapped by the password KEK, the master key wrapped by the recovery KEK, the namespace key wrapped by the master key, the X25519 private key wrapped by the master key, and the X25519 public key in plaintext
+- **THEN** the result contains the recovery key (to show to the user once), the password auth key and the recovery auth key (to send to the server once so it can store verifiers), and a key bundle holding: the password salt and parameters, the master key wrapped by the password KEK, the master key wrapped by the recovery KEK, the namespace key wrapped by the master key, the X25519 private key wrapped by the master key, and the X25519 public key in plaintext
+
+#### Scenario: Bundle holds no auth keys
+- **WHEN** a key bundle is encoded for storage on the server
+- **THEN** it contains neither the password auth key nor the recovery auth key
 
 ### Requirement: Password key derivation
 The client SHALL stretch the password with Argon2id using a per-user random 16-byte salt and per-user parameters, and SHALL derive two distinct 32-byte keys from the result with HKDF-SHA256 under distinct labels: a password auth key and a password key-encryption key (KEK). The password auth key SHALL NOT be usable to unwrap any key.

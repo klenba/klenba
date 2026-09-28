@@ -7,11 +7,11 @@ Defines the single versioned ciphertext format used for every encrypted object i
 ## ADDED Requirements
 
 ### Requirement: Envelope layout
-Every ciphertext SHALL be encoded as: 1 byte format version, 1 byte algorithm, 16 bytes `key_id`, 24 bytes nonce, then the ciphertext followed by a 16-byte authentication tag. Format version 1 is `0x01`. Algorithm `0x01` is XChaCha20-Poly1305. The envelope overhead SHALL be exactly 57 bytes.
+Every ciphertext SHALL be encoded as: 1 byte format version, 1 byte algorithm, 16 bytes `key_id`, 24 bytes nonce, then the ciphertext followed by a 16-byte authentication tag. Format version 1 is `0x01`. Algorithm `0x01` is XChaCha20-Poly1305. The envelope overhead SHALL be exactly 58 bytes.
 
 #### Scenario: Envelope size
 - **WHEN** a plaintext of n bytes is encrypted
-- **THEN** the envelope is exactly n + 57 bytes long
+- **THEN** the envelope is exactly n + 58 bytes long
 
 #### Scenario: Key is identified
 - **WHEN** an envelope is parsed
@@ -51,7 +51,7 @@ Decryption SHALL fail, returning no plaintext, if the key is wrong, if the envel
 
 #### Scenario: Tampered byte
 - **WHEN** any single byte of an envelope is changed
-- **THEN** decryption fails with an integrity error
+- **THEN** decryption fails: with an unsupported version or algorithm error for the first two bytes, a key mismatch error for the `key_id` bytes, and an integrity error for the nonce, ciphertext or tag
 
 #### Scenario: Wrong key
 - **WHEN** an envelope is decrypted with a different key
@@ -62,12 +62,12 @@ Decryption SHALL fail, returning no plaintext, if the key is wrong, if the envel
 - **THEN** decryption fails with a key mismatch error without attempting decryption
 
 ### Requirement: Unknown and malformed envelopes
-Readers SHALL reject envelopes with an unknown format version or algorithm, and envelopes shorter than 57 bytes, with an error distinct from an integrity failure.
+Readers SHALL reject envelopes with an unknown format version or algorithm, and envelopes shorter than 58 bytes, with an error distinct from an integrity failure.
 
 #### Scenario: Future version
 - **WHEN** an envelope with version `0x02` is read by a version-1 reader
 - **THEN** it is rejected as an unsupported version
 
 #### Scenario: Truncated envelope
-- **WHEN** an envelope of fewer than 57 bytes is read
+- **WHEN** an envelope of fewer than 58 bytes is read
 - **THEN** it is rejected as malformed
