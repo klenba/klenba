@@ -9,6 +9,10 @@ Defines how the client judges a new password. The server stores material that al
 ### Requirement: Strength floor
 Every new password (at signup, when changing the password, and when recovering) SHALL be estimated with the zxcvbn algorithm and refused unless it scores at least 3 of 4. Existing passwords entered at login SHALL NOT be checked.
 
+#### Scenario: Words joined with separators
+- **WHEN** a user chooses `margaret-files-2026`, which zxcvbn alone rates as strong because it treats the dashes as random characters
+- **THEN** it is refused, with an explanation that it is made of common words, names or numbers joined together
+
 #### Scenario: Common password
 - **WHEN** a user chooses `password123` at signup
 - **THEN** it is refused
@@ -24,6 +28,17 @@ Every new password (at signup, when changing the password, and when recovering) 
 #### Scenario: Login is not judged
 - **WHEN** a user logs in with an existing password that would now be refused
 - **THEN** the login proceeds normally
+
+### Requirement: Joined words are judged as words
+Because zxcvbn treats separators between words as random characters, a password containing separators (anything other than letters and digits) SHALL also be estimated with its separators removed, and as its separated pieces guessed one after another: the product of each piece's estimated guesses, times 10 for the choice of separator. The password SHALL be refused if either estimate is below 10^8 guesses, the lower bound of score 3.
+
+#### Scenario: Name, word and year
+- **WHEN** a user chooses `red fox 1984`
+- **THEN** it is refused
+
+#### Scenario: Random words still pass
+- **WHEN** a user chooses `gravel-tulip-ferment-quasar`
+- **THEN** it is accepted
 
 ### Requirement: Known words count against a password
 The estimate SHALL treat the username, the server's hostname and the word `klenba` as known words, so passwords built from them score as if an attacker guessed them first.

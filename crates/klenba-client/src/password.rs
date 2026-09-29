@@ -11,11 +11,22 @@ use zxcvbn::{Score, zxcvbn};
 /// offline slow-hash attack".
 pub const MIN_SCORE: Score = Score::Three;
 
+/// The guesses score 3 starts at, for the estimates zxcvbn does not score itself.
+pub const MIN_GUESSES: f64 = 1e8;
+
+/// How many separators an attacker tries between pieces: space, `-`, `.`, `_` and a few more.
+const SEPARATOR_CHOICES: f64 = 10.0;
+
 pub const PASSPHRASE_ADVICE: &str =
     "A passphrase of four or more random words is strong and easy to remember.";
 
 /// `Err(explanation)` when a new password is too easy to guess. The username, the
 /// server's host and "klenba" count as words an attacker would try first.
+///
+/// zxcvbn treats separators between words (`margaret-files-2026`) as random characters,
+/// which makes words joined that way look far stronger than they are. So the password is
+/// also judged with its separators removed, and as its separated pieces guessed one after
+/// another; the weakest of the three estimates counts.
 pub fn check(password: &str, username: &str, server_host: &str) -> Result<(), String> {
     let mut known: Vec<&str> = vec!["klenba", username, server_host];
     known.extend(
@@ -24,15 +35,33 @@ pub fn check(password: &str, username: &str, server_host: &str) -> Result<(), St
             .filter(|part| part.len() > 2),
     );
     let estimate = zxcvbn(password, &known);
-    if estimate.score() >= MIN_SCORE {
+    let pieces: Vec<&str> = password
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let joined_words_too_weak = pieces.len() > 1 && {
+        let stripped = zxcvbn(&pieces.concat(), &known).guesses() as f64;
+        let one_by_one: f64 = pieces
+            .iter()
+            .map(|p| zxcvbn(p, &known).guesses() as f64)
+            .product::<f64>()
+            * SEPARATOR_CHOICES;
+        stripped.min(one_by_one) < MIN_GUESSES
+    };
+    if estimate.score() >= MIN_SCORE && !joined_words_too_weak {
         return Ok(());
     }
     let mut lines = vec!["That password is too easy to guess.".to_owned()];
-    if let Some(feedback) = estimate.feedback() {
-        if let Some(warning) = feedback.warning() {
-            lines.push(warning.to_string());
+    match estimate.feedback().filter(|_| estimate.score() < MIN_SCORE) {
+        Some(feedback) => {
+            if let Some(warning) = feedback.warning() {
+                lines.push(warning.to_string());
+            }
+            lines.extend(feedback.suggestions().iter().map(|s| s.to_string()));
         }
-        lines.extend(feedback.suggestions().iter().map(|s| s.to_string()));
+        None => {
+            lines.push("It is made of common words, names or numbers joined together.".to_owned())
+        }
     }
     lines.push(PASSPHRASE_ADVICE.to_owned());
     Err(lines.join(" "))
@@ -79,6 +108,18 @@ mod tests {
                 "{strong} should be accepted"
             );
         }
+    }
+
+    #[test]
+    fn words_joined_with_separators_are_judged_as_words() {
+        // zxcvbn alone rates this as strong.
+        assert_eq!(zxcvbn("margaret-files-2026", &[]).score(), Score::Four);
+        let explanation = check("margaret-files-2026", USER, HOST).unwrap_err();
+        assert!(
+            explanation.contains("common words, names or numbers joined together"),
+            "{explanation}"
+        );
+        assert!(explanation.ends_with(PASSPHRASE_ADVICE));
     }
 
     #[test]
