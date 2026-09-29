@@ -17,11 +17,12 @@ jobs:
       CARGO_DENY_VERSION: "0.20.2"
       CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
     steps:
-      # The checkout action runs on Node.js, which the rust image does not include.
-      - name: Install Node.js
+      # Node.js runs the checkout and cache actions; zstd lets the cache pack in seconds
+      # instead of minutes (without it, actions/cache falls back to single-threaded gzip).
+      - name: Install Node.js and zstd
         env:
           DEBIAN_FRONTEND: noninteractive
-        run: apt-get update && apt-get install -y --no-install-recommends nodejs
+        run: apt-get update && apt-get install -y --no-install-recommends nodejs zstd
 
       - uses: actions/checkout@v4
 
@@ -30,8 +31,12 @@ jobs:
 
       # Downloaded crates and compiled dependencies, reused until the toolchain or
       # Cargo.lock changes; a changed lockfile still starts from the previous cache.
-      - name: Cache cargo downloads and build output
-        uses: actions/cache@v4
+      # Restoring and saving are separate steps that may fail: a cache problem can make
+      # CI slower, never red.
+      - name: Restore the cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
         with:
           path: |
             /usr/local/cargo/registry/index
@@ -60,9 +65,24 @@ jobs:
           tar -xzf /tmp/cargo-deny.tgz -C /tmp
           "/tmp/${name}/cargo-deny" check
 
-      # Keep the cache to dependencies: klenba's own crates are rebuilt every run anyway.
+      # Only when the cache was not an exact hit. klenba's own crates are rebuilt every
+      # run anyway, so they are left out of it.
       - name: Trim the cache
+        if: steps.cache.outputs.cache-hit != 'true'
         run: cargo clean -p klenba-core -p klenba-protocol -p klenba-server -p klenba-client
+
+      - name: Save the cargo cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            target
+          key: cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
 
   # Builds the server image to prove the Dockerfile works. Nothing is published.
   # Needs the runner to give job containers access to a Docker daemon.
