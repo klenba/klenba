@@ -1,0 +1,18 @@
+[package]
+name = "klenba-protocol"
+description = "klenba's client/server protocol: request and response types, no I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23"
+klenba-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = "1"

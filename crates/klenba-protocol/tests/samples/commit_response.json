@@ -1,0 +1,30 @@
+{
+  "results": [
+    {
+      "ok": {
+        "rev": 1,
+        "seq": 1044
+      }
+    },
+    {
+      "conflict": {
+        "code": "stale",
+        "current": {
+          "entry_id": "303132333435363738393a3b3c3d3e3f",
+          "parent_id": "00000000000000000000000000000000",
+          "kind": "file",
+          "name_tag": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+          "rev": 2,
+          "deleted": false,
+          "encrypted_metadata": "AQIDBA==",
+          "chunks": [
+            {
+              "id": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+              "len": 2097210
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

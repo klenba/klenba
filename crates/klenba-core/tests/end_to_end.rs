@@ -7,7 +7,7 @@ use klenba_core::chunking::{chunk_all, decrypt_chunk, encrypt_chunk};
 use klenba_core::keys::{Argon2Params, KeyBundle, RecoveryKey, create_account};
 use klenba_core::metadata::EntryMetadata;
 use klenba_core::naming::{name_tag, validate};
-use klenba_core::types::{ChunkRef, Entry, Revision};
+use klenba_core::types::{ChunkRef, Entry, EntryKind, Revision};
 use klenba_core::{ChunkId, EntryId, Error, NamespaceId, UserId};
 
 /// What the server holds: only ciphertext and opaque IDs.
@@ -80,9 +80,11 @@ fn sign_up_store_change_password_recover_and_read_back() {
         namespace_id,
         entry_id,
         parent_id: EntryId::ROOT,
+        kind: EntryKind::File,
         name_tag: name_tag(&keys, EntryId::ROOT, name),
         current: Revision {
             rev: 1,
+            kind: EntryKind::File,
             encrypted_metadata: metadata.encrypt(&keys, entry_id, 1).unwrap(),
             chunks: refs,
         },
@@ -127,13 +129,7 @@ fn sign_up_store_change_password_recover_and_read_back() {
         .unwrap()
         .subkeys();
     let entry = &server.entries[0];
-    let read_meta = EntryMetadata::decrypt(
-        &keys,
-        entry.entry_id,
-        entry.current.rev,
-        &entry.current.encrypted_metadata,
-    )
-    .unwrap();
+    let read_meta = EntryMetadata::decrypt_for_entry(&keys, entry).unwrap();
     assert_eq!(read_meta, metadata);
     assert_eq!(
         entry.name_tag,

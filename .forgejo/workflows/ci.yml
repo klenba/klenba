@@ -42,3 +42,19 @@ jobs:
           echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tgz" | sha256sum -c -
           tar -xzf /tmp/cargo-deny.tgz -C /tmp
           "/tmp/${name}/cargo-deny" check
+
+  # Builds the server image to prove the Dockerfile works. Nothing is published.
+  # Needs the runner to give job containers access to a Docker daemon.
+  image:
+    runs-on: ubuntu-latest
+    container:
+      image: docker:29-cli
+    steps:
+      # The checkout action runs on Node.js, which the docker image does not include.
+      - name: Install Node.js
+        run: apk add --no-cache nodejs
+
+      - uses: actions/checkout@v4
+
+      - name: Build the server image
+        run: docker build --tag klenba-server:ci .

@@ -1,0 +1,6 @@
+{
+  "salt": "AAECAwQFBgcICQoLDA0ODw==",
+  "memory_kib": 65536,
+  "iterations": 3,
+  "parallelism": 4
+}

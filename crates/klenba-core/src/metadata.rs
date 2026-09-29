@@ -3,6 +3,7 @@
 use crate::cbor::{self, Value};
 use crate::envelope::{self, Context};
 use crate::keys::NamespaceKeys;
+use crate::types::Entry;
 use crate::{EntryId, Error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +126,22 @@ impl EntryMetadata {
         )?;
         EntryMetadata::decode(&plaintext)
     }
+
+    /// Decrypts an entry's current metadata and checks it against the kind the server
+    /// sees. A mismatch means the entry was tampered with or mangled: an integrity error.
+    pub fn decrypt_for_entry(keys: &NamespaceKeys, entry: &Entry) -> Result<EntryMetadata, Error> {
+        let current = &entry.current;
+        let metadata = EntryMetadata::decrypt(
+            keys,
+            entry.entry_id,
+            current.rev,
+            &current.encrypted_metadata,
+        )?;
+        if metadata.kind != entry.kind || current.kind != entry.kind {
+            return Err(Error::Integrity);
+        }
+        Ok(metadata)
+    }
 }
 
 fn context(keys: &NamespaceKeys, entry_id: EntryId, rev: u64) -> Context {
@@ -138,7 +155,49 @@ fn context(keys: &NamespaceKeys, entry_id: EntryId, rev: u64) -> Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::NameTag;
     use crate::keys::namespace::tests::test_keys;
+    use crate::types::Revision;
+
+    fn entry_with(keys: &NamespaceKeys, plaintext_kind: EntryKind, meta: &EntryMetadata) -> Entry {
+        let entry_id = EntryId::random();
+        Entry {
+            namespace_id: keys.namespace_id(),
+            entry_id,
+            parent_id: EntryId::ROOT,
+            kind: plaintext_kind,
+            name_tag: NameTag::from_bytes([0; 32]),
+            current: Revision {
+                rev: 3,
+                kind: plaintext_kind,
+                encrypted_metadata: meta.encrypt(keys, entry_id, 3).unwrap(),
+                chunks: Vec::new(),
+            },
+            deleted: false,
+        }
+    }
+
+    #[test]
+    fn consistent_kind_is_accepted() {
+        let keys = test_keys();
+        let dir = EntryMetadata::dir("Photos", 1);
+        let entry = entry_with(&keys, EntryKind::Dir, &dir);
+        assert_eq!(
+            EntryMetadata::decrypt_for_entry(&keys, &entry).unwrap(),
+            dir
+        );
+    }
+
+    #[test]
+    fn mismatched_kind_is_an_integrity_error() {
+        let keys = test_keys();
+        let dir = EntryMetadata::dir("Photos", 1);
+        let entry = entry_with(&keys, EntryKind::File, &dir);
+        assert_eq!(
+            EntryMetadata::decrypt_for_entry(&keys, &entry),
+            Err(Error::Integrity)
+        );
+    }
 
     fn sample() -> EntryMetadata {
         EntryMetadata::file("README.md", 1234, 1_727_000_000_123_456_789, true)

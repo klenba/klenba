@@ -1,30 +1,157 @@
-fn main() {
-    println!("klenba-server {}", env!("CARGO_PKG_VERSION"));
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use klenba_server::admin;
+use klenba_server::clock::Clock;
+use klenba_server::config::Config;
+use klenba_server::datadir::{self, InitOutcome};
+use klenba_server::http::AppState;
+
+/// The klenba server.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// Config file (TOML). `KLENBA_*` environment variables override it.
+    #[arg(long, global = true, env = "KLENBA_CONFIG")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
 }
 
-#[cfg(test)]
-mod tests {
-    use klenba_core::types::{ChunkRef, Entry, KeyBundle, Revision};
-    use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId};
+#[derive(Subcommand)]
+enum Command {
+    /// Create the data directory, database and server secret. Safe to run again.
+    Init,
+    /// Serve the HTTP API.
+    Serve,
+    /// Manage users. Works while the server is running.
+    #[command(subcommand)]
+    Admin(Admin),
+}
 
-    #[test]
-    fn shared_types_are_available() {
-        let entry = Entry {
-            namespace_id: NamespaceId::random(),
-            entry_id: EntryId::random(),
-            parent_id: EntryId::ROOT,
-            name_tag: NameTag::from_bytes([0; 32]),
-            current: Revision {
-                rev: 1,
-                encrypted_metadata: Vec::new(),
-                chunks: vec![ChunkRef {
-                    id: ChunkId::from_bytes([1; 32]),
-                    encrypted_len: 58,
-                }],
-            },
-            deleted: false,
-        };
-        assert_eq!(entry.current.chunks.len(), 1);
-        assert!(KeyBundle::decode(&[]).is_err());
+#[derive(Subcommand)]
+enum Admin {
+    /// Create a one-time invite code for a new user (valid for 7 days).
+    Invite { username: String },
+    /// List users with their status, usage, quota and devices.
+    Users,
+    /// Block a user from signing in and from all requests.
+    Disable { username: String },
+    /// Lift a block.
+    Enable { username: String },
+    /// Set a user's storage quota: a size such as 10GiB or 500MB, or `unlimited`.
+    Quota { username: String, size: String },
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+    let cli = Cli::parse();
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let config = match Config::load(cli.config.as_deref(), &env) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("klenba-server: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(cli.command, config).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("klenba-server: {e}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        Command::Init => {
+            let outcome = datadir::init(&config.data_dir).await?;
+            let dir = config.data_dir.display();
+            match outcome {
+                InitOutcome::Created => println!("Initialized {dir}"),
+                InitOutcome::AlreadyInitialized => {
+                    println!("{dir} is already initialized; nothing changed")
+                }
+            }
+        }
+        Command::Serve => {
+            let data = datadir::open(&config.data_dir).await?;
+            let state = AppState::new(data, Clock::system(), &config);
+            let listener = tokio::net::TcpListener::bind(config.listen).await?;
+            tracing::info!("listening on http://{}", listener.local_addr()?);
+            klenba_server::serve(state, listener, async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+        }
+        Command::Admin(command) => {
+            let data = datadir::open(&config.data_dir).await?;
+            run_admin(command, &data.store).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_admin(
+    command: Admin,
+    store: &klenba_server::store::SqliteStore,
+) -> Result<(), String> {
+    match command {
+        Admin::Invite { username } => {
+            let (code, expires_at) = admin::invite(store, &username, Clock::system().now()).await?;
+            println!(
+                "Invite for {username} (valid until {}):",
+                admin::format_time(expires_at)
+            );
+            println!("{code}");
+        }
+        Admin::Users => {
+            let users = admin::users(store).await?;
+            if users.is_empty() {
+                println!("No users yet. Create one with `klenba-server admin invite <username>`.");
+            }
+            for u in users {
+                let status = if u.disabled { "disabled" } else { "active" };
+                let quota = u
+                    .quota_bytes
+                    .map_or("unlimited".to_owned(), admin::format_size);
+                println!(
+                    "{:<24} {:<8} {} of {}, {} device{}",
+                    u.username,
+                    status,
+                    admin::format_size(u.usage_bytes),
+                    quota,
+                    u.devices,
+                    if u.devices == 1 { "" } else { "s" }
+                );
+            }
+        }
+        Admin::Disable { username } => {
+            admin::set_disabled(store, &username, true).await?;
+            println!("Disabled {username}.");
+        }
+        Admin::Enable { username } => {
+            admin::set_disabled(store, &username, false).await?;
+            println!("Enabled {username}.");
+        }
+        Admin::Quota { username, size } => {
+            let quota = admin::parse_size(&size)?;
+            admin::set_quota(store, &username, quota).await?;
+            match quota {
+                Some(bytes) => {
+                    println!("Quota for {username} set to {}.", admin::format_size(bytes))
+                }
+                None => println!("{username} now has no quota."),
+            }
+        }
+    }
+    Ok(())
 }

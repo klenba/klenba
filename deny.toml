@@ -16,8 +16,16 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-3-Clause",
     "CC0-1.0",
+    # CA root certificates bundled by the client's TLS stack (webpki roots).
+    "CDLA-Permissive-2.0",
+    # rustls / aws-lc-rs / rustls-webpki / untrusted: MIT-style.
+    "ISC",
     "MIT",
+    # aws-lc-sys: MIT without the attribution requirement.
+    "MIT-0",
     "Unicode-3.0",
+    # foldhash (via sqlx): permissive.
+    "Zlib",
 ]
 confidence-threshold = 0.9
 

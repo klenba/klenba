@@ -68,6 +68,12 @@ compromised.
 | Tree shape (which entry is inside which) | Modification times, executable bits |
 | Whether two names in the same folder are equal | Any name, or equality across folders |
 | When and how often each device syncs; client IPs | Passwords, recovery keys, or any key |
+| Which entries are folders and which are files | |
+
+The server sees each entry's kind so it can enforce tree rules (only folders have
+children, only files have chunks). Tree shape already reveals any folder with
+children; the kind adds only whether an empty entry is a folder or a file. The kind is
+also inside the encrypted metadata, and clients reject an entry whose two kinds differ.
 
 A malicious server can refuse service, withhold data, or roll back to older data it
 has stored. It cannot read data, and it cannot substitute one ciphertext for another

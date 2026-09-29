@@ -1,0 +1,352 @@
+//! Every request and response against committed sample JSON in `tests/samples/`.
+//! The samples double as examples for `docs/protocol.md`. To rewrite them after an
+//! intended change: `KLENBA_WRITE_SAMPLES=1 cargo test -p klenba-protocol`.
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+
+use klenba_core::metadata::EntryKind;
+use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId, UserId};
+use klenba_protocol::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples");
+
+fn seq<const N: usize>(start: u8) -> [u8; N] {
+    std::array::from_fn(|i| start.wrapping_add(i as u8))
+}
+
+fn ns() -> NamespaceId {
+    NamespaceId::from_bytes(seq(0x10))
+}
+
+fn entry_state(deleted: bool) -> EntryState {
+    EntryState {
+        entry_id: EntryId::from_bytes(seq(0x30)),
+        parent_id: EntryId::ROOT,
+        kind: EntryKind::File,
+        name_tag: NameTag::from_bytes(seq(0x40)),
+        rev: if deleted { 3 } else { 2 },
+        deleted,
+        encrypted_metadata: if deleted { vec![] } else { vec![1, 2, 3, 4] },
+        chunks: if deleted {
+            vec![]
+        } else {
+            vec![ChunkRef {
+                id: ChunkId::from_bytes(seq(0x50)),
+                len: 2_097_210,
+            }]
+        },
+    }
+}
+
+fn check<T>(name: &str, value: T)
+where
+    T: Serialize + DeserializeOwned + PartialEq + Debug,
+{
+    let path = format!("{DIR}/{name}.json");
+    let json = serde_json::to_string_pretty(&value).unwrap() + "\n";
+    if std::env::var_os("KLENBA_WRITE_SAMPLES").is_some() {
+        std::fs::create_dir_all(DIR).unwrap();
+        std::fs::write(&path, &json).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("missing {path}; run with KLENBA_WRITE_SAMPLES=1"));
+    assert_eq!(
+        json, committed,
+        "{name}: serialization differs from the sample"
+    );
+    let parsed: T = serde_json::from_str(&committed).unwrap();
+    assert_eq!(
+        parsed, value,
+        "{name}: sample does not parse back to the value"
+    );
+}
+
+#[test]
+fn account_samples() {
+    check(
+        "error",
+        ErrorBody {
+            error: ErrorCode::Throttled,
+            message: "too many failed attempts".into(),
+        },
+    );
+    check(
+        "invite",
+        InviteInfo {
+            username: "bob".into(),
+            user_id: UserId::from_bytes(seq(0x01)),
+            namespace_id: ns(),
+        },
+    );
+    check(
+        "signup_request",
+        SignupRequest {
+            invite_code: "0123456789abcdef0123456789abcdef".into(),
+            bundle: vec![0xa7, 0x61, 0x76, 0x01],
+            password_auth_key: seq(0x60),
+            recovery_auth_key: seq(0x80),
+            device_name: "laptop".into(),
+        },
+    );
+    check(
+        "device_session",
+        DeviceSession {
+            device_id: DeviceId::from_bytes(seq(0x20)),
+            device_token: "k3Jv1r0e2nV0b9Y1c6W8l4Q2x7P5s0Z3u9M1t6A8d2E".into(),
+        },
+    );
+    check(
+        "prelogin_request",
+        PreloginRequest {
+            username: "bob".into(),
+        },
+    );
+    check(
+        "prelogin_response",
+        PreloginResponse {
+            salt: seq(0x00),
+            memory_kib: 65536,
+            iterations: 3,
+            parallelism: 4,
+        },
+    );
+    check(
+        "login_request",
+        LoginRequest {
+            username: "bob".into(),
+            password_auth_key: seq(0x60),
+            device_name: "desktop".into(),
+        },
+    );
+    check(
+        "login_response",
+        LoginResponse {
+            device_id: DeviceId::from_bytes(seq(0x21)),
+            device_token: "Zx8q2w0e4r6t8y0u2i4o6p8a0s2d4f6g8h0j2k4l6m8".into(),
+            bundle: vec![0xa7, 0x61, 0x76, 0x01],
+            bundle_rev: 1,
+        },
+    );
+    check(
+        "recover_request",
+        RecoverRequest {
+            username: "bob".into(),
+            recovery_auth_key: seq(0x80),
+            new_bundle: vec![0xa7, 0x61, 0x76, 0x01],
+            new_password_auth_key: seq(0x90),
+            device_name: "new laptop".into(),
+        },
+    );
+    check(
+        "account",
+        AccountResponse {
+            username: "bob".into(),
+            user_id: UserId::from_bytes(seq(0x01)),
+            bundle: vec![0xa7, 0x61, 0x76, 0x01],
+            bundle_rev: 2,
+            usage_bytes: 123_456,
+            quota_bytes: Some(10 * 1024 * 1024 * 1024),
+            mounts: vec![Mount {
+                namespace_id: ns(),
+                path: "/".into(),
+            }],
+        },
+    );
+    check(
+        "password_change_request",
+        PasswordChangeRequest {
+            current_password_auth_key: seq(0x60),
+            bundle_rev: 1,
+            new_bundle: vec![0xa7, 0x61, 0x76, 0x01],
+            new_password_auth_key: seq(0x90),
+        },
+    );
+    check(
+        "recovery_key_change_request",
+        RecoveryKeyChangeRequest {
+            current_password_auth_key: seq(0x60),
+            bundle_rev: 2,
+            new_bundle: vec![0xa7, 0x61, 0x76, 0x01],
+            new_recovery_auth_key: seq(0xa0),
+        },
+    );
+    check("bundle_updated", BundleUpdated { bundle_rev: 3 });
+    check(
+        "devices",
+        DevicesResponse {
+            devices: vec![DeviceInfo {
+                device_id: DeviceId::from_bytes(seq(0x20)),
+                name: "laptop".into(),
+                created_at: 1_727_000_000,
+                last_seen_at: 1_727_003_600,
+                current: true,
+            }],
+        },
+    );
+    check(
+        "health",
+        HealthResponse {
+            status: "ok".into(),
+        },
+    );
+}
+
+#[test]
+fn chunk_samples() {
+    check(
+        "missing_request",
+        MissingChunksRequest {
+            ids: vec![
+                ChunkId::from_bytes(seq(0x50)),
+                ChunkId::from_bytes(seq(0x70)),
+            ],
+        },
+    );
+    check(
+        "missing_response",
+        MissingChunksResponse {
+            missing: vec![ChunkId::from_bytes(seq(0x70))],
+        },
+    );
+}
+
+#[test]
+fn sync_samples() {
+    check(
+        "changes",
+        ChangesResponse {
+            entries: vec![entry_state(false), entry_state(true)],
+            cursor: 1043,
+            more: false,
+        },
+    );
+    check(
+        "commit_request",
+        CommitRequest {
+            ops: vec![
+                Op::Create {
+                    entry_id: EntryId::from_bytes(seq(0x31)),
+                    parent_id: EntryId::ROOT,
+                    kind: EntryKind::Dir,
+                    name_tag: NameTag::from_bytes(seq(0x41)),
+                    encrypted_metadata: vec![5, 6, 7],
+                    chunks: vec![],
+                },
+                Op::Update {
+                    entry_id: EntryId::from_bytes(seq(0x30)),
+                    base_rev: 2,
+                    kind: EntryKind::File,
+                    encrypted_metadata: vec![8, 9],
+                    chunks: vec![ChunkRef {
+                        id: ChunkId::from_bytes(seq(0x50)),
+                        len: 2_097_210,
+                    }],
+                },
+                Op::Move {
+                    entry_id: EntryId::from_bytes(seq(0x32)),
+                    base_rev: 5,
+                    kind: EntryKind::File,
+                    parent_id: EntryId::from_bytes(seq(0x31)),
+                    name_tag: NameTag::from_bytes(seq(0x42)),
+                    encrypted_metadata: vec![10],
+                },
+                Op::Delete {
+                    entry_id: EntryId::from_bytes(seq(0x33)),
+                    base_rev: 1,
+                },
+            ],
+        },
+    );
+    check(
+        "commit_response",
+        CommitResponse {
+            results: vec![
+                OpResult::Ok { rev: 1, seq: 1044 },
+                OpResult::Conflict {
+                    code: ConflictCode::Stale,
+                    current: Some(entry_state(false)),
+                },
+            ],
+        },
+    );
+    let mut cursors = BTreeMap::new();
+    cursors.insert(ns(), 1043);
+    check(
+        "wait_request",
+        WaitRequest {
+            cursors,
+            timeout_s: Some(50),
+        },
+    );
+    check(
+        "wait_response",
+        WaitResponse {
+            changed: vec![ns()],
+        },
+    );
+}
+
+#[test]
+fn codes_have_stable_strings() {
+    for code in ErrorCode::ALL {
+        assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
+    }
+    for code in ConflictCode::ALL {
+        assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
+    }
+    let statuses: Vec<u16> = ErrorCode::ALL.iter().map(|c| c.http_status()).collect();
+    assert_eq!(statuses, [400, 401, 403, 404, 409, 413, 429, 507, 500]);
+    assert_eq!(ConflictCode::ALL.len(), 12);
+}
+
+#[test]
+fn malformed_values_are_rejected() {
+    // Wrong hex length, bad base64, a wrong-size key and an unknown kind.
+    let bad =
+        [r#"{"username":"b","user_id":"0102","namespace_id":"101112131415161718191a1b1c1d1e1f"}"#];
+    for json in bad {
+        assert!(serde_json::from_str::<InviteInfo>(json).is_err());
+    }
+    assert!(
+        serde_json::from_str::<PreloginResponse>(
+            r#"{"salt":"!!!","memory_kib":1,"iterations":1,"parallelism":1}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<PreloginResponse>(
+            r#"{"salt":"AAEC","memory_kib":1,"iterations":1,"parallelism":1}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<Op>(
+            r#"{"op":"delete","entry_id":"303132333435363738393a3b3c3d3e3f","base_rev":"x"}"#
+        )
+        .is_err()
+    );
+    let mut state = serde_json::to_value(entry_state(false)).unwrap();
+    state["kind"] = "symlink".into();
+    assert!(serde_json::from_value::<EntryState>(state).is_err());
+}
+
+#[test]
+fn secrets_stay_out_of_debug_output() {
+    let request = LoginRequest {
+        username: "bob".into(),
+        password_auth_key: [0x5a; 32],
+        device_name: "laptop".into(),
+    };
+    assert_eq!(format!("{request:?}"), "LoginRequest { <redacted> }");
+}
+
+#[test]
+fn entry_state_converts_to_the_core_type_and_back() {
+    let state = entry_state(false);
+    let entry = state.clone().into_entry(ns());
+    assert_eq!(entry.current.kind, EntryKind::File);
+    assert_eq!(EntryState::from(&entry), state);
+}

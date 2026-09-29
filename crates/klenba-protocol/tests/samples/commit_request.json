@@ -1,0 +1,40 @@
+{
+  "ops": [
+    {
+      "op": "create",
+      "entry_id": "3132333435363738393a3b3c3d3e3f40",
+      "parent_id": "00000000000000000000000000000000",
+      "kind": "dir",
+      "name_tag": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+      "encrypted_metadata": "BQYH",
+      "chunks": []
+    },
+    {
+      "op": "update",
+      "entry_id": "303132333435363738393a3b3c3d3e3f",
+      "base_rev": 2,
+      "kind": "file",
+      "encrypted_metadata": "CAk=",
+      "chunks": [
+        {
+          "id": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+          "len": 2097210
+        }
+      ]
+    },
+    {
+      "op": "move",
+      "entry_id": "32333435363738393a3b3c3d3e3f4041",
+      "base_rev": 5,
+      "kind": "file",
+      "parent_id": "3132333435363738393a3b3c3d3e3f40",
+      "name_tag": "42434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+      "encrypted_metadata": "Cg=="
+    },
+    {
+      "op": "delete",
+      "entry_id": "333435363738393a3b3c3d3e3f404142",
+      "base_rev": 1
+    }
+  ]
+}

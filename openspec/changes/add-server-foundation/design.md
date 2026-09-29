@@ -114,11 +114,13 @@ Alternative considered: an append-only operation log that clients replay. It's m
 | Op | Fields | New rev |
 |---|---|---|
 | `create` | entry_id (client-generated), parent_id, kind, name_tag, encrypted_metadata, chunks | 1 |
-| `update` | entry_id, base_rev, encrypted_metadata, chunks | base_rev + 1 |
-| `move` | entry_id, base_rev, parent_id, name_tag, encrypted_metadata | base_rev + 1 |
+| `update` | entry_id, base_rev, kind, encrypted_metadata, chunks | base_rev + 1 |
+| `move` | entry_id, base_rev, kind, parent_id, name_tag, encrypted_metadata | base_rev + 1 |
 | `delete` | entry_id, base_rev | base_rev + 1 (a tombstone) |
 
 The new revision number is always known in advance, so the client can encrypt metadata bound to it (the metadata envelope context includes `rev`) before sending.
+
+`update` and `move` carry the kind the client believes the entry has, even though it can never change. That is what lets the server detect a client whose view has gone wrong, and refuse the change with `kind_changed` instead of silently accepting it.
 
 Rules, each with its own conflict code:
 

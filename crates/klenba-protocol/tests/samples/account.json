@@ -1,0 +1,14 @@
+{
+  "username": "bob",
+  "user_id": "0102030405060708090a0b0c0d0e0f10",
+  "bundle": "p2F2AQ==",
+  "bundle_rev": 2,
+  "usage_bytes": 123456,
+  "quota_bytes": 10737418240,
+  "mounts": [
+    {
+      "namespace_id": "101112131415161718191a1b1c1d1e1f",
+      "path": "/"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "devices": [
+    {
+      "device_id": "202122232425262728292a2b2c2d2e2f",
+      "name": "laptop",
+      "created_at": 1727000000,
+      "last_seen_at": 1727003600,
+      "current": true
+    }
+  ]
+}

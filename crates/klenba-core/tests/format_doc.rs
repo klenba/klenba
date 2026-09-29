@@ -113,3 +113,9 @@ fn name_rules_are_documented() {
 fn test_vectors_are_referenced() {
     assert_documented("crates/klenba-core/vectors/format-v1.json");
 }
+
+#[test]
+fn threat_model_says_the_server_sees_entry_kinds() {
+    assert_documented("| Which entries are folders and which are files | |");
+    assert_documented("clients reject an entry whose two kinds differ");
+}
