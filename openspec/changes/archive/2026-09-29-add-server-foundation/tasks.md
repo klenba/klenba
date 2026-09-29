@@ -64,7 +64,7 @@
 
 - [x] 10.1 Add a Dockerfile (multi-stage build on `rust:1.98.1`, slim runtime, non-root user, `/data` volume, port 8080); verify by building the image, running `init` and `serve` in it with a volume, getting 200 from health, and confirming the process is not root
 - [x] 10.2 Write `docs/server.md` for operators: installing, configuration, running behind Caddy or nginx (with a proxy read timeout above 50 seconds), trusted proxies, and the admin commands; verify each documented command by running it against a test data directory
-- [ ] 10.3 Add a CI job that builds the Docker image without publishing it; verify a pushed commit shows a green run on the forge
+- [x] 10.3 Add a CI job that builds the Docker image without publishing it; verify a pushed commit shows a green run on the forge
 
 ## 11. Integration
 
