@@ -35,7 +35,7 @@
 
 ## 6. macOS and documentation
 
-- [ ] 6.1 Write `docs/ci-macos-runner.md`: installing forgejo-runner with Homebrew, the newer registration flow (`daemon --url --uuid --token-url --label`, token in a file), running it as a root LaunchDaemon because macOS Local Network privacy blocks agents and user daemons, giving it its own `HOME`, `CARGO_HOME` and `RUSTUP_HOME` under `/var/forgejo-runner`, and restricting who can trigger jobs; verify it matches the working setup on the project owner's Mac
-- [ ] 6.2 Add macOS-specific tests (decomposed names from disk, a download colliding case-insensitively, a case-only rename) that run only on macOS and are skipped elsewhere; verify they run in the macOS job
-- [ ] 6.3 Add a `test-macos` CI job on `runs-on: macos-arm64` running `cargo test --workspace` with the runner's toolchain; verify a pushed commit shows it green on the forge alongside the Linux jobs
+- [x] 6.1 Write `docs/ci-macos-runner.md`: installing forgejo-runner with Homebrew, the newer registration flow (`daemon --url --uuid --token-url --label`, token in a file), running it as a root LaunchDaemon because macOS Local Network privacy blocks agents and user daemons, giving it its own `HOME`, `CARGO_HOME` and `RUSTUP_HOME` under `/var/forgejo-runner`, and restricting who can trigger jobs; verify it matches the working setup on the project owner's Mac
+- [x] 6.2 Add macOS-specific tests (decomposed names from disk, a download colliding case-insensitively, a case-only rename) that run only on macOS and are skipped elsewhere; verify they run in the macOS job
+- [x] 6.3 Add a `test-macos` CI job on `runs-on: macos-arm64` running `cargo test --workspace` with the runner's toolchain; verify a pushed commit shows it green on the forge alongside the Linux jobs
 - [x] 6.4 Add syncing to `docs/client.md` (choosing the folder, running a sync, conflicted copies, the deletion guard rails, and what is skipped or ignored); verify the documentation test still finds every command in `klenba --help`

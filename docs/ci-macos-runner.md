@@ -143,6 +143,9 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/dev.example.forgejo-runne
 - `last exit code = 78: EX_CONFIG`: the arguments are wrong (the log shows the help text).
 - `0 server connections configured`: the daemon was started without `--url`/`--uuid`.
 - `no route to host`: it is not running as root (see step 3).
+- `Cannot find: node in PATH` (in `actions/checkout`): launchd starts daemons with a bare
+  `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), and jobs inherit it. Set `PATH` in the plist's
+  `EnvironmentVariables` as above, including `/opt/homebrew/bin`, then restart the daemon.
 
 ## Who can run jobs
 
