@@ -11,11 +11,25 @@ name = "klenba"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23"
+clap = { version = "4", features = ["derive"] }
+getrandom = "0.4"
+keyring = "4"
 klenba-core.workspace = true
 klenba-protocol.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-serde = "1"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+toml = "1"
+url = "2"
+zeroize = "1.9"
+zxcvbn = "3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+klenba-server = { workspace = true, features = ["test-support"] }
+tempfile = "3"

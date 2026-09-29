@@ -1,5 +1,199 @@
-fn main() {
-    println!("klenba {}", env!("CARGO_PKG_VERSION"));
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+use klenba_client::account::{self, Storage};
+use klenba_client::config::{self, KeyStorage, Paths};
+use klenba_client::keystore::{KeyFileStore, KeyStore, KeychainStore};
+use klenba_client::prompt::TerminalPrompt;
+
+/// klenba: end-to-end encrypted file sync.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(clap::Args)]
+struct SignIn {
+    /// Keep this computer's keys in a file readable only by you, for machines without a
+    /// system keyring. Anyone who can read the file can decrypt your data.
+    #[arg(long)]
+    key_file: bool,
+    /// What to call this computer in `klenba devices` (default: its hostname).
+    #[arg(long)]
+    device_name: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create your account with the invite code your server's admin gave you.
+    Signup {
+        /// The server's address, such as https://files.example.org
+        server: String,
+        invite_code: String,
+        #[command(flatten)]
+        sign_in: SignIn,
+    },
+    /// Sign this computer in to your account.
+    Login {
+        server: String,
+        username: String,
+        #[command(flatten)]
+        sign_in: SignIn,
+    },
+    /// Forgot your password? Set a new one with your 24-word recovery key.
+    Recover {
+        server: String,
+        username: String,
+        #[command(flatten)]
+        sign_in: SignIn,
+    },
+    /// Sign this computer out and remove its keys.
+    Logout {
+        /// Remove this computer's keys even if the server cannot be reached.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Change your password.
+    Password,
+    /// Replace your recovery key with a new one.
+    RecoveryKey,
+    /// List the devices signed in to your account, or revoke one.
+    Devices {
+        #[command(subcommand)]
+        action: Option<DevicesAction>,
+    },
+    /// Show which account this computer is signed in to, and your storage.
+    Status,
+}
+
+#[derive(Subcommand)]
+enum DevicesAction {
+    /// Sign a device out, by the first 6 or more digits of its ID.
+    Revoke { id: String },
+}
+
+/// This computer's hostname, for naming the device.
+fn hostname() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this computer".to_owned())
+}
+
+/// Where a new sign-in keeps its keys: the keychain, or the file when asked for.
+fn chosen_storage(paths: &Paths, sign_in: &SignIn) -> Storage {
+    if sign_in.key_file {
+        Storage {
+            store: Arc::new(KeyFileStore::new(paths.key_file())),
+            kind: KeyStorage::KeyFile,
+        }
+    } else {
+        Storage {
+            store: Arc::new(KeychainStore),
+            kind: KeyStorage::Keychain,
+        }
+    }
+}
+
+/// Where the signed-in account keeps its keys, as recorded at sign-in.
+fn configured_store(paths: &Paths) -> klenba_client::Result<Arc<dyn KeyStore>> {
+    Ok(match config::load(paths)?.map(|c| c.key_storage) {
+        Some(KeyStorage::KeyFile) => Arc::new(KeyFileStore::new(paths.key_file())),
+        _ => Arc::new(KeychainStore),
+    })
+}
+
+async fn run(command: Command) -> klenba_client::Result<()> {
+    let paths = Paths::from_env()?;
+    let mut prompt = TerminalPrompt::new();
+    let device = |sign_in: &SignIn| sign_in.device_name.clone().unwrap_or_else(hostname);
+    match command {
+        Command::Signup {
+            server,
+            invite_code,
+            sign_in,
+        } => {
+            let storage = chosen_storage(&paths, &sign_in);
+            account::signup(
+                &paths,
+                &mut prompt,
+                &storage,
+                &server,
+                &invite_code,
+                &device(&sign_in),
+            )
+            .await?;
+        }
+        Command::Login {
+            server,
+            username,
+            sign_in,
+        } => {
+            let storage = chosen_storage(&paths, &sign_in);
+            account::login(
+                &paths,
+                &mut prompt,
+                &storage,
+                &server,
+                &username,
+                &device(&sign_in),
+            )
+            .await?;
+        }
+        Command::Recover {
+            server,
+            username,
+            sign_in,
+        } => {
+            let storage = chosen_storage(&paths, &sign_in);
+            account::recover(
+                &paths,
+                &mut prompt,
+                &storage,
+                &server,
+                &username,
+                &device(&sign_in),
+            )
+            .await?;
+        }
+        Command::Logout { force } => {
+            account::logout(&paths, &mut prompt, configured_store(&paths)?, force).await?;
+        }
+        Command::Password => {
+            account::change_password(&paths, &mut prompt, configured_store(&paths)?).await?
+        }
+        Command::RecoveryKey => {
+            account::replace_recovery_key(&paths, &mut prompt, configured_store(&paths)?).await?;
+        }
+        Command::Devices { action: None } => {
+            account::list_devices(&paths, &mut prompt, configured_store(&paths)?).await?;
+        }
+        Command::Devices {
+            action: Some(DevicesAction::Revoke { id }),
+        } => account::revoke_device(&paths, &mut prompt, configured_store(&paths)?, &id).await?,
+        Command::Status => {
+            account::status(&paths, &mut prompt, configured_store(&paths)?).await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli.command).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("klenba: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::TestServer;
+use common::{ServerExt, TestServer};
 use klenba_protocol::ErrorCode;
 use klenba_protocol::limits::MAX_JSON_BODY;
 

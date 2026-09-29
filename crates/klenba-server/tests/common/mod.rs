@@ -1,77 +1,9 @@
-//! A real server on a random local port, with a temporary data directory and a clock
-//! the test controls.
+//! Client-side helpers on top of `klenba_server::testing::TestServer`.
 
 #![allow(dead_code)]
 
-use std::net::SocketAddr;
-
 use klenba_client::api::Client;
-use klenba_server::clock::Clock;
-use klenba_server::config::Config;
-use klenba_server::datadir;
-use klenba_server::http::AppState;
-
-pub const START: i64 = 1_800_000_000;
-
-pub struct TestServer {
-    pub url: String,
-    pub addr: SocketAddr,
-    pub state: AppState,
-    pub clock: Clock,
-    pub dir: tempfile::TempDir,
-    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
-impl TestServer {
-    pub async fn start() -> TestServer {
-        Self::start_with(Vec::new()).await
-    }
-
-    /// With these addresses trusted as reverse proxies.
-    pub async fn start_with(trusted_proxies: Vec<std::net::IpAddr>) -> TestServer {
-        let dir = tempfile::tempdir().unwrap();
-        datadir::init(dir.path()).await.unwrap();
-        let data = datadir::open(dir.path()).await.unwrap();
-        let clock = Clock::manual(START);
-        let config = Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            data_dir: dir.path().to_path_buf(),
-            trusted_proxies,
-        };
-        let state = AppState::new(data, clock.clone(), &config);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let serving = state.clone();
-        tokio::spawn(async move {
-            klenba_server::serve(serving, listener, async {
-                let _ = rx.await;
-            })
-            .await
-            .unwrap();
-        });
-        TestServer {
-            url: format!("http://{addr}"),
-            addr,
-            state,
-            clock,
-            dir,
-            shutdown: Some(tx),
-        }
-    }
-
-    pub fn client(&self) -> Client {
-        Client::new(&self.url)
-    }
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
-        }
-    }
-}
+pub use klenba_server::testing::TestServer;
 
 use klenba_core::keys::{Argon2Params, KeyBundle, NewAccount, create_account};
 use klenba_core::{NamespaceId, UserId};
@@ -120,22 +52,27 @@ impl Account {
     }
 }
 
-impl TestServer {
-    /// What `klenba-server admin invite` does.
-    pub async fn invite(&self, username: &str) -> String {
-        klenba_server::admin::invite(&self.state.store, username, self.clock.now())
-            .await
-            .unwrap()
-            .0
+/// Talking to a test server as a client would.
+#[allow(async_fn_in_trait)]
+pub trait ServerExt {
+    fn client(&self) -> Client;
+    async fn signup(&self, username: &str, password: &str) -> Account;
+    async fn redeem(&self, code: &str, password: &str) -> Account;
+    async fn login(&self, account: &Account, device: &str) -> Client;
+}
+
+impl ServerExt for TestServer {
+    fn client(&self) -> Client {
+        Client::new(&self.url).unwrap()
     }
 
-    pub async fn signup(&self, username: &str, password: &str) -> Account {
+    async fn signup(&self, username: &str, password: &str) -> Account {
         let code = self.invite(username).await;
         self.redeem(&code, password).await
     }
 
     /// Signs up with an existing invite code, as a client would.
-    pub async fn redeem(&self, code: &str, password: &str) -> Account {
+    async fn redeem(&self, code: &str, password: &str) -> Account {
         let info = self.client().invite(code).await.unwrap();
         let keys = create_account(
             info.user_id,
@@ -167,7 +104,7 @@ impl TestServer {
     }
 
     /// Signs in again from a new device.
-    pub async fn login(&self, account: &Account, device: &str) -> Client {
+    async fn login(&self, account: &Account, device: &str) -> Client {
         let response = self
             .client()
             .login(&LoginRequest {

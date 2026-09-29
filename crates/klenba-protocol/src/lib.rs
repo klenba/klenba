@@ -203,6 +203,21 @@ pub struct RecoverRequest {
     pub device_name: String,
 }
 
+/// Proves the recovery key to fetch the key bundle, before resetting the password.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoverBundleRequest {
+    pub username: String,
+    #[serde(with = "b64_array")]
+    pub recovery_auth_key: [u8; 32],
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoverBundleResponse {
+    #[serde(with = "b64")]
+    pub bundle: Vec<u8>,
+    pub bundle_rev: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mount {
     #[serde(with = "hex")]
@@ -286,6 +301,8 @@ redacted_debug!(
     LoginRequest,
     LoginResponse,
     RecoverRequest,
+    RecoverBundleRequest,
+    RecoverBundleResponse,
     PasswordChangeRequest,
     RecoveryKeyChangeRequest
 );

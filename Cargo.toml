@@ -12,6 +12,7 @@ publish = false
 klenba-core = { path = "crates/klenba-core" }
 klenba-protocol = { path = "crates/klenba-protocol" }
 klenba-client = { path = "crates/klenba-client" }
+klenba-server = { path = "crates/klenba-server" }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

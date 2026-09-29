@@ -678,6 +678,28 @@ mod tests {
     }
 
     #[test]
+    fn master_key_survives_device_storage() {
+        let account = account();
+        let bundle = &account.bundle;
+        let master = bundle
+            .unlock_with_recovery_key(&account.recovery_key)
+            .unwrap();
+        let stored = master.to_storage_bytes();
+        let rebuilt = MasterKey::from_storage_bytes(master.user_id(), master.id(), &stored);
+        let ns = bundle.namespace_keys[0].namespace_id;
+        let from_original = bundle.namespace_key(&master, ns).unwrap();
+        let from_rebuilt = bundle.namespace_key(&rebuilt, ns).unwrap();
+        assert_eq!(
+            from_original.secret().expose(),
+            from_rebuilt.secret().expose()
+        );
+        let printed = format!("{rebuilt:?}");
+        assert!(printed.contains("<redacted>"));
+        let hex: String = stored.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!printed.contains(&hex[..16]), "{printed}");
+    }
+
+    #[test]
     fn master_key_from_another_account_is_refused() {
         let (a, b) = (account(), account());
         let master_b = b.bundle.unlock_with_recovery_key(&b.recovery_key).unwrap();

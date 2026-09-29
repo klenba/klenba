@@ -47,6 +47,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/prelogin", post(accounts::prelogin))
         .route("/v1/login", post(accounts::login))
         .route("/v1/recover", post(accounts::recover))
+        .route("/v1/recover/bundle", post(accounts::recovery_bundle))
         .route("/v1/account", get(accounts::account))
         .route("/v1/account/password", put(accounts::change_password))
         .route(

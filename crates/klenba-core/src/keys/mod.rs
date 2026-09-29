@@ -65,6 +65,21 @@ impl MasterKey {
     pub fn user_id(&self) -> UserId {
         self.user_id
     }
+
+    /// The key's bytes, for a device's own key storage (its keychain) only, so it can
+    /// work without asking for the password. Erased from memory when dropped.
+    pub fn to_storage_bytes(&self) -> zeroize::Zeroizing<[u8; 32]> {
+        zeroize::Zeroizing::new(*self.secret.expose())
+    }
+
+    /// Rebuilds a master key from [`MasterKey::to_storage_bytes`], its key ID and user ID.
+    pub fn from_storage_bytes(user_id: UserId, id: KeyId, bytes: &[u8; 32]) -> MasterKey {
+        MasterKey {
+            user_id,
+            id,
+            secret: Secret32::from_slice(bytes).expect("32 bytes"),
+        }
+    }
 }
 
 impl fmt::Debug for MasterKey {

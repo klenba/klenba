@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Account, TestServer};
+use common::{Account, ServerExt, TestServer};
 use klenba_core::keys::{Argon2Params, RecoveryKey, create_account};
 use klenba_core::{NamespaceId, UserId};
 use klenba_protocol::*;
@@ -613,4 +613,84 @@ async fn forwarded_for_from_a_trusted_proxy_is_believed() {
         raw_login(&server, "someone-else", "203.0.113.77").await,
         401
     );
+}
+
+// ---- Recovery bundle ---------------------------------------------------------------------
+
+fn bundle_request(username: &str, key: [u8; 32]) -> RecoverBundleRequest {
+    RecoverBundleRequest {
+        username: username.into(),
+        recovery_auth_key: key,
+    }
+}
+
+#[tokio::test]
+async fn the_recovery_key_fetches_the_bundle() {
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    let key = *bob.keys.recovery_key.auth_key().as_bytes();
+    let response = server
+        .client()
+        .recovery_bundle(&bundle_request("bob", key))
+        .await
+        .unwrap();
+    assert_eq!(response.bundle, bob.bundle().encode());
+    assert_eq!(response.bundle_rev, 1);
+    // What a recovering device then does with it: reset the password.
+    let bundle = klenba_core::keys::KeyBundle::decode(&response.bundle).unwrap();
+    assert!(
+        bundle
+            .unlock_with_recovery_key(&bob.keys.recovery_key)
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn wrong_recovery_keys_and_unknown_users_look_the_same() {
+    let server = TestServer::start().await;
+    server.signup("bob", "pw").await;
+    let wrong = server
+        .client()
+        .recovery_bundle(&bundle_request("bob", [0; 32]))
+        .await
+        .unwrap_err();
+    let unknown = server
+        .client()
+        .recovery_bundle(&bundle_request("nobody", [0; 32]))
+        .await
+        .unwrap_err();
+    assert_eq!((status(&wrong), status(&unknown)), (401, 401));
+    assert_eq!(format!("{wrong}"), format!("{unknown}"));
+}
+
+#[tokio::test]
+async fn recovery_bundle_guessing_is_throttled_and_disabled_users_refused() {
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    let key = *bob.keys.recovery_key.auth_key().as_bytes();
+    for _ in 0..10 {
+        let err = server
+            .client()
+            .recovery_bundle(&bundle_request("bob", [0; 32]))
+            .await
+            .unwrap_err();
+        assert_eq!(status(&err), 401);
+    }
+    let throttled = server
+        .client()
+        .recovery_bundle(&bundle_request("bob", key))
+        .await
+        .unwrap_err();
+    assert_eq!(status(&throttled), 429);
+
+    server.clock.advance(15 * 60);
+    klenba_server::admin::set_disabled(&server.state.store, "bob", true)
+        .await
+        .unwrap();
+    let disabled = server
+        .client()
+        .recovery_bundle(&bundle_request("bob", key))
+        .await
+        .unwrap_err();
+    assert_eq!(status(&disabled), 403);
 }

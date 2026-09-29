@@ -94,6 +94,22 @@ pub async fn recover(
     .map(Json)
 }
 
+pub async fn recovery_bundle(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    ApiJson(request): ApiJson<RecoverBundleRequest>,
+) -> ApiResult<Json<RecoverBundleResponse>> {
+    accounts::recovery_bundle(
+        &state.store,
+        &state.throttle,
+        ip,
+        &request,
+        state.clock.now(),
+    )
+    .await
+    .map(Json)
+}
+
 pub async fn account(
     State(state): State<AppState>,
     auth: AuthDevice,

@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use common::TestServer;
+use common::{ServerExt, TestServer};
 use klenba_core::metadata::EntryKind;
 use klenba_core::{ChunkId, EntryId, NameTag};
 use klenba_protocol::limits::{MAX_CHUNK_BODY, MAX_ENCRYPTED_METADATA};

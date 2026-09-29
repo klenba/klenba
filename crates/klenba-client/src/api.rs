@@ -24,6 +24,10 @@ pub enum ApiError {
     Transport(reqwest::Error),
     /// The response was not what the protocol says.
     Decode(String),
+    /// A plain-HTTP server address other than localhost.
+    InsecureUrl(String),
+    /// Not an address at all.
+    InvalidUrl(String),
 }
 
 impl ApiError {
@@ -55,6 +59,8 @@ impl fmt::Display for ApiError {
             ApiError::Status { status, .. } => write!(f, "server returned {status}"),
             ApiError::Transport(e) => write!(f, "request failed: {e}"),
             ApiError::Decode(e) => write!(f, "unexpected response: {e}"),
+            ApiError::InsecureUrl(url) => write!(f, "{url} is not HTTPS"),
+            ApiError::InvalidUrl(url) => write!(f, "{url} is not a server address"),
         }
     }
 }
@@ -87,13 +93,22 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
-    /// `base` is the server's URL, such as `https://files.example.org`.
-    pub fn new(base: impl Into<String>) -> Client {
-        Client {
-            base: base.into().trim_end_matches('/').to_owned(),
+    /// `base` is the server's URL, such as `https://files.example.org`. It must be HTTPS,
+    /// except to this computer (`localhost`, `127.0.0.1`, `::1`), so device tokens and
+    /// auth keys never cross a network in the clear.
+    pub fn new(base: impl Into<String>) -> ApiResult<Client> {
+        let base = base.into().trim_end_matches('/').to_owned();
+        check_url(&base)?;
+        Ok(Client {
+            base,
             http: reqwest::Client::new(),
             token: None,
-        }
+        })
+    }
+
+    /// The server's address.
+    pub fn base(&self) -> &str {
+        &self.base
     }
 
     /// The same server, signed in with a device token.
@@ -175,6 +190,13 @@ impl Client {
 
     pub async fn recover(&self, request: &RecoverRequest) -> ApiResult<DeviceSession> {
         Self::json(self.post("/v1/recover", request)).await
+    }
+
+    pub async fn recovery_bundle(
+        &self,
+        request: &RecoverBundleRequest,
+    ) -> ApiResult<RecoverBundleResponse> {
+        Self::json(self.post("/v1/recover/bundle", request)).await
     }
 
     pub async fn account(&self) -> ApiResult<AccountResponse> {
@@ -275,7 +297,58 @@ impl Client {
     }
 }
 
+/// Refuses anything but HTTPS, except plain HTTP to this computer.
+pub fn check_url(url: &str) -> ApiResult<()> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| ApiError::InvalidUrl(url.to_owned()))?;
+    let local = matches!(
+        parsed.host(),
+        Some(url::Host::Domain("localhost"))
+            | Some(url::Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
+            | Some(url::Host::Ipv6(std::net::Ipv6Addr::LOCALHOST))
+    );
+    match parsed.scheme() {
+        "https" if parsed.host().is_some() => Ok(()),
+        "http" if local => Ok(()),
+        "http" => Err(ApiError::InsecureUrl(url.to_owned())),
+        _ => Err(ApiError::InvalidUrl(url.to_owned())),
+    }
+}
+
 /// Whether a status code means the request was refused for being too big.
 pub fn is_too_large(error: &ApiError) -> bool {
     error.status() == Some(StatusCode::PAYLOAD_TOO_LARGE.as_u16())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_https_or_this_computer() {
+        for ok in [
+            "https://files.example.org",
+            "https://files.example.org:8443/",
+            "http://localhost:8080",
+            "http://127.0.0.1:3000",
+            "http://[::1]:3000",
+        ] {
+            assert!(Client::new(ok).is_ok(), "{ok}");
+        }
+        for insecure in [
+            "http://files.example.org",
+            "http://192.168.1.10:8080",
+            "http://localhost.evil.com",
+        ] {
+            assert!(
+                matches!(Client::new(insecure), Err(ApiError::InsecureUrl(_))),
+                "{insecure}"
+            );
+        }
+        for invalid in ["files.example.org", "ftp://files.example.org", "https://"] {
+            assert!(
+                matches!(Client::new(invalid), Err(ApiError::InvalidUrl(_))),
+                "{invalid}"
+            );
+        }
+    }
 }

@@ -16,6 +16,8 @@ pub mod http;
 pub mod notify;
 pub mod store;
 pub mod sync;
+#[cfg(feature = "test-support")]
+pub mod testing;
 pub mod throttle;
 
 use clock::Clock;

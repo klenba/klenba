@@ -141,6 +141,20 @@ fn account_samples() {
         },
     );
     check(
+        "recover_bundle_request",
+        RecoverBundleRequest {
+            username: "bob".into(),
+            recovery_auth_key: seq(0x80),
+        },
+    );
+    check(
+        "recover_bundle_response",
+        RecoverBundleResponse {
+            bundle: vec![0xa7, 0x61, 0x76, 0x01],
+            bundle_rev: 2,
+        },
+    );
+    check(
         "account",
         AccountResponse {
             username: "bob".into(),

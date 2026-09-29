@@ -82,6 +82,13 @@ so it does not reveal whether the account exists.
 `{"device_id", "device_token", "bundle", "bundle_rev"}`. A wrong key and an unknown
 username both give the same 401. A disabled user gets 403.
 
+### `POST /v1/recover/bundle` (public)
+
+`{"username", "recovery_auth_key"}` returns `{"bundle", "bundle_rev"}`: the key bundle a
+device needs to build its password reset, when it has only the recovery key. A wrong
+key and an unknown username both give the same 401, and each failure counts toward
+[throttling](#throttling). A disabled user gets 403.
+
 ### `POST /v1/recover` (public)
 
 `{"username", "recovery_auth_key", "new_bundle", "new_password_auth_key", "device_name"}`
@@ -118,7 +125,7 @@ token stops working. Another user's device gives 404.
 ### Throttling
 
 After 10 failed attempts within 15 minutes for one username or from one client IP
-(wrong password or recovery key at login or recover, or a wrong current password when
+(wrong password or recovery key at login, recover or recover/bundle, or a wrong current password when
 changing the password or recovery key), further attempts for that username or IP get
 429 until the window has passed, even with the right key.
 

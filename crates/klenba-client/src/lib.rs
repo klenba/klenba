@@ -1,3 +1,15 @@
-//! The klenba client. For now, only the protocol client used to talk to a server.
+//! The klenba client: the protocol client and the account commands' logic.
+//!
+//! Everything here is a library, so the flows can be tested without a terminal or a
+//! desktop keyring; the `klenba` binary only parses arguments and picks the real
+//! terminal and keychain.
 
+pub mod account;
 pub mod api;
+pub mod config;
+pub mod error;
+pub mod keystore;
+pub mod password;
+pub mod prompt;
+
+pub use error::{Error, ErrorKind, Result};

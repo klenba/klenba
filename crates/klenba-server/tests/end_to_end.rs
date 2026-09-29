@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use common::TestServer;
+use common::{ServerExt, TestServer};
 use klenba_client::api::Client;
 use klenba_core::chunking::{chunk_all, decrypt_chunk, encrypt_chunk};
 use klenba_core::keys::{Argon2Params, KeyBundle, NamespaceKeys, PasswordKeys, create_account};

@@ -29,7 +29,7 @@ Every new password (at signup, when changing the password, and when recovering) 
 The estimate SHALL treat the username, the server's hostname and the word `klenba` as known words, so passwords built from them score as if an attacker guessed them first.
 
 #### Scenario: Password built from the username
-- **WHEN** user `margaret` on `files.example.org` chooses `margaret-files-2026`
+- **WHEN** user `zorblax` on `files.example.org` chooses `Zorblax2026!`, which the estimator would otherwise rate as strong
 - **THEN** it is refused
 
 ### Requirement: Refusals explain themselves
