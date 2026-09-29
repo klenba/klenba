@@ -1,0 +1,333 @@
+//! One `klenba sync`: unlock, check the folder, put back what a stopped run left stashed,
+//! pull, scan, plan, guard, apply, and report. If the server refused a change because
+//! another device changed the same entry meanwhile, it goes round again (up to three
+//! times), so the other device's change is merged by the same rules.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use klenba_core::EntryId;
+use klenba_core::keys::{KeyBundle, NamespaceKeys};
+
+use super::apply::{Applied, Applier};
+use super::folder::folder_of;
+use super::plan::{
+    FolderState, PlanInput, check_folder, deletions, match_local, needs_confirmation, paths, plan,
+};
+use super::pull::pull;
+use super::scan::{SkipReason, disk_path, is_ignored, read_content, scan};
+use super::state::{State, state_path};
+use crate::account;
+use crate::config::Paths;
+use crate::error::{Error, ErrorKind, Result};
+use crate::keystore::KeyStore;
+use crate::prompt::Prompt;
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Go ahead with a run that deletes many entries, without asking.
+    pub allow_deletes: bool,
+    /// For tests: stop right after this many actions took effect, before recording the
+    /// last, as a crash would.
+    #[doc(hidden)]
+    pub stop_after: Option<usize>,
+}
+
+/// What a run did, for the summary.
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    pub folder: PathBuf,
+    pub uploaded: usize,
+    pub downloaded: usize,
+    pub deleted_here: usize,
+    pub deleted_there: usize,
+    pub moved: usize,
+    /// Conflicted copies made, as paths in the folder.
+    pub conflicts: Vec<String>,
+    /// What was left out, each with why: invalid names, links, unreadable files, steps
+    /// that could not be done. Anything here makes the run fail.
+    pub skipped: Vec<String>,
+    /// Files that changed while they were read; the next run syncs them.
+    pub busy: Vec<String>,
+    /// Entries on the server whose metadata could not be read; never applied.
+    pub unreadable: usize,
+    /// How many files were read to find their content (unchanged ones are not).
+    pub files_read: usize,
+}
+
+impl Report {
+    /// Whether anything was left out for an error.
+    pub fn failed(&self) -> bool {
+        !self.skipped.is_empty()
+    }
+
+    fn add(&mut self, applied: Applied) {
+        self.uploaded += applied.uploaded;
+        self.downloaded += applied.downloaded;
+        self.deleted_here += applied.deleted_here;
+        self.deleted_there += applied.deleted_there;
+        self.moved += applied.moved;
+        self.skipped.extend(applied.skipped);
+    }
+
+    /// One line of counts, then one line per conflicted copy, skipped item and busy file.
+    pub fn lines(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut count = |n: usize, what: &str| {
+            if n > 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        };
+        count(self.uploaded, "uploaded");
+        count(self.downloaded, "downloaded");
+        count(self.moved, "moved");
+        count(self.deleted_here, "deleted here");
+        count(self.deleted_there, "deleted on the server");
+        let mut lines = vec![if parts.is_empty() {
+            "Everything is up to date.".to_owned()
+        } else {
+            format!("Synced: {}.", parts.join(", "))
+        }];
+        for copy in &self.conflicts {
+            lines.push(format!(
+                "Conflicted copy: {copy} (both sides changed it; both versions are kept)"
+            ));
+        }
+        for busy in &self.busy {
+            lines.push(format!(
+                "{busy}: changing while being read; will sync next time"
+            ));
+        }
+        if self.unreadable > 0 {
+            lines.push(format!(
+                "{} entries on the server could not be read and were left alone",
+                self.unreadable
+            ));
+        }
+        for skipped in &self.skipped {
+            lines.push(skipped.clone());
+        }
+        lines
+    }
+}
+
+/// The account's namespace keys, unlocked with this device's master key.
+async fn namespace_keys(session: &account::Session) -> Result<NamespaceKeys> {
+    let account = session.client.account().await?;
+    let bundle = KeyBundle::decode(&account.bundle)
+        .map_err(|e| Error::other(format!("the account's key bundle cannot be read: {e}")))?;
+    let key = bundle
+        .namespace_key(&session.secrets.master_key(), session.config.namespace_id)
+        .map_err(|e| Error::other(format!("the account's keys cannot be unlocked: {e}")))?;
+    Ok(key.subkeys())
+}
+
+/// What the folder looks like, before anything is done.
+fn folder_state(folder: &Path) -> FolderState {
+    let meta = match std::fs::metadata(folder) {
+        Ok(meta) if meta.is_dir() => meta,
+        Ok(_) => return FolderState::Unreadable,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FolderState::Missing,
+        Err(_) => return FolderState::Unreadable,
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return FolderState::Unreadable;
+    };
+    let empty = entries.flatten().all(|e| {
+        e.file_name()
+            .to_str()
+            .is_some_and(|name| is_ignored(name, true))
+    });
+    FolderState::Present {
+        empty,
+        identity: (meta.dev(), meta.ino()),
+    }
+}
+
+fn identity_text((dev, ino): (u64, u64)) -> String {
+    format!("{dev}:{ino}")
+}
+
+fn identity_of(text: &str) -> Option<(u64, u64)> {
+    let (dev, ino) = text.split_once(':')?;
+    Some((dev.parse().ok()?, ino.parse().ok()?))
+}
+
+/// Syncs this computer's folder with the server, once.
+pub async fn sync(
+    paths: &Paths,
+    store: Arc<dyn KeyStore>,
+    options: &Options,
+    prompt: &mut dyn Prompt,
+) -> Result<Report> {
+    let session = account::session(paths, store).await?;
+    let keys = namespace_keys(&session).await?;
+    let folder = folder_of(&session.config)?;
+    let device = session.config.device_name.clone();
+    let state = State::open(&state_path(paths)).await?;
+    let result = run(&session, &keys, &folder, &device, &state, options, prompt).await;
+    state.close().await;
+    let mut report = result?;
+    report.folder = folder;
+    Ok(report)
+}
+
+async fn run(
+    session: &account::Session,
+    keys: &NamespaceKeys,
+    folder: &Path,
+    device: &str,
+    state: &State,
+    options: &Options,
+    prompt: &mut dyn Prompt,
+) -> Result<Report> {
+    let namespace = session.config.namespace_id;
+    let mut synced = state.synced().await?;
+    let recorded = state
+        .meta("folder_identity")
+        .await?
+        .and_then(|t| identity_of(&t));
+    let before = folder_state(folder);
+    check_folder(before, synced.len(), recorded).map_err(Error::other)?;
+    // The work directory for downloads and moves in progress, on the same disk as the
+    // folder so its renames are atomic.
+    let work = super::apply::tmp_dir(folder);
+    std::fs::create_dir_all(&work)
+        .map_err(|e| Error::other(format!("cannot create {}: {e}", work.display())))?;
+
+    let mut report = Report::default();
+    let mut confirmed = options.allow_deletes;
+    for _ in 0..3 {
+        let mut applier = Applier {
+            root: folder,
+            client: &session.client,
+            namespace,
+            keys,
+            state,
+            synced,
+            stop_after: None,
+            actions: 0,
+        };
+        let stuck = applier.recover().await?;
+        if !stuck.is_empty() {
+            return Err(Error::other(format!(
+                "an earlier sync stopped while moving {}, and it cannot go back in place; move it back \
+                 into the folder yourself, then sync again",
+                stuck.join(", ")
+            )));
+        }
+        synced = applier.synced;
+
+        report.unreadable = pull(&session.client, namespace, keys, state).await?.len();
+        let found = scan(folder)?;
+        report.skipped.extend(
+            found
+                .skipped
+                .iter()
+                .filter(|s| s.reason != SkipReason::Busy)
+                .map(|s| s.describe()),
+        );
+        let mut matched = match_local(&found.items, &synced, &mut EntryId::random);
+        for (id, path) in &matched.needs_content {
+            let view = matched.local.get_mut(id).expect("matched");
+            match read_content(&disk_path(folder, path), keys) {
+                Ok(Some((content, fingerprint))) => {
+                    view.node.content = Some(content);
+                    view.fingerprint = fingerprint;
+                    report.files_read += 1;
+                }
+                Ok(None) => report.busy.push(path.join("/")),
+                Err(e) => report
+                    .skipped
+                    .push(format!("{}: not synced, {e}", path.join("/"))),
+            }
+        }
+
+        let remote = state.remote().await?;
+        let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let plan = plan(
+            PlanInput {
+                local: matched.local,
+                synced: &synced,
+                remote: &remote,
+                device,
+                date: &date,
+            },
+            &mut EntryId::random,
+        );
+
+        let doomed = deletions(&plan, &synced);
+        if !confirmed && needs_confirmation(doomed.len(), synced.len()) {
+            confirm(prompt, &doomed)?;
+            confirmed = true;
+        }
+
+        let target_paths = paths(&plan.target);
+        let mut applier = Applier {
+            root: folder,
+            client: &session.client,
+            namespace,
+            keys,
+            state,
+            synced,
+            stop_after: options.stop_after,
+            actions: 0,
+        };
+        let applied = applier.apply(&plan).await?;
+        synced = applier.synced;
+        let raced = applied.raced;
+        report.add(applied);
+        report.conflicts.extend(
+            plan.conflicts
+                .iter()
+                .filter_map(|c| target_paths.get(&c.copy))
+                .map(|p| p.join("/")),
+        );
+        if raced == 0 {
+            break;
+        }
+    }
+
+    if let FolderState::Present { identity, .. } = folder_state(folder) {
+        state
+            .set_meta("folder_identity", &identity_text(identity))
+            .await?;
+    }
+    Ok(report)
+}
+
+/// Asks before a run that deletes many entries, at a terminal; refuses otherwise.
+fn confirm(prompt: &mut dyn Prompt, doomed: &[String]) -> Result<()> {
+    let n = doomed.len();
+    if !prompt.interactive() {
+        return Err(Error::new(
+            ErrorKind::Aborted,
+            format!(
+                "this sync would delete {n} files and folders (such as {}), so nothing was changed; \
+                 run `klenba sync --allow-deletes` to go ahead",
+                doomed
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+    prompt.say(&format!(
+        "This sync would delete {n} files and folders, here or on the server:"
+    ));
+    for path in doomed.iter().take(20) {
+        prompt.say(&format!("  {path}"));
+    }
+    if n > 20 {
+        prompt.say(&format!("  and {} more", n - 20));
+    }
+    let answer = prompt.line(&format!("Delete these {n} files and folders? [y/N] "))?;
+    if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err(Error::new(ErrorKind::Aborted, "nothing was changed"))
+    }
+}

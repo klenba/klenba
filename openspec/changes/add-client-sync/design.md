@@ -79,12 +79,14 @@ An entry is **unchanged** if its size, mtime and inode match its `synced` row. O
 
 ### D5. Identity: paths on disk, entry IDs on the server
 
-The synced tree gives every known entry a path, built by joining decrypted names from the root. A scanned item is matched to an entry:
+The synced tree gives every known entry a path, built by joining decrypted names from the root. Paths are compared in normalized form (NFC plus case folding, the same as name tags). A scanned item is matched to an entry in four passes, strongest evidence first:
 
-1. by **path**, compared in normalized form (NFC plus case folding, the same as name tags);
-2. failing that, by **inode**, for items at new paths whose inode belongs to a `synced` entry whose path is now empty on disk. This is a local rename or move.
+1. same **path and inode**;
+2. same **inode**, and unchanged (a file with the same size and mtime, or a folder): a local rename or move, even if something new now has the old path;
+3. same **inode** alone: moved and edited, if nothing of its kind spelled the same is at the old path now (a file replaced in place keeps its name), other than items already matched to other entries;
+4. same **path**, spelled the same (up to Unicode form): a file replaced in place.
 
-An item matching neither is **new**. A `synced` entry matching no item is **gone** locally.
+An item matching none is **new**. A `synced` entry matching no item is **gone** locally. A new item in the same place (folder and normalized name) as a server entry that is not on disk is that entry: a first sync, or a run that stopped before recording its work. A name that differs from the synced one only in Unicode form (macOS reports some names decomposed) is not a rename; a change of case is.
 
 ### D6. The plan: three states per entry
 
@@ -94,8 +96,9 @@ An item matching neither is **new**. A `synced` entry matching no item is **gone
   unchanged           unchanged            none
   changed/moved/gone  unchanged            upload: update / move / delete
   unchanged           changed/moved/gone   download: update / move / delete locally
-  changed             changed              both edited: server's version keeps the name,
-                                           local version -> conflicted copy (new entry)
+  changed             changed              both edited: server's version stays as the
+                                           server has it, local version (moved or not) ->
+                                           conflicted copy where it is here (new entry)
   changed             deleted              edit wins: re-create on the server (new entry)
   gone                changed              edit wins: download again
   moved               moved                server's move wins; local edits, if any, kept
@@ -103,7 +106,15 @@ An item matching neither is **new**. A `synced` entry matching no item is **gone
   that path           same path            different: local -> conflicted copy
 ```
 
-- **Ordering:** folders are created before their contents, contents deleted before their folders. Moves that would collide or loop go through a temporary name in `.klenba/`.
+- **Ordering:** a run carries out three phases. First the disk's moves, deletions and new items: everything that moves is stashed in its own slot under `.klenba/tmp`, deletions run deepest first, then folders, downloads of new files and stashed items are put in place, parents first. Then the commits. Then new content for files already in place. On the server, content goes first, folders before their contents and contents are deleted before their folders; moves that would collide or loop go through a temporary name (`.klenba-tmp-<id>`) in the same commit where possible. Both orders are computed by simulating the side's rules, so every step is valid when it runs.
+- **New IDs from the merge** (a conflicted copy, an edited entry the server deleted, a folder recreated for new contents) are derived from the entry they come from, its synced revision and, for copies, the content. Planning the same situation again gives the same ID, so a run that stopped after committing one adopts it next time instead of making another.
+- **Recording progress:** after each step, the entry's synced row is updated. For each of its position, data and mode, the row holds what the disk and the server now agree on, and where they do not agree yet, what it was at the last sync. A run stopped at any point leaves the next run exactly the changes still to carry out. Downloads run after the commits so that a file whose inode a download replaces is already recorded at the path it is found at.
+- **Stopping safely at any point:** a few records are written *before* the rename they describe, since a rename keeps the inode:
+  - an unstash records its progress ahead of its rename;
+  - a create or download records the inode its new file will have, as a hint that identifies the file only (never its content), matched before anything else;
+  - a stash records where the item came from and where it is going (the `stash` table), so the next run starts by putting it where it was going (creating only folders the plan itself was creating), else back where it came from, else back inside its folder wherever that went, in passes until nothing is left. If an item cannot be put anywhere, the run stops and says where it is, rather than let the folder look like it lost it.
+  - When a local item is placed under another entry's ID (a conflicted copy, a recreated entry), the entry that recorded its inode stops claiming it: a conflict's server version forgets its row and is downloaded as new, an entry the item was mistaken for keeps its row without the inode, and an entry the item replaces carries the item's inode until the replacement is recorded.
+  The planner tests stop randomized runs at every step, including between each of these records and its rename, and check that the next run converges with every written version kept, nothing duplicated and no conflict settled twice.
 - **Uploads** are batched into commits of up to 1000 operations, in dependency order. Each revision's metadata is encrypted for the revision number the commit will produce (`base_rev + 1`, or 1 for a create).
 - **A conflict result from the server** (another device won a race during this run) is not an error. The entry is re-pulled, and the local version becomes a conflicted copy by the same rule.
 
@@ -126,7 +137,7 @@ The guard counts the deletions in the plan, both local deletions sent to the ser
 - **Ignored:** `.DS_Store`, `._*`, `*.swp`, `~$*`, `Thumbs.db`, `desktop.ini`, `.klenba/`.
 - **Skipped with a warning:** names that fail `naming::validate`, symbolic links, sockets, devices and FIFOs.
 - **Downloads:** chunks fetched, decrypted and verified (the chunk ID is re-derived), written to `.klenba/tmp/<random>`, fsynced, then renamed over the destination. Then the mtime and executable bit are set.
-- **Case-insensitive filesystems** (macOS by default) are detected per folder by a probe file in `.klenba/`. On them, a download whose normalized name collides with a different local entry becomes a conflicted copy instead of overwriting. Renames that only change case go through a temporary name.
+- **Case-insensitive filesystems** (macOS by default) need no detection: the planner compares names in normalized form (case-folded) on every filesystem, so two items whose names differ only in case never share a folder. A download whose normalized name matches a different local item becomes a conflicted copy instead of overwriting it, on Linux too. Renames that only change case go through the stash in `.klenba/tmp`. Nothing is ever renamed or written over an item the scan did not see: a destination that exists when a step runs is left alone and the step is retried next run.
 
 ### D10. Commands and output
 
@@ -146,7 +157,7 @@ A Forgejo runner in host mode on the project owner's M1 Mac, labelled `macos-arm
 - [Inode reuse: a file is deleted and a new one gets the old inode] → An inode match also requires the old path to be gone and the kind to match. A wrong guess is a move plus an edit, and both versions stay on the server.
 - [Filesystems with unstable inodes (some network mounts)] → Rename detection falls back to delete plus create. The content is deduplicated, so there is no re-upload; only history continuity is lost.
 - [A clock skewed on one device] → mtimes are only compared against the same device's own records, never across devices. Conflicts are decided by revisions, not times.
-- [A crash between a commit and saving `synced`] → The next run sees its own change as a remote change with identical content and adopts it (the same-content rule).
+- [A crash between a step and recording it] → The next run sees the change it made as already agreed (the same-content rule), or finds the item by path or inode, or adopts the committed entry by its derived ID. The planner tests stop randomized runs at every step and check that the next run ends in the same state.
 - [The guard rails annoy someone genuinely clearing a folder] → A single `y` or `--allow-deletes`. The friction is deliberate.
 - [The macOS runner is not registered yet] → The `test-macos` job waits for it. Stage (a) is not complete until the job is green.
 

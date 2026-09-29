@@ -67,6 +67,14 @@ enum Command {
     },
     /// Show which account this computer is signed in to, and your storage.
     Status,
+    /// Show the synced folder, or choose it before the first sync (default ~/Klenba).
+    Folder { path: Option<std::path::PathBuf> },
+    /// Bring the synced folder and the server into agreement, once.
+    Sync {
+        /// Go ahead even if the sync deletes many files and folders.
+        #[arg(long)]
+        allow_deletes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -179,6 +187,38 @@ async fn run(command: Command) -> klenba_client::Result<()> {
         } => account::revoke_device(&paths, &mut prompt, configured_store(&paths)?, &id).await?,
         Command::Status => {
             account::status(&paths, &mut prompt, configured_store(&paths)?).await?;
+        }
+        Command::Folder { path: None } => {
+            let config = config::require(&paths)?;
+            println!(
+                "{}",
+                klenba_client::sync::folder::folder_of(&config)?.display()
+            );
+        }
+        Command::Folder { path: Some(path) } => {
+            let chosen = klenba_client::sync::folder::set_folder(&paths, &path).await?;
+            println!("This computer will sync {}.", chosen.display());
+        }
+        Command::Sync { allow_deletes } => {
+            let options = klenba_client::sync::run::Options {
+                allow_deletes,
+                ..Default::default()
+            };
+            let report = klenba_client::sync::run::sync(
+                &paths,
+                configured_store(&paths)?,
+                &options,
+                &mut prompt,
+            )
+            .await?;
+            for line in report.lines() {
+                println!("{line}");
+            }
+            if report.failed() {
+                return Err(klenba_client::Error::other(
+                    "some files and folders were not synced (listed above)",
+                ));
+            }
         }
     }
     Ok(())

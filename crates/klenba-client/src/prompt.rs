@@ -105,6 +105,7 @@ pub struct ScriptedPrompt<F: FnMut(&str, &[String]) -> Option<String>> {
     answer: F,
     pub said: Vec<String>,
     pub asked: Vec<String>,
+    at_terminal: bool,
 }
 
 impl<F: FnMut(&str, &[String]) -> Option<String>> ScriptedPrompt<F> {
@@ -113,7 +114,14 @@ impl<F: FnMut(&str, &[String]) -> Option<String>> ScriptedPrompt<F> {
             answer,
             said: Vec::new(),
             asked: Vec::new(),
+            at_terminal: false,
         }
+    }
+
+    /// The same, behaving as a person at a terminal.
+    pub fn at_terminal(mut self) -> Self {
+        self.at_terminal = true;
+        self
     }
 
     fn ask(&mut self, label: &str) -> Result<String> {
@@ -141,7 +149,7 @@ impl<F: FnMut(&str, &[String]) -> Option<String>> Prompt for ScriptedPrompt<F> {
     }
 
     fn interactive(&self) -> bool {
-        false
+        self.at_terminal
     }
 }
 

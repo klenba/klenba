@@ -169,11 +169,13 @@ async fn root_namespace(client: &Client) -> Result<NamespaceId> {
 }
 
 /// Stores the device's secrets, then the configuration: the last step of signing in.
+#[allow(clippy::too_many_arguments)]
 async fn finish_sign_in(
     paths: &Paths,
     storage: &Storage,
     server: &Client,
     username: &str,
+    device_name: &str,
     session: &DeviceSession,
     master: &MasterKey,
     namespace_id: NamespaceId,
@@ -185,6 +187,8 @@ async fn finish_sign_in(
         namespace_id,
         device_id: session.device_id,
         key_storage: storage.kind,
+        folder: None,
+        device_name: device_name.to_owned(),
     };
     let secrets = DeviceSecrets::new(session.device_token.clone(), master);
     let (store, account) = (storage.store.clone(), config.keychain_account());
@@ -245,6 +249,7 @@ pub async fn signup(
         storage,
         &client,
         &invite.username,
+        device_name,
         &session,
         &master,
         namespace_id,
@@ -298,6 +303,7 @@ pub async fn login(
         storage,
         &client,
         username,
+        device_name,
         &session,
         &master,
         namespace_id,
@@ -356,6 +362,7 @@ pub async fn recover(
         storage,
         &client,
         username,
+        device_name,
         &session,
         &master,
         namespace_id,
@@ -424,6 +431,7 @@ pub async fn logout(
     };
     let account = session.config.keychain_account();
     blocking(move || store.delete(&account)).await?;
+    crate::sync::forget(paths, &session.config)?;
     config::remove(paths)?;
     if revoked {
         prompt.say("Signed out. This computer's keys are removed.");

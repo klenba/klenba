@@ -11,5 +11,6 @@ pub mod error;
 pub mod keystore;
 pub mod password;
 pub mod prompt;
+pub mod sync;
 
 pub use error::{Error, ErrorKind, Result};

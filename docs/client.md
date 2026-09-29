@@ -2,11 +2,9 @@
 
 klenba keeps a folder of your files in sync between your computers through a server
 you or someone you trust runs. Everything is encrypted on your computer before it
-leaves, so the server stores data it cannot read. This guide covers your account: signing up,
-keeping your recovery key, signing in other computers, and what to do if you forget
-your password.
-
-> Syncing files is not in this version yet. It arrives in the next release.
+leaves, so the server stores data it cannot read. This guide covers your account (signing
+up, keeping your recovery key, signing in other computers, what to do if you forget your
+password) and [syncing your folder](#syncing-your-folder).
 
 ## Sign up
 
@@ -96,6 +94,73 @@ explaining why. Common words with a number, your name, your username or the serv
 name are all refused. What works best is **four or more random words**, such as
 `plinth marmot cider oboe`: long, easy to remember, and hard to guess.
 
+## Syncing your folder
+
+Each computer syncs one folder: `~/Klenba` unless you choose another before its first
+sync.
+
+```sh
+klenba folder
+klenba folder ~/Documents/Shared
+```
+
+The first shows the folder; the second chooses it. After a computer has synced once, its
+folder cannot be moved.
+
+Then, whenever you want the folder and the server to agree:
+
+```sh
+klenba sync
+```
+
+It uploads what changed here, downloads what changed on your other computers, and prints
+a short summary. Renames and moves are sent as moves, and a file already on the server is
+never uploaded twice: a second computer that already has the same files adopts them on its
+first sync. Files that did not change since the last sync are not even read.
+
+A sync that stops part way, because the computer went to sleep or lost power or you
+pressed Ctrl-C, is finished by the next one. A download is written next to the folder's
+files and only moved into place once complete, so you never see half a file.
+
+### When both sides changed a file
+
+If a file was edited here and on another computer since the last sync, both versions are
+kept. The other computer's version keeps the name; yours is saved next to it as a
+**conflicted copy**, such as `report (conflicted copy, laptop 2026-09-29).pdf`, and the
+summary names it. Look at both and keep what you want; the copy syncs like any other file.
+
+An edit always wins over a deletion: a file you edited that was deleted elsewhere comes
+back, and so does one edited elsewhere that you deleted.
+
+### Deleting many files
+
+If a sync would delete more than 25 files and folders, or at least 5 that are more than a
+fifth of everything synced, it stops first. At a terminal it lists them and asks
+`Delete these N files and folders? [y/N]`. In a script it changes nothing and exits with an
+error; if the deletions are what you meant, run:
+
+```sh
+klenba sync --allow-deletes
+```
+
+If the folder is missing, can't be read, or is suddenly empty on what looks like a
+different disk (an external drive that isn't connected), klenba refuses to sync at all,
+since that would delete everything everywhere. Reconnect the drive or put the folder back.
+
+### What is not synced
+
+- **Ignored**, silently: `.DS_Store`, `._*`, `*.swp`, `~$*`, `Thumbs.db`, `desktop.ini`,
+  and the folder's own `.klenba` directory, which holds downloads in progress.
+- **Skipped** with a warning, and the command exits with an error so scripts notice: names
+  that could not exist on every computer (with `: * ? " < > | \`, ending in a space or a
+  dot, or reserved on Windows such as `CON`), symbolic links, and special files.
+- A file that changes while it is being read, such as one still downloading in your
+  browser, waits for the next sync.
+
+Names are compared the way macOS compares them: `Report.pdf` and `report.pdf` are the same
+name. Two files whose names differ only in case, which Linux allows, sync as one file and
+a conflicted copy.
+
 ## Status and signing out
 
 ```sh
@@ -103,6 +168,8 @@ klenba status
 klenba logout
 ```
 
-`logout` signs this computer out on the server, then removes its keys and settings.
+`logout` signs this computer out on the server, then removes its keys, settings and sync
+state. Your files stay in the folder; after signing in again, the next sync adopts them
+without uploading anything again.
 If the server can't be reached, it changes nothing; `klenba logout --force` removes
 the local keys anyway, and you then revoke the device from another computer.

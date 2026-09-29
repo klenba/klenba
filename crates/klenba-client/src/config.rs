@@ -89,6 +89,12 @@ pub struct AccountConfig {
     #[serde(with = "hex")]
     pub device_id: DeviceId,
     pub key_storage: KeyStorage,
+    /// The synced folder, when chosen with `klenba folder`; `~/Klenba` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    /// This computer's name, for conflicted copies.
+    #[serde(default)]
+    pub device_name: String,
 }
 
 impl AccountConfig {
@@ -250,6 +256,8 @@ mod tests {
             namespace_id: NamespaceId::from_bytes([2; 16]),
             device_id: DeviceId::from_bytes([3; 16]),
             key_storage: KeyStorage::Keychain,
+            folder: None,
+            device_name: "laptop".into(),
         }
     }
 

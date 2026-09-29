@@ -143,6 +143,8 @@ fn help_lists_every_command_and_failures_are_one_line() {
         "recovery-key",
         "devices",
         "status",
+        "folder",
+        "sync",
     ] {
         assert!(
             help.stdout.contains(&format!("  {command} ")),
@@ -271,6 +273,182 @@ async fn the_whole_account_journey_through_the_binary() {
         let logout = klenba(&laptop, &["logout"], nothing);
         assert!(logout.status.success(), "{}", logout.stderr);
         assert!(!laptop.join("config.toml").exists() && !laptop.join("key").exists());
+    })
+    .await
+    .unwrap();
+    drop(server);
+}
+
+/// Every file in a folder but `.klenba`, with its content.
+fn files(folder: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.file_name().unwrap() == ".klenba" {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let name = path
+                    .strip_prefix(folder)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                found.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn syncing_two_computers_through_the_binary() {
+    let server = TestServer::start().await;
+    let code = server.invite("carol").await;
+    let url = server.url.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let (laptop, desktop) = (root.join("laptop"), root.join("desktop"));
+        let (laptop_files, desktop_files) = (root.join("laptop-files"), root.join("desktop-files"));
+        let signup = klenba(
+            &laptop,
+            &[
+                "signup",
+                &url,
+                &code,
+                "--key-file",
+                "--device-name",
+                "laptop",
+            ],
+            person(STRONG, None),
+        );
+        assert!(signup.status.success(), "{}", signup.stderr);
+        let login = klenba(
+            &desktop,
+            &[
+                "login",
+                &url,
+                "carol",
+                "--key-file",
+                "--device-name",
+                "desktop",
+            ],
+            person(STRONG, None),
+        );
+        assert!(login.status.success(), "{}", login.stderr);
+
+        // Choosing the folders.
+        let default = klenba(&laptop, &["folder"], nothing);
+        assert!(
+            default.status.success() && default.stdout.trim_end().ends_with("Klenba"),
+            "{}",
+            default.stdout
+        );
+        for (home, folder) in [(&laptop, &laptop_files), (&desktop, &desktop_files)] {
+            let chosen = klenba(home, &["folder", folder.to_str().unwrap()], nothing);
+            assert!(chosen.status.success(), "{}", chosen.stderr);
+            assert!(chosen.stdout.contains("This computer will sync"));
+        }
+
+        // A round trip.
+        std::fs::create_dir_all(laptop_files.join("docs")).unwrap();
+        std::fs::write(laptop_files.join("docs/plan.txt"), "the plan").unwrap();
+        for i in 0..30 {
+            std::fs::write(laptop_files.join(format!("n{i:02}.txt")), "note").unwrap();
+        }
+        let up = klenba(&laptop, &["sync"], nothing);
+        assert!(up.status.success(), "{}", up.stderr);
+        assert!(up.stdout.contains("Synced: 31 uploaded."), "{}", up.stdout);
+        let down = klenba(&desktop, &["sync"], nothing);
+        assert!(down.status.success(), "{}", down.stderr);
+        assert!(
+            down.stdout.contains("Synced: 31 downloaded."),
+            "{}",
+            down.stdout
+        );
+        assert_eq!(files(&desktop_files), files(&laptop_files));
+        let idle = klenba(&desktop, &["sync"], nothing);
+        assert_eq!(idle.stdout.trim(), "Everything is up to date.");
+
+        // The folder cannot move now.
+        let moved = klenba(
+            &desktop,
+            &["folder", root.join("elsewhere").to_str().unwrap()],
+            nothing,
+        );
+        assert!(!moved.status.success());
+        assert!(
+            moved
+                .stderr
+                .contains("cannot be changed after the first sync"),
+            "{}",
+            moved.stderr
+        );
+
+        // A conflict.
+        std::fs::write(laptop_files.join("docs/plan.txt"), "the laptop's plan").unwrap();
+        assert!(klenba(&laptop, &["sync"], nothing).status.success());
+        std::fs::write(desktop_files.join("docs/plan.txt"), "the desktop's plan").unwrap();
+        let conflict = klenba(&desktop, &["sync"], nothing);
+        assert!(conflict.status.success(), "{}", conflict.stderr);
+        assert!(
+            conflict
+                .stdout
+                .contains("Conflicted copy: docs/plan (conflicted copy, desktop "),
+            "{}",
+            conflict.stdout
+        );
+
+        // Many deletions: refused in a script, done with --allow-deletes.
+        for i in 0..30 {
+            std::fs::remove_file(laptop_files.join(format!("n{i:02}.txt"))).unwrap();
+        }
+        let refused = klenba(&laptop, &["sync"], nothing);
+        assert!(!refused.status.success());
+        assert!(
+            refused.stderr.contains("--allow-deletes"),
+            "{}",
+            refused.stderr
+        );
+        let allowed = klenba(&laptop, &["sync", "--allow-deletes"], nothing);
+        assert!(allowed.status.success(), "{}", allowed.stderr);
+        let refused = klenba(&desktop, &["sync"], nothing);
+        assert!(
+            !refused.status.success() && refused.stderr.contains("would delete 30"),
+            "{}",
+            refused.stderr
+        );
+        assert!(desktop_files.join("n00.txt").exists());
+        assert!(
+            klenba(&desktop, &["sync", "--allow-deletes"], nothing)
+                .status
+                .success()
+        );
+        assert!(!desktop_files.join("n00.txt").exists());
+
+        // Something skipped for an error: reported, exit non-zero.
+        std::fs::write(desktop_files.join("what?.txt"), "?").unwrap();
+        let skipped = klenba(&desktop, &["sync"], nothing);
+        assert!(!skipped.status.success());
+        assert!(
+            skipped.stdout.contains("what?.txt: not synced"),
+            "{}",
+            skipped.stdout
+        );
+        std::fs::remove_file(desktop_files.join("what?.txt")).unwrap();
+
+        // A missing folder is refused.
+        std::fs::rename(&desktop_files, root.join("desktop-files-moved")).unwrap();
+        let missing = klenba(&desktop, &["sync"], nothing);
+        assert!(!missing.status.success());
+        assert!(missing.stderr.contains("missing"), "{}", missing.stderr);
+        assert_eq!(missing.stderr.lines().count(), 1, "{}", missing.stderr);
     })
     .await
     .unwrap();
