@@ -84,7 +84,7 @@ When confirming a recovery key, the client SHALL ask for words at three distinct
 - **THEN** the command says the recovery key was mistyped before contacting the server
 
 ### Requirement: Logout
-`klenba logout` SHALL revoke this device on the server, then delete its stored secrets and its configuration. If the server cannot be reached it SHALL refuse, unless `--force` is given, in which case it SHALL delete the local secrets and configuration and warn that the device stays valid on the server until revoked from another device.
+`klenba logout` SHALL revoke this device on the server, then delete its stored secrets, its configuration and its sync state, but never the synced files themselves. If the server cannot be reached it SHALL refuse, unless `--force` is given, in which case it SHALL delete the local secrets, configuration and sync state and warn that the device stays valid on the server until revoked from another device.
 
 #### Scenario: Signing out
 - **WHEN** a signed-in user runs `klenba logout`
@@ -93,6 +93,10 @@ When confirming a recovery key, the client SHALL ask for words at three distinct
 #### Scenario: Server unreachable
 - **WHEN** the server cannot be reached
 - **THEN** `klenba logout` fails and changes nothing, and `klenba logout --force` removes the local data with a warning naming `klenba devices revoke`
+
+#### Scenario: Files stay, sync state goes
+- **WHEN** a user who has synced files runs `klenba logout`
+- **THEN** the files in the folder are untouched, and the sync state database and the folder's `.klenba` directory are removed
 
 ### Requirement: Password change
 `klenba password` SHALL ask for the current password and a new one (twice, with the password policy applied), and change the password on the server, sending the bundle revision it read. Afterwards the old password SHALL no longer work.

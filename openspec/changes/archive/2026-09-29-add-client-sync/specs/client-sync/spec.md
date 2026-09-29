@@ -51,7 +51,7 @@ A file whose size, modification time and inode match the last-synced state SHALL
 
 ### Requirement: Conflicts never lose data
 When both sides changed an entry since the last sync:
-- both edited: the version already on the server SHALL keep the name, and the local version SHALL be kept as a conflicted copy beside it;
+- both edited: the version already on the server SHALL stay exactly as the server has it, name and folder, and the local version SHALL be kept as a conflicted copy where it is on this computer (beside the original, unless it was moved here);
 - edited on one side and deleted on the other: the edit SHALL win, and the entry SHALL be restored where it was deleted;
 - moved or renamed differently on both sides: the server's move SHALL win, and any local content edit SHALL be kept.
 
@@ -68,7 +68,7 @@ When both sides changed an entry since the last sync:
 - **THEN** B downloads A's version instead of deleting it on the server
 
 ### Requirement: Conflicted copy names
-A conflicted copy SHALL be named `<stem> (conflicted copy, <device name> <YYYY-MM-DD>)<extension>` in the same folder as the original, with ` 2`, ` 3` and so on appended before the extension if that name is taken. It SHALL sync like any other new file.
+A conflicted copy SHALL be named `<stem> (conflicted copy, <device name> <YYYY-MM-DD>)<extension>`, after the local version's name and in its folder, with ` 2`, ` 3` and so on appended before the extension if that name is taken. It SHALL sync like any other new file.
 
 #### Scenario: Copy name
 - **WHEN** the device named `desktop` makes a conflicted copy of `report.pdf` on 2026-09-29
