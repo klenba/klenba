@@ -36,4 +36,4 @@
 ## 6. Documentation and CI
 
 - [x] 6.1 Write `docs/client.md` for users: signing up, keeping the recovery key, signing in other computers, recovering, devices, where keys are kept and when to use `--key-file`, and choosing a strong password; verify with a test that every command the guide shows exists in `klenba --help`
-- [ ] 6.2 Update CI with any system library the keychain backend needs to build; verify a pushed commit shows a green run on the forge
+- [x] 6.2 Update CI with any system library the keychain backend needs to build; verify a pushed commit shows a green run on the forge

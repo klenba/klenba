@@ -1,0 +1,142 @@
+# client-account Specification
+
+## Purpose
+Defines the `klenba` commands that bring a computer into a klenba account and manage it afterwards: signing up with an invite, signing in, recovering a forgotten password, signing out, changing the password or recovery key, managing devices and checking status. The recovery key is confirmed before any account exists.
+
+## Requirements
+
+### Requirement: HTTPS-only servers
+The client SHALL refuse any server URL that does not use `https://`, unless its host is `localhost`, `127.0.0.1` or `::1`. The refusal SHALL say the server needs HTTPS.
+
+#### Scenario: Plain HTTP to a remote server
+- **WHEN** a user runs `klenba login http://files.example.org bob`
+- **THEN** the command fails, saying the server needs HTTPS, without contacting the server
+
+#### Scenario: Local server
+- **WHEN** a user runs `klenba login http://localhost:8080 bob`
+- **THEN** the URL is accepted
+
+### Requirement: One account per computer user
+The client SHALL keep one account per computer user, in a configuration file in the platform's standard configuration location (`$XDG_CONFIG_HOME/klenba` or `~/.config/klenba` on Linux, `~/Library/Application Support/klenba` on macOS), overridable with `KLENBA_HOME`. The file SHALL hold the server URL, username, user ID, namespace ID, device ID and which key storage is in use, and SHALL NOT hold any secret. `signup`, `login` and `recover` SHALL refuse to run when an account is already configured, naming it and suggesting `klenba logout`.
+
+#### Scenario: Already signed in
+- **WHEN** a signed-in user runs `klenba login` for another account
+- **THEN** the command fails, naming the current account and suggesting `klenba logout`
+
+#### Scenario: Config holds no secrets
+- **WHEN** a user has signed up and the configuration file is inspected
+- **THEN** it contains the server URL, username and IDs, and no password, auth key, device token, master key or recovery word
+
+### Requirement: Signup
+`klenba signup <server> <invite-code>` SHALL look up the invite, show the username and server it is for, ask for a new password twice (hidden), check it against the password policy, and derive the account's keys. It SHALL then show the 24-word recovery key once, numbered, with a warning that it is the only way into the account without the password and that nobody else can recover it. It SHALL ask for three randomly chosen words back, and only after all three are correct create the account on the server, store the device's secrets and write the configuration.
+
+#### Scenario: Successful signup
+- **WHEN** a user signs up with a valid invite, a strong password entered twice, and the three requested words
+- **THEN** the account exists on the server, this device is signed in, and `klenba status` shows the account
+
+#### Scenario: Passwords differ
+- **WHEN** the two password entries differ
+- **THEN** the user is asked again, and nothing is created
+
+#### Scenario: Abandoned before confirming the words
+- **WHEN** the user stops the command after seeing the recovery key but before confirming it
+- **THEN** no account exists on the server, nothing is stored on the device, and the invite can still be used
+
+#### Scenario: Invalid invite
+- **WHEN** the invite code is unknown, used or expired
+- **THEN** the command fails saying the invite is not valid, before asking for a password
+
+### Requirement: Recovery word confirmation
+When confirming a recovery key, the client SHALL ask for words at three distinct random positions, SHALL accept any case and any unique prefix of at least 4 letters, and on a wrong word SHALL say which position was wrong and ask again. After confirmation it SHALL offer to clear the screen.
+
+#### Scenario: Prefix accepted
+- **WHEN** the requested word is `abandon` and the user types `ABAND`
+- **THEN** it is accepted
+
+#### Scenario: Wrong word
+- **WHEN** the user types a wrong word for position 7
+- **THEN** the client says word 7 is wrong and asks again, and nothing is created until all three are right
+
+### Requirement: Login
+`klenba login <server> <username>` SHALL ask for the password, derive the auth key from the salt and parameters prelogin returns, sign in, and unlock the returned key bundle, checking that the namespace key unwraps, before storing anything. It SHALL NOT apply the password policy. A wrong password or unknown username SHALL produce the message "wrong username or password".
+
+#### Scenario: Second computer
+- **WHEN** a user logs in on a second computer with the right password
+- **THEN** that computer is signed in and appears in `klenba devices`
+
+#### Scenario: Wrong password
+- **WHEN** a user logs in with a wrong password
+- **THEN** the command fails with "wrong username or password" and nothing is stored
+
+#### Scenario: Throttled
+- **WHEN** the server answers 429
+- **THEN** the command fails saying how long to wait
+
+### Requirement: Recover
+`klenba recover <server> <username>` SHALL read the 24 recovery words (typed or pasted, with lenient matching), fetch the key bundle with the recovery auth key, ask for a new password twice with the password policy applied, set it on the server, and sign this device in. It SHALL tell the user that their other devices are still signed in and suggest reviewing `klenba devices`.
+
+#### Scenario: Forgotten password
+- **WHEN** a user recovers with the correct words and a strong new password
+- **THEN** this device is signed in, `klenba login` elsewhere works with the new password, and the old password no longer works
+
+#### Scenario: Mistyped words
+- **WHEN** the words fail their checksum
+- **THEN** the command says the recovery key was mistyped before contacting the server
+
+### Requirement: Logout
+`klenba logout` SHALL revoke this device on the server, then delete its stored secrets and its configuration. If the server cannot be reached it SHALL refuse, unless `--force` is given, in which case it SHALL delete the local secrets and configuration and warn that the device stays valid on the server until revoked from another device.
+
+#### Scenario: Signing out
+- **WHEN** a signed-in user runs `klenba logout`
+- **THEN** the device's token no longer works on the server, and no secret or configuration for the account remains on the computer
+
+#### Scenario: Server unreachable
+- **WHEN** the server cannot be reached
+- **THEN** `klenba logout` fails and changes nothing, and `klenba logout --force` removes the local data with a warning naming `klenba devices revoke`
+
+### Requirement: Password change
+`klenba password` SHALL ask for the current password and a new one (twice, with the password policy applied), and change the password on the server, sending the bundle revision it read. Afterwards the old password SHALL no longer work.
+
+#### Scenario: Password changed
+- **WHEN** a user changes their password
+- **THEN** logging in elsewhere works with the new password and fails with the old one
+
+#### Scenario: Wrong current password
+- **WHEN** the current password is wrong
+- **THEN** the command fails and nothing changes
+
+### Requirement: Recovery key replacement
+`klenba recovery-key` SHALL ask for the password, generate a new recovery key, show and confirm it exactly as signup does, and replace it on the server. Afterwards the old recovery key SHALL no longer work.
+
+#### Scenario: Key replaced
+- **WHEN** a user replaces their recovery key and confirms the new words
+- **THEN** `klenba recover` works with the new words and fails with the old ones
+
+### Requirement: Devices
+`klenba devices` SHALL list the account's devices with name, last-seen time and ID, marking the current one. `klenba devices revoke <id>` SHALL revoke the device whose ID starts with `<id>`, which SHALL be at least 6 hexadecimal digits and match exactly one device.
+
+#### Scenario: Revoke by prefix
+- **WHEN** a user runs `klenba devices revoke` with the first 8 digits of another device's ID
+- **THEN** that device is revoked
+
+#### Scenario: Ambiguous or short prefix
+- **WHEN** the prefix is shorter than 6 digits or matches several devices
+- **THEN** the command fails and nothing is revoked
+
+### Requirement: Status
+`klenba status` SHALL show the username, server, this device's name and ID, and the storage used against the quota (or "unlimited"). When no account is configured it SHALL say so and suggest `klenba signup` or `klenba login`.
+
+#### Scenario: Signed in
+- **WHEN** a signed-in user runs `klenba status`
+- **THEN** it shows their username, server, device and usage
+
+### Requirement: Errors and input
+Commands SHALL report failures as one plain line and exit with a non-zero status. When standard input is not a terminal, every prompt SHALL read the next line of standard input instead, without echoing it.
+
+#### Scenario: Scripted signup
+- **WHEN** `klenba signup` runs with standard input supplying the password twice and then the three requested words
+- **THEN** it completes without a terminal
+
+#### Scenario: Failure exit code
+- **WHEN** any command fails
+- **THEN** it prints one line describing the problem and exits non-zero
