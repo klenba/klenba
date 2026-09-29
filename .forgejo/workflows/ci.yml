@@ -11,6 +11,9 @@ jobs:
       image: rust:1.98.1
     env:
       CARGO_TERM_COLOR: always
+      # Incremental build data only helps local edit-compile loops; in CI it just
+      # makes the cache bigger.
+      CARGO_INCREMENTAL: "0"
       CARGO_DENY_VERSION: "0.20.2"
       CARGO_DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
     steps:
@@ -24,6 +27,20 @@ jobs:
 
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
+
+      # Downloaded crates and compiled dependencies, reused until the toolchain or
+      # Cargo.lock changes; a changed lockfile still starts from the previous cache.
+      - name: Cache cargo downloads and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            target
+          key: cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Format
         run: cargo fmt --check
@@ -42,6 +59,10 @@ jobs:
           echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tgz" | sha256sum -c -
           tar -xzf /tmp/cargo-deny.tgz -C /tmp
           "/tmp/${name}/cargo-deny" check
+
+      # Keep the cache to dependencies: klenba's own crates are rebuilt every run anyway.
+      - name: Trim the cache
+        run: cargo clean -p klenba-core -p klenba-protocol -p klenba-server -p klenba-client
 
   # Builds the server image to prove the Dockerfile works. Nothing is published.
   # Needs the runner to give job containers access to a Docker daemon.
