@@ -300,7 +300,13 @@ async fn a_wrong_word_is_named_and_asked_again() {
             wrong_once = false;
             Some("zzzz".into())
         }
-        Some(n) => Some(shown_words(said)[n - 1].to_uppercase()[..4].to_owned()),
+        Some(n) => Some(
+            shown_words(said)[n - 1]
+                .to_uppercase()
+                .chars()
+                .take(4)
+                .collect(),
+        ),
         None => Some(STRONG.into()),
     });
     account::signup(
