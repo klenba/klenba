@@ -161,6 +161,81 @@ Names are compared the way macOS compares them: `Report.pdf` and `report.pdf` ar
 name. Two files whose names differ only in case, which Linux allows, sync as one file and
 a conflicted copy.
 
+## Running in the background
+
+`klenba sync` syncs once. To keep your folder in sync all the time, let klenba run in the
+background:
+
+```sh
+klenba start
+```
+
+From then on, a change in your folder reaches the server within seconds, and changes from
+your other computers arrive the same way. It starts again whenever you log in. To turn it
+off:
+
+```sh
+klenba stop
+```
+
+On Linux this is a systemd user service; on macOS, a launch agent. Both run as you, so
+your keychain works as it does for `klenba sync`. You can still run `klenba sync` any
+time: it waits for the background sync to finish what it is doing, then runs. To run the
+background sync in a terminal instead, until you press Ctrl-C:
+
+```sh
+klenba daemon
+```
+
+### When it stops and waits
+
+The background sync never guesses. When it can't go ahead, it waits and says why in
+`klenba status`:
+
+- **Paused: it would delete many files.** The same rule as for `klenba sync` (more than
+  25 files and folders, or at least 5 that are more than a fifth of everything). If the
+  deletions are what you meant, run `klenba sync --allow-deletes`; the background sync
+  then carries on by itself.
+- **Paused: the folder is missing**, for example an external drive that isn't connected.
+  It carries on once the folder is back.
+- **Offline, retrying.** The server can't be reached (a laptop between networks, the
+  server restarting) or the keychain isn't unlocked yet. It retries by itself, every
+  minute at most, and at once when something in your folder changes.
+- **Stopped: this computer was signed out**, for example revoked from another device.
+  Sign in again, then run `klenba start`.
+
+Files that can't be synced (see [What is not synced](#what-is-not-synced)) are listed in
+`klenba status` too.
+
+### Logs
+
+It writes a line for each sync that changed something, each conflicted copy, each file
+it couldn't sync and each pause, and nothing when there was nothing to do. On Linux they
+are in the journal (`journalctl --user -u klenba`); on macOS, in
+`~/Library/Logs/klenba/daemon.log`.
+
+### macOS: local network access
+
+If your server is on your home network, macOS asks whether klenba may find devices on
+your local network. Allow it; you can change it later in System Settings, Privacy &
+Security, Local Network. While it isn't allowed, `klenba status` says so. macOS may ask
+again after klenba is updated.
+
+### A server with nobody logged in
+
+On a Linux machine nobody logs into, such as a home server keeping its keys in a file
+(`--key-file`), let your services run without a login session, once:
+
+```sh
+loginctl enable-linger
+```
+
+### After updating or moving klenba
+
+The background service runs the klenba program from where it was when you ran
+`klenba start`. If you move it, or your package manager installs it somewhere else, run
+`klenba start` again.
+
 ## Status and signing out
 
 ```sh
@@ -168,8 +243,8 @@ klenba status
 klenba logout
 ```
 
-`logout` signs this computer out on the server, then removes its keys, settings and sync
-state. Your files stay in the folder; after signing in again, the next sync adopts them
+`logout` signs this computer out on the server, then stops the background sync and removes
+its keys, settings and sync state. Your files stay in the folder; after signing in again, the next sync adopts them
 without uploading anything again.
 If the server can't be reached, it changes nothing; `klenba logout --force` removes
 the local keys anyway, and you then revoke the device from another computer.

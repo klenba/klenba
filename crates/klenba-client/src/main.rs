@@ -69,6 +69,17 @@ enum Command {
     Status,
     /// Show the synced folder, or choose it before the first sync (default ~/Klenba).
     Folder { path: Option<std::path::PathBuf> },
+    /// Keep this computer in sync in the background, now and whenever you log in.
+    Start,
+    /// Stop syncing in the background, and remove what `klenba start` set up.
+    Stop,
+    /// Keep the synced folder and the server in agreement until stopped: what
+    /// `klenba start` runs in the background.
+    Daemon {
+        /// Write the log to this file (kept small) instead of standard error.
+        #[arg(long)]
+        log_file: Option<std::path::PathBuf>,
+    },
     /// Bring the synced folder and the server into agreement, once.
     Sync {
         /// Go ahead even if the sync deletes many files and folders.
@@ -198,6 +209,33 @@ async fn run(command: Command) -> klenba_client::Result<()> {
         Command::Folder { path: Some(path) } => {
             let chosen = klenba_client::sync::folder::set_folder(&paths, &path).await?;
             println!("This computer will sync {}.", chosen.display());
+        }
+        Command::Start => {
+            use klenba_client::daemon::service::{self, Setup, System};
+            println!("{}", service::start(&paths, &Setup::here()?, &mut System)?);
+        }
+        Command::Stop => {
+            use klenba_client::daemon::service::{self, System};
+            println!("{}", service::stop(&paths, &mut System)?);
+        }
+        Command::Daemon { log_file } => {
+            use klenba_client::daemon::{self, DaemonOptions, log::Log};
+            let options = DaemonOptions {
+                log: log_file.map_or(Log::Stderr, Log::file),
+                ..Default::default()
+            };
+            let shutdown = async {
+                let mut term =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                        .expect("signal handling");
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            };
+            // Signed out ends with success too: the status says why, and the service does
+            // not restart it.
+            daemon::run(&paths, configured_store(&paths)?, options, shutdown).await?;
         }
         Command::Sync { allow_deletes } => {
             let options = klenba_client::sync::run::Options {

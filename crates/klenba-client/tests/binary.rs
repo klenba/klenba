@@ -145,6 +145,9 @@ fn help_lists_every_command_and_failures_are_one_line() {
         "status",
         "folder",
         "sync",
+        "start",
+        "stop",
+        "daemon",
     ] {
         assert!(
             help.stdout.contains(&format!("  {command} ")),
@@ -449,6 +452,127 @@ async fn syncing_two_computers_through_the_binary() {
         assert!(!missing.status.success());
         assert!(missing.stderr.contains("missing"), "{}", missing.stderr);
         assert_eq!(missing.stderr.lines().count(), 1, "{}", missing.stderr);
+    })
+    .await
+    .unwrap();
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_through_the_binary() {
+    let server = TestServer::start().await;
+    let code = server.invite("dana").await;
+    let url = server.url.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let (laptop, desktop) = (root.join("laptop"), root.join("desktop"));
+        let (laptop_files, desktop_files) = (root.join("laptop-files"), root.join("desktop-files"));
+        let signup = klenba(
+            &laptop,
+            &[
+                "signup",
+                &url,
+                &code,
+                "--key-file",
+                "--device-name",
+                "laptop",
+            ],
+            person(STRONG, None),
+        );
+        assert!(signup.status.success(), "{}", signup.stderr);
+        let login = klenba(
+            &desktop,
+            &[
+                "login",
+                &url,
+                "dana",
+                "--key-file",
+                "--device-name",
+                "desktop",
+            ],
+            person(STRONG, None),
+        );
+        assert!(login.status.success(), "{}", login.stderr);
+        for (home, folder) in [(&laptop, &laptop_files), (&desktop, &desktop_files)] {
+            assert!(
+                klenba(home, &["folder", folder.to_str().unwrap()], nothing)
+                    .status
+                    .success()
+            );
+        }
+
+        // The desktop's daemon, as `klenba start` would run it.
+        let log = std::fs::File::create(root.join("daemon.log")).unwrap();
+        let mut daemon = Command::new(env!("CARGO_BIN_EXE_klenba"))
+            .arg("daemon")
+            .env("KLENBA_HOME", &desktop)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+
+        // A change synced from the laptop appears on the desktop, with no command there.
+        std::fs::create_dir_all(&laptop_files).unwrap();
+        std::fs::write(laptop_files.join("hello.txt"), "from the laptop").unwrap();
+        assert!(klenba(&laptop, &["sync"], nothing).status.success());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !desktop_files.join("hello.txt").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "the daemon never synced it:\n{}",
+                std::fs::read_to_string(root.join("daemon.log")).unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::read_to_string(desktop_files.join("hello.txt")).unwrap(),
+            "from the laptop"
+        );
+
+        // `klenba status` on the desktop sees it running.
+        let status = klenba(&desktop, &["status"], nothing);
+        assert!(
+            status.stdout.contains("Background sync: idle"),
+            "{}",
+            status.stdout
+        );
+
+        // A second daemon for the same account refuses.
+        let second = klenba(&desktop, &["daemon"], nothing);
+        assert!(!second.status.success());
+        assert!(
+            second.stderr.contains("already running"),
+            "{}",
+            second.stderr
+        );
+
+        // Killed outright, it leaves no lock behind: a new one starts.
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        let status = klenba(&desktop, &["status"], nothing);
+        assert!(
+            status.stdout.contains("Background sync: not running"),
+            "{}",
+            status.stdout
+        );
+        let mut again = Command::new(env!("CARGO_BIN_EXE_klenba"))
+            .arg("daemon")
+            .env("KLENBA_HOME", &desktop)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            again.try_wait().unwrap().is_none(),
+            "the new daemon keeps running"
+        );
+        again.kill().unwrap();
+        again.wait().unwrap();
     })
     .await
     .unwrap();

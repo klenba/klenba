@@ -407,6 +407,24 @@ pub async fn logout(
     store: Arc<dyn KeyStore>,
     force: bool,
 ) -> Result<()> {
+    logout_with(
+        paths,
+        prompt,
+        store,
+        force,
+        &mut crate::daemon::service::System,
+    )
+    .await
+}
+
+/// `logout`, with the commands that stop the background service supplied (for tests).
+pub async fn logout_with(
+    paths: &Paths,
+    prompt: &mut dyn Prompt,
+    store: Arc<dyn KeyStore>,
+    force: bool,
+    runner: &mut dyn crate::daemon::service::Runner,
+) -> Result<()> {
     let session = session(paths, store.clone()).await?;
     let revoked = match session.client.revoke_device(session.config.device_id).await {
         Ok(()) => true,
@@ -430,6 +448,10 @@ pub async fn logout(
         }
     };
     let account = session.config.keychain_account();
+    // The daemon first, so it is not left running for an account that is gone.
+    if crate::daemon::service::installed(paths).is_some() {
+        prompt.say(&crate::daemon::service::stop(paths, runner)?);
+    }
     blocking(move || store.delete(&account)).await?;
     crate::sync::forget(paths, &session.config)?;
     config::remove(paths)?;
@@ -605,14 +627,19 @@ pub async fn status(
     let quota = account
         .quota_bytes
         .map_or("unlimited".to_owned(), format_size);
+    let background = crate::sync::status::describe(
+        crate::sync::lock::daemon_running(paths),
+        crate::sync::status::read(paths).as_ref(),
+    );
     prompt.say(&format!(
-        "Signed in as {} on {}\nThis computer: {} ({})\nStorage: {} of {}",
+        "Signed in as {} on {}\nThis computer: {} ({})\nStorage: {} of {}\n{}",
         account.username,
         session.config.server,
         this.map_or("unknown", |d| d.name.as_str()),
         session.config.device_id,
         format_size(account.usage_bytes),
-        quota
+        quota,
+        background.join("\n")
     ));
     Ok(account)
 }

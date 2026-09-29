@@ -21,6 +21,14 @@ pub enum ErrorKind {
     Server,
     /// The person stopped the command.
     Aborted,
+    /// The server could not be reached, failed, or asked for a pause: worth trying
+    /// again later (see [`Error::retry_after`]).
+    Unreachable,
+    /// A sync stopped before deleting many entries, with nobody there to confirm it.
+    NeedsConfirmation,
+    /// The synced folder is missing, unreadable, not the one synced before, or holds
+    /// something an earlier run left that a person has to put back.
+    Folder,
     /// Anything else: local files, unexpected responses.
     Other,
 }
@@ -29,6 +37,9 @@ pub enum ErrorKind {
 pub struct Error {
     pub kind: ErrorKind,
     message: String,
+    retry_after: Option<u64>,
+    /// The connection failed with "no route to host".
+    host_unreachable: bool,
 }
 
 impl Error {
@@ -36,6 +47,8 @@ impl Error {
         Error {
             kind,
             message: message.into(),
+            retry_after: None,
+            host_unreachable: false,
         }
     }
 
@@ -49,6 +62,17 @@ impl Error {
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// Whether connecting failed with "no route to host", which on macOS can mean the
+    /// system is blocking local network access.
+    pub fn host_unreachable(&self) -> bool {
+        self.host_unreachable
+    }
+
+    /// Seconds the server asked to wait before trying again, if it did.
+    pub fn retry_after(&self) -> Option<u64> {
+        self.retry_after
     }
 }
 
@@ -75,13 +99,16 @@ impl From<ApiError> for Error {
                 status: 429,
                 retry_after,
                 ..
-            } => Error::new(
-                ErrorKind::Server,
-                format!(
-                    "too many attempts; try again in {}",
-                    wait(retry_after.unwrap_or(900))
-                ),
-            ),
+            } => Error {
+                retry_after: *retry_after,
+                ..Error::new(
+                    ErrorKind::Unreachable,
+                    format!(
+                        "too many attempts; try again in {}",
+                        wait(retry_after.unwrap_or(900))
+                    ),
+                )
+            },
             ApiError::Status { status: 401, .. } => Error::new(
                 ErrorKind::Auth,
                 "not signed in on the server; run `klenba login`",
@@ -93,6 +120,13 @@ impl From<ApiError> for Error {
             ApiError::Status { status: 507, .. } => {
                 Error::new(ErrorKind::Server, "your storage quota is full")
             }
+            ApiError::Status { status, body, .. } if (500..=599).contains(status) => Error::new(
+                ErrorKind::Unreachable,
+                match body {
+                    Some(body) => body.message.clone(),
+                    None => format!("the server returned an error ({status})"),
+                },
+            ),
             ApiError::Status {
                 body: Some(body), ..
             } => Error::new(ErrorKind::Server, body.message.clone()),
@@ -100,10 +134,13 @@ impl From<ApiError> for Error {
                 ErrorKind::Server,
                 format!("the server returned an error ({status})"),
             ),
-            ApiError::Transport(_) => Error::new(
-                ErrorKind::Server,
-                "cannot reach the server; check the address and your connection",
-            ),
+            ApiError::Transport(e) => Error {
+                host_unreachable: caused_by_unreachable_host(e),
+                ..Error::new(
+                    ErrorKind::Unreachable,
+                    "cannot reach the server; check the address and your connection",
+                )
+            },
             ApiError::Decode(_) => Error::new(
                 ErrorKind::Server,
                 "the server sent a response klenba does not understand",
@@ -114,6 +151,20 @@ impl From<ApiError> for Error {
             ApiError::InvalidUrl(url) => Error::usage(format!("not a server address: {url}")),
         }
     }
+}
+
+/// Whether "no route to host" is somewhere in an error's chain of causes.
+pub fn caused_by_unreachable_host(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(e) = current {
+        if e.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::HostUnreachable)
+        {
+            return true;
+        }
+        current = e.source();
+    }
+    false
 }
 
 impl From<klenba_core::Error> for Error {
@@ -135,6 +186,61 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_worth_retrying_are_unreachable() {
+        let status = |status, retry_after| ApiError::Status {
+            status,
+            body: None,
+            retry_after,
+        };
+        let throttled = Error::from(status(429, Some(12)));
+        assert_eq!(
+            (throttled.kind, throttled.retry_after()),
+            (ErrorKind::Unreachable, Some(12))
+        );
+        assert_eq!(
+            throttled.to_string(),
+            "too many attempts; try again in 12 seconds"
+        );
+        assert_eq!(Error::from(status(503, None)).kind, ErrorKind::Unreachable);
+        assert_eq!(Error::from(status(500, None)).kind, ErrorKind::Unreachable);
+        assert_eq!(
+            Error::from(status(507, None)).kind,
+            ErrorKind::Server,
+            "a full quota needs a person"
+        );
+        assert_eq!(Error::from(status(401, None)).kind, ErrorKind::Auth);
+        assert_eq!(Error::from(status(404, None)).kind, ErrorKind::Server);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_answer_is_unreachable() {
+        let client = crate::api::Client::new("http://127.0.0.1:9").unwrap();
+        let error = Error::from(client.health().await.unwrap_err());
+        assert_eq!(error.kind, ErrorKind::Unreachable);
+        assert_eq!(error.retry_after(), None);
+    }
+
+    #[test]
+    fn no_route_to_host_is_found_among_the_causes() {
+        #[derive(Debug)]
+        struct Wrapper(std::io::Error);
+        impl std::fmt::Display for Wrapper {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("connecting failed")
+            }
+        }
+        impl std::error::Error for Wrapper {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let blocked = Wrapper(std::io::Error::from(std::io::ErrorKind::HostUnreachable));
+        assert!(caused_by_unreachable_host(&blocked));
+        let refused = Wrapper(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
+        assert!(!caused_by_unreachable_host(&refused));
+    }
 
     #[test]
     fn waits_read_naturally() {

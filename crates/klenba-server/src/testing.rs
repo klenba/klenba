@@ -20,6 +20,26 @@ pub struct TestServer {
     pub clock: Clock,
     pub dir: tempfile::TempDir,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    serving: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Serves `state` on `listener` until the returned sender fires.
+fn serve(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        crate::serve(state, listener, async {
+            let _ = rx.await;
+        })
+        .await
+        .expect("serve");
+    });
+    (tx, serving)
 }
 
 impl TestServer {
@@ -47,15 +67,7 @@ impl TestServer {
             .await
             .expect("bind");
         let addr = listener.local_addr().expect("local address");
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let serving = state.clone();
-        tokio::spawn(async move {
-            crate::serve(serving, listener, async {
-                let _ = rx.await;
-            })
-            .await
-            .expect("serve");
-        });
+        let (tx, serving) = serve(state.clone(), listener);
         TestServer {
             url: format!("http://{addr}"),
             addr,
@@ -63,7 +75,28 @@ impl TestServer {
             clock,
             dir,
             shutdown: Some(tx),
+            serving: Some(serving),
         }
+    }
+
+    /// Stops serving, as a server that went away would; waits for open requests to end.
+    pub async fn stop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.await;
+        }
+    }
+
+    /// Serves the same data at the same address again.
+    pub async fn restart(&mut self) {
+        let listener = tokio::net::TcpListener::bind(self.addr)
+            .await
+            .expect("bind the same address again");
+        let (tx, serving) = serve(self.state.clone(), listener);
+        self.shutdown = Some(tx);
+        self.serving = Some(serving);
     }
 
     /// What `klenba-server admin invite` does: returns the invite code.

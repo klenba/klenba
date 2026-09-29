@@ -7,6 +7,7 @@
 pub mod account;
 pub mod api;
 pub mod config;
+pub mod daemon;
 pub mod error;
 pub mod keystore;
 pub mod password;

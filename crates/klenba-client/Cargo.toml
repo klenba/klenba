@@ -17,6 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 keyring = "4"
+notify = "8.2"
 klenba-core.workspace = true
 klenba-protocol.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

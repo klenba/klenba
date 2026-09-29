@@ -177,7 +177,7 @@ async fn many_deletions_need_confirmation() {
         a.remove(&format!("f{i:02}.txt"));
     }
     let refused = a.sync().await.unwrap_err();
-    assert_eq!(refused.kind, ErrorKind::Aborted);
+    assert_eq!(refused.kind, ErrorKind::NeedsConfirmation);
     assert!(refused.to_string().contains("--allow-deletes"), "{refused}");
     let allow = Options {
         allow_deletes: true,
@@ -254,6 +254,7 @@ async fn a_missing_folder_is_refused() {
 
     std::fs::rename(&a.folder, a.folder.with_file_name("Klenba-moved")).unwrap();
     let refused = a.sync().await.unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Folder);
     assert!(refused.to_string().contains("missing"), "{refused}");
     b.synced().await;
     assert_eq!(b.tree(), tree(&[("keep.txt", "keep me")]));
@@ -388,6 +389,7 @@ async fn an_unmounted_drive_is_refused() {
     std::fs::rename(&a.folder, a.folder.with_file_name("Klenba-on-the-drive")).unwrap();
     std::fs::create_dir(&a.folder).unwrap();
     let refused = a.sync().await.unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Folder);
     assert!(
         refused
             .to_string()
@@ -511,4 +513,92 @@ async fn a_file_still_being_written_waits_for_a_later_run() {
         std::fs::read(b.path("download.bin")).unwrap().len(),
         24 << 20
     );
+}
+
+#[tokio::test]
+async fn status_shows_the_background_sync() {
+    use klenba_client::sync::lock::take_daemon_lock;
+    use klenba_client::sync::status::{self, DaemonState, DaemonStatus};
+
+    let (_server, a, _b) = two_computers().await;
+    let status_of = |c: &Computer| {
+        let (paths, store) = (c.paths.clone(), c.store());
+        async move {
+            let mut quiet = ScriptedPrompt::new(|_: &str, _: &[String]| None);
+            klenba_client::account::status(&paths, &mut quiet, store)
+                .await
+                .unwrap();
+            quiet.transcript()
+        }
+    };
+
+    let said = status_of(&a).await;
+    assert!(said.contains("Background sync: not running"), "{said}");
+    assert!(said.contains("klenba start"), "{said}");
+
+    // A daemon paused on a mass deletion.
+    let _daemon = take_daemon_lock(&a.paths).unwrap().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    status::write(
+        &a.paths,
+        &DaemonStatus {
+            state: DaemonState::Paused,
+            since: now,
+            reason: Some(
+                "this sync would delete 40 files and folders; run `klenba sync --allow-deletes` to go ahead"
+                    .into(),
+            ),
+            last_success: Some(now - 300),
+            skipped: Vec::new(),
+            notes: Vec::new(),
+        },
+    )
+    .unwrap();
+    let said = status_of(&a).await;
+    assert!(said.contains("Background sync: paused since"), "{said}");
+    assert!(said.contains("klenba sync --allow-deletes"), "{said}");
+}
+
+#[tokio::test]
+async fn logging_out_stops_the_background_service() {
+    use klenba_client::daemon::service::{self, Platform, Runner, Setup};
+
+    #[derive(Default)]
+    struct Fake(Vec<String>);
+    impl Runner for Fake {
+        fn run(&mut self, program: &str, args: &[&str]) -> Result<String, String> {
+            self.0.push(format!("{program} {}", args.join(" ")));
+            Ok(String::new())
+        }
+    }
+
+    let (_server, a, _b) = two_computers().await;
+    let home = a.folder.with_file_name("home-for-services");
+    let setup = Setup {
+        platform: Platform::Linux,
+        home: home.clone(),
+        xdg_config: None,
+        exe: "/usr/bin/klenba".into(),
+        klenba_home: None,
+    };
+    service::start(&a.paths, &setup, &mut Fake::default()).unwrap();
+    assert!(setup.service_file().exists());
+
+    let mut fake = Fake::default();
+    let mut quiet = ScriptedPrompt::new(|_: &str, _: &[String]| None);
+    klenba_client::account::logout_with(&a.paths, &mut quiet, a.store(), false, &mut fake)
+        .await
+        .unwrap();
+    assert!(
+        fake.0
+            .contains(&"systemctl --user disable --now klenba.service".to_owned()),
+        "{:?}",
+        fake.0
+    );
+    assert!(!setup.service_file().exists(), "the service is removed");
+    assert!(service::installed(&a.paths).is_none());
+    assert!(quiet.transcript().contains("Background sync stopped"));
 }

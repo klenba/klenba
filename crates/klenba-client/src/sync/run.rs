@@ -12,6 +12,7 @@ use klenba_core::keys::{KeyBundle, NamespaceKeys};
 
 use super::apply::{Applied, Applier};
 use super::folder::folder_of;
+use super::lock;
 use super::plan::{
     FolderState, PlanInput, check_folder, deletions, match_local, needs_confirmation, paths, plan,
 };
@@ -154,23 +155,86 @@ fn identity_of(text: &str) -> Option<(u64, u64)> {
     Some((dev.parse().ok()?, ino.parse().ok()?))
 }
 
+/// A signed-in computer's sync, kept open across runs: the session, the account's keys and
+/// the state database. `klenba sync` opens one for a single run; the daemon keeps one.
+pub struct Syncer {
+    paths: Paths,
+    session: account::Session,
+    keys: NamespaceKeys,
+    folder: PathBuf,
+    state: State,
+}
+
+impl Syncer {
+    pub async fn open(paths: &Paths, store: Arc<dyn KeyStore>) -> Result<Syncer> {
+        let session = account::session(paths, store).await?;
+        let keys = namespace_keys(&session).await?;
+        let folder = folder_of(&session.config)?;
+        let state = State::open(&state_path(paths)).await?;
+        Ok(Syncer {
+            paths: paths.clone(),
+            session,
+            keys,
+            folder,
+            state,
+        })
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    pub fn session(&self) -> &account::Session {
+        &self.session
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Where the changes feed was last read up to.
+    pub async fn cursor(&self) -> Result<u64> {
+        self.state.cursor().await
+    }
+
+    /// One run: recover, pull, scan, plan, guard, apply, report. Waits first for any other
+    /// run on this computer (the daemon's, or another `klenba sync`) to finish.
+    pub async fn run(&self, options: &Options, prompt: &mut (dyn Prompt + Send)) -> Result<Report> {
+        let _turn = lock::take_sync_lock(&self.paths, &mut || {
+            prompt.say("Waiting for the background sync to finish...");
+        })
+        .await?;
+        let device = &self.session.config.device_name;
+        let mut report = run(
+            &self.session,
+            &self.keys,
+            &self.folder,
+            device,
+            &self.state,
+            options,
+            prompt,
+        )
+        .await?;
+        report.folder = self.folder.clone();
+        Ok(report)
+    }
+
+    pub async fn close(self) {
+        self.state.close().await;
+    }
+}
+
 /// Syncs this computer's folder with the server, once.
 pub async fn sync(
     paths: &Paths,
     store: Arc<dyn KeyStore>,
     options: &Options,
-    prompt: &mut dyn Prompt,
+    prompt: &mut (dyn Prompt + Send),
 ) -> Result<Report> {
-    let session = account::session(paths, store).await?;
-    let keys = namespace_keys(&session).await?;
-    let folder = folder_of(&session.config)?;
-    let device = session.config.device_name.clone();
-    let state = State::open(&state_path(paths)).await?;
-    let result = run(&session, &keys, &folder, &device, &state, options, prompt).await;
-    state.close().await;
-    let mut report = result?;
-    report.folder = folder;
-    Ok(report)
+    let syncer = Syncer::open(paths, store).await?;
+    let result = syncer.run(options, prompt).await;
+    syncer.close().await;
+    result
 }
 
 async fn run(
@@ -180,7 +244,7 @@ async fn run(
     device: &str,
     state: &State,
     options: &Options,
-    prompt: &mut dyn Prompt,
+    prompt: &mut (dyn Prompt + Send),
 ) -> Result<Report> {
     let namespace = session.config.namespace_id;
     let mut synced = state.synced().await?;
@@ -189,7 +253,7 @@ async fn run(
         .await?
         .and_then(|t| identity_of(&t));
     let before = folder_state(folder);
-    check_folder(before, synced.len(), recorded).map_err(Error::other)?;
+    check_folder(before, synced.len(), recorded).map_err(|e| Error::new(ErrorKind::Folder, e))?;
     // The work directory for downloads and moves in progress, on the same disk as the
     // folder so its renames are atomic.
     let work = super::apply::tmp_dir(folder);
@@ -211,11 +275,14 @@ async fn run(
         };
         let stuck = applier.recover().await?;
         if !stuck.is_empty() {
-            return Err(Error::other(format!(
-                "an earlier sync stopped while moving {}, and it cannot go back in place; move it back \
-                 into the folder yourself, then sync again",
-                stuck.join(", ")
-            )));
+            return Err(Error::new(
+                ErrorKind::Folder,
+                format!(
+                    "an earlier sync stopped while moving {}, and it cannot go back in place; move it \
+                     back into the folder yourself, then sync again",
+                    stuck.join(", ")
+                ),
+            ));
         }
         synced = applier.synced;
 
@@ -302,7 +369,7 @@ fn confirm(prompt: &mut dyn Prompt, doomed: &[String]) -> Result<()> {
     let n = doomed.len();
     if !prompt.interactive() {
         return Err(Error::new(
-            ErrorKind::Aborted,
+            ErrorKind::NeedsConfirmation,
             format!(
                 "this sync would delete {n} files and folders (such as {}), so nothing was changed; \
                  run `klenba sync --allow-deletes` to go ahead",
