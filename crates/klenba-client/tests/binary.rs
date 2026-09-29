@@ -532,13 +532,26 @@ async fn the_daemon_through_the_binary() {
             "from the laptop"
         );
 
-        // `klenba status` on the desktop sees it running.
-        let status = klenba(&desktop, &["status"], nothing);
-        assert!(
-            status.stdout.contains("Background sync: idle"),
-            "{}",
-            status.stdout
-        );
+        // `klenba status` on the desktop sees it running, and idle once it has settled
+        // (on macOS the events for its own download can lead to one more, empty cycle).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = klenba(&desktop, &["status"], nothing);
+            if status.stdout.contains("Background sync: idle") {
+                break;
+            }
+            assert!(
+                status.stdout.contains("Background sync: syncing"),
+                "{}",
+                status.stdout
+            );
+            assert!(
+                Instant::now() < deadline,
+                "never settled:\n{}",
+                status.stdout
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
 
         // A second daemon for the same account refuses.
         let second = klenba(&desktop, &["daemon"], nothing);
