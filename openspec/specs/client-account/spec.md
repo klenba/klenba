@@ -84,7 +84,7 @@ When confirming a recovery key, the client SHALL ask for words at three distinct
 - **THEN** the command says the recovery key was mistyped before contacting the server
 
 ### Requirement: Logout
-`klenba logout` SHALL revoke this device on the server, then delete its stored secrets, its configuration and its sync state, but never the synced files themselves. If the server cannot be reached it SHALL refuse, unless `--force` is given, in which case it SHALL delete the local secrets, configuration and sync state and warn that the device stays valid on the server until revoked from another device.
+`klenba logout` SHALL stop and remove the background service if it is installed, revoke this device on the server, then delete its stored secrets, its configuration and its sync state, but never the synced files themselves. If the server cannot be reached it SHALL refuse, unless `--force` is given, in which case it SHALL delete the local secrets, configuration and sync state and warn that the device stays valid on the server until revoked from another device.
 
 #### Scenario: Signing out
 - **WHEN** a signed-in user runs `klenba logout`
@@ -97,6 +97,10 @@ When confirming a recovery key, the client SHALL ask for words at three distinct
 #### Scenario: Files stay, sync state goes
 - **WHEN** a user who has synced files runs `klenba logout`
 - **THEN** the files in the folder are untouched, and the sync state database and the folder's `.klenba` directory are removed
+
+#### Scenario: Background sync stops
+- **WHEN** a user whose daemon runs through `klenba start` runs `klenba logout`
+- **THEN** no daemon runs afterwards and the background service is removed
 
 ### Requirement: Password change
 `klenba password` SHALL ask for the current password and a new one (twice, with the password policy applied), and change the password on the server, sending the bundle revision it read. Afterwards the old password SHALL no longer work.
@@ -128,11 +132,19 @@ When confirming a recovery key, the client SHALL ask for words at three distinct
 - **THEN** the command fails and nothing is revoked
 
 ### Requirement: Status
-`klenba status` SHALL show the username, server, this device's name and ID, and the storage used against the quota (or "unlimited"). When no account is configured it SHALL say so and suggest `klenba signup` or `klenba login`.
+`klenba status` SHALL show the username, server, this device's name and ID, and the storage used against the quota (or "unlimited"). It SHALL also show whether the background daemon is running and, if it is, its state (idle, syncing, paused, offline or stopped), since when, the time of the last successful sync, the reason when it is paused, offline or stopped, and the items the last cycle skipped. When no account is configured it SHALL say so and suggest `klenba signup` or `klenba login`.
 
 #### Scenario: Signed in
 - **WHEN** a signed-in user runs `klenba status`
 - **THEN** it shows their username, server, device and usage
+
+#### Scenario: Daemon paused
+- **WHEN** the daemon is paused on a mass deletion and the user runs `klenba status`
+- **THEN** it shows that the daemon is paused, since when, and that `klenba sync --allow-deletes` will let it continue
+
+#### Scenario: No daemon
+- **WHEN** no daemon is running and the user runs `klenba status`
+- **THEN** it says background sync is not running and suggests `klenba start`
 
 ### Requirement: Errors and input
 Commands SHALL report failures as one plain line and exit with a non-zero status. When standard input is not a terminal, every prompt SHALL read the next line of standard input instead, without echoing it.
