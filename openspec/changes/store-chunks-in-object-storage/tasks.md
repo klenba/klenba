@@ -23,4 +23,13 @@
 ## 5. End to end
 
 - [x] 5.1 Let the test server run on the S3 store, and add client tests over it: two computers syncing, a restore, and a large file in many chunks; verify they pass under `cargo test --workspace` on both CI jobs
-- [ ] 5.2 On the owner's server: back up the data volume, upgrade and restart (still on disk), create an R2 bucket and API token, stop, configure, run `move-chunks`, and start on R2; then on Omarchy sync, download the video folder to a second computer and compare checksums, restore a file, and see the leftover sweep run; verify each step is observed working, with results recorded here
+- [x] 5.2 On the owner's server: back up the data volume, upgrade and restart (still on disk), create an R2 bucket and API token, stop, configure, run `move-chunks`, and start on R2; then on Omarchy sync, download the video folder to a second computer and compare checksums, restore a file, and see the leftover sweep run; verify each step is observed working, with results recorded here
+  - 2026-09-30: the server on 192.168.1.116 behind Nginx Proxy Manager, a Cloudflare R2 bucket, and Omarchy with the video folder (147 files, 1.07 GB).
+  - Backed up (1.1 GB), upgraded and restarted on disk: the migration ran, the server started normally, and status and history worked.
+  - The first `move-chunks` failed with "the bucket setup failed: builder error". The server image had no certificate authorities, so the S3 client could not set up HTTPS. Fixed by installing `ca-certificates` in the image, with bucket errors now giving their causes (`659e4e7`). The failure was reproduced with the image locally, and the fix checked there.
+  - The second `move-chunks` moved every chunk, and the server started on R2.
+  - Omarchy's background sync reconnected, and a new 3 MB file uploaded to R2 within a second.
+  - A second computer downloaded everything from R2 (148 files, 1.1 GB) in 152 s. All 147 videos were identical to the originals by SHA-256, and the new file too.
+  - The download was about five times slower than from the server's disk (30 s), because each chunk goes from R2 to the server to the client, one at a time. Downloading several chunks at once is a follow-up.
+  - A deleted video was restored from R2, identical to the original.
+  - The leftover sweep ran at startup: it listed the bucket with the API token and found nothing to remove, with no error.
