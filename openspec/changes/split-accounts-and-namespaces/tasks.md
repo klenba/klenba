@@ -58,7 +58,7 @@
 
 ## 6. End to end
 
-- [ ] 6.1 Verify the whole workspace passes on all three CI jobs (check, image, macOS). Confirm no file under `migrations/` changed and no protocol type changed.
+- [x] 6.1 Verify the whole workspace passes on all three CI jobs (check, image, macOS). Confirm no file under `migrations/` changed and no protocol type changed.
 - [ ] 6.2 On the owner's server: deploy the new image over the existing data and check:
   - `klenba status` on Omarchy is idle;
   - a new file syncs to a second computer, and a deleted one comes back with restore;
