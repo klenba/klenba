@@ -22,5 +22,5 @@
 
 ## 5. End to end
 
-- [ ] 5.1 Let the test server run on the S3 store, and add client tests over it: two computers syncing, a restore, and a large file in many chunks; verify they pass under `cargo test --workspace` on both CI jobs
+- [x] 5.1 Let the test server run on the S3 store, and add client tests over it: two computers syncing, a restore, and a large file in many chunks; verify they pass under `cargo test --workspace` on both CI jobs
 - [ ] 5.2 On the owner's server: back up the data volume, upgrade and restart (still on disk), create an R2 bucket and API token, stop, configure, run `move-chunks`, and start on R2; then on Omarchy sync, download the video folder to a second computer and compare checksums, restore a file, and see the leftover sweep run; verify each step is observed working, with results recorded here

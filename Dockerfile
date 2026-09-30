@@ -14,6 +14,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp target/release/klenba-server /klenba-server
 
 FROM debian:trixie-slim
+# Trusted certificate authorities, for HTTPS to an S3 bucket such as Cloudflare R2.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin klenba \
     && mkdir /data && chown klenba:klenba /data
 COPY --from=build /klenba-server /usr/local/bin/klenba-server

@@ -35,6 +35,19 @@ fn failed(what: &str, e: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("the bucket {what} failed: {e}"))
 }
 
+/// An error with its causes: the HTTP client's own message ("builder error", "error
+/// sending request") rarely says why.
+fn with_causes(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 impl S3BlobStore {
     pub fn new(settings: &S3Settings) -> io::Result<S3BlobStore> {
         let bucket = Bucket::new(
@@ -47,7 +60,7 @@ impl S3BlobStore {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
             .build()
-            .map_err(|e| failed("setup", e))?;
+            .map_err(|e| failed("setup", with_causes(&e)))?;
         Ok(S3BlobStore {
             inner: Arc::new(Inner {
                 bucket,
@@ -132,7 +145,7 @@ impl S3BlobStore {
                     let body = response.text().await.unwrap_or_default();
                     format!("{status}: {}", body.trim())
                 }
-                Err(e) => e.to_string(),
+                Err(e) => with_causes(&e),
             };
             if attempt == RETRIES {
                 return Err(failed(what, passing));
@@ -333,6 +346,10 @@ mod tests {
         assert!(
             err.to_string().contains("the bucket upload failed"),
             "{err}"
+        );
+        assert!(
+            err.to_string().contains("Connection refused"),
+            "says why, not just that it failed: {err}"
         );
     }
 
