@@ -5,27 +5,31 @@
 //! run picks it up.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, FileTimes};
-use std::io::{ErrorKind as IoKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind as IoKind, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::Arc;
 
-use klenba_core::chunking::{Chunker, decrypt_chunk, encrypt_chunk};
+use klenba_core::chunking::{Chunker, encrypt_chunk};
 use klenba_core::keys::NamespaceKeys;
 use klenba_core::metadata::{EntryKind, EntryMetadata};
 use klenba_core::naming::name_tag;
 use klenba_core::{ChunkId, EntryId, NamespaceId};
 use klenba_protocol::limits::MAX_OPS_PER_COMMIT;
 use klenba_protocol::{Op, OpResult};
+use tokio::sync::Semaphore;
+use tokio::task::{JoinError, JoinSet};
 
 use super::model::{Content, Fingerprint, SyncedTree};
 use super::plan::{
     DiskStep, Plan, Progress, Record, Recovered, STASH_PREFIX, ServerStep, StashDisk, StepKind,
     recover_stashes, recovery_records, stash_slot,
 };
+use super::prefetch::{Prefetch, Wanted};
 use super::scan::{WORK_DIR, disk_path, fingerprint, is_ignored};
 use super::state::State;
+use super::transfer::ServerChunks;
 use crate::api::Client;
 use crate::error::{Error, ErrorKind, Result};
 
@@ -50,7 +54,7 @@ pub fn tmp_dir(root: &Path) -> PathBuf {
     root.join(WORK_DIR).join("tmp")
 }
 
-fn io_error(what: &Path, e: std::io::Error) -> Error {
+pub(crate) fn io_error(what: &Path, e: std::io::Error) -> Error {
     Error::other(format!("{}: {e}", what.display()))
 }
 
@@ -88,14 +92,21 @@ fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// The outcome of one chunk upload.
+fn uploaded(done: std::result::Result<Result<()>, JoinError>) -> Result<()> {
+    done.map_err(|e| Error::other(format!("an upload stopped: {e}")))?
+}
+
 pub struct Applier<'a> {
     pub root: &'a Path,
     pub client: &'a Client,
     pub namespace: NamespaceId,
-    pub keys: &'a NamespaceKeys,
+    pub keys: &'a Arc<NamespaceKeys>,
     pub state: &'a State,
     /// The synced tree as recorded so far.
     pub synced: SyncedTree,
+    /// The run's transfer slots, shared by every download and upload.
+    pub slots: Arc<Semaphore>,
     /// For tests: stop right after this many actions took effect, before recording the last.
     pub stop_after: Option<usize>,
     pub actions: usize,
@@ -158,13 +169,19 @@ impl Applier<'_> {
         for id in progress.without_steps() {
             self.record(&progress, id).await?;
         }
-        for step in &plan.disk {
-            self.disk_step(plan, &mut progress, step, &mut out).await?;
+        let mut ahead = self.prefetch(plan, &plan.disk);
+        for (index, step) in plan.disk.iter().enumerate() {
+            self.disk_step(plan, &mut progress, step, (index, &mut ahead), &mut out)
+                .await?;
         }
+        drop(ahead);
         self.commit(plan, &mut progress, &mut out).await?;
-        for step in &plan.downloads {
-            self.disk_step(plan, &mut progress, step, &mut out).await?;
+        let mut ahead = self.prefetch(plan, &plan.downloads);
+        for (index, step) in plan.downloads.iter().enumerate() {
+            self.disk_step(plan, &mut progress, step, (index, &mut ahead), &mut out)
+                .await?;
         }
+        drop(ahead);
         let stuck = self.recover().await?;
         out.skipped.extend(
             stuck
@@ -174,11 +191,44 @@ impl Applier<'_> {
         Ok(out)
     }
 
+    /// Starts fetching the content of the downloads among `steps`, ahead of them.
+    fn prefetch(&self, plan: &Plan, steps: &[DiskStep]) -> Prefetch<ServerChunks> {
+        let wanted = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| {
+                let (DiskStep::Create { id, .. } | DiskStep::Download { id, .. }) = step else {
+                    return None;
+                };
+                let target = plan.target.get(id)?;
+                Some(Wanted {
+                    index,
+                    content: target.content.clone()?,
+                    mtime_ns: target.mtime_ns,
+                })
+            })
+            .collect();
+        let source = ServerChunks {
+            client: self.client.clone(),
+            namespace: self.namespace,
+        };
+        Prefetch::new(
+            source,
+            self.keys.clone(),
+            self.slots.clone(),
+            self.root.to_path_buf(),
+            wanted,
+        )
+    }
+
+    /// One step. `ahead` has its phase's downloads, fetched ahead: this step's is at
+    /// `index`, the step's place in its phase.
     async fn disk_step(
         &mut self,
         plan: &Plan,
         progress: &mut Progress<'_>,
         step: &DiskStep,
+        (index, ahead): (usize, &mut Prefetch<ServerChunks>),
         out: &mut Applied,
     ) -> Result<()> {
         match step {
@@ -277,8 +327,8 @@ impl Applier<'_> {
                             return Ok(());
                         }
                     }
-                    Some(content) => {
-                        let tmp = self.fetch(content, target.mtime_ns).await?;
+                    Some(_) => {
+                        let tmp = ahead.take(index).await?;
                         self.about_to_place(progress, *id, &tmp).await?;
                         if let Err(e) = move_no_replace(&tmp, &dest) {
                             let _ = fs::remove_file(&tmp);
@@ -306,9 +356,7 @@ impl Applier<'_> {
                     ));
                     return Ok(());
                 }
-                let target = &plan.target[id];
-                let content = target.content.as_ref().expect("downloads are files");
-                let tmp = self.fetch(content, target.mtime_ns).await?;
+                let tmp = ahead.take(index).await?;
                 self.about_to_place(progress, *id, &tmp).await?;
                 if stat(&dest) != Some(*scanned) {
                     let _ = fs::remove_file(&tmp);
@@ -362,40 +410,6 @@ impl Applier<'_> {
             .ino();
         let hint = progress.about_to_place(id, &self.synced, inode);
         self.write(hint.into_iter().collect()).await
-    }
-
-    /// Downloads, decrypts and checks a file's chunks into a new file in `.klenba/tmp`,
-    /// flushed to disk with its mode and mtime set. Returns its path.
-    async fn fetch(&self, content: &Content, mtime_ns: i64) -> Result<PathBuf> {
-        let dir = tmp_dir(self.root);
-        fs::create_dir_all(&dir).map_err(|e| io_error(&dir, e))?;
-        let path = dir.join(format!("dl-{}", EntryId::random().to_hex()));
-        let written = self.fetch_into(&path, content, mtime_ns).await;
-        if written.is_err() {
-            let _ = fs::remove_file(&path);
-        }
-        written.map(|()| path)
-    }
-
-    async fn fetch_into(&self, path: &Path, content: &Content, mtime_ns: i64) -> Result<()> {
-        let mut file = File::create(path).map_err(|e| io_error(path, e))?;
-        for chunk in &content.chunks {
-            let envelope = self.client.download_chunk(self.namespace, chunk.id).await?;
-            let data = decrypt_chunk(self.keys, chunk.id, &envelope).map_err(|_| {
-                Error::other(format!(
-                    "a downloaded piece of {} failed its check",
-                    path.display()
-                ))
-            })?;
-            file.write_all(&data).map_err(|e| io_error(path, e))?;
-        }
-        let mode = if content.exec { 0o755 } else { 0o644 };
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(|e| io_error(path, e))?;
-        let mtime = UNIX_EPOCH + Duration::from_nanos(u64::try_from(mtime_ns).unwrap_or(0));
-        file.set_times(FileTimes::new().set_modified(mtime))
-            .map_err(|e| io_error(path, e))?;
-        file.sync_all().map_err(|e| io_error(path, e))
     }
 
     /// The server steps, in batches, each preceded by the chunks its content needs.
@@ -550,6 +564,9 @@ impl Applier<'_> {
         for part in ids.chunks(1000) {
             missing.extend(self.client.missing_chunks(self.namespace, part).await?);
         }
+        // Uploads run while the files are read; the batch waits for them all before it is
+        // committed, and dropping the set stops any still running.
+        let mut uploads = JoinSet::new();
         for step in with_content {
             let content = step.node.content.as_ref().expect("filtered");
             if !content.chunks.iter().any(|c| missing.contains(&c.id)) {
@@ -564,7 +581,7 @@ impl Applier<'_> {
                 continue;
             };
             match self
-                .upload_file(&self.abs(&path), content, &mut missing)
+                .upload_file(&self.abs(&path), content, &mut missing, &mut uploads)
                 .await?
             {
                 true => {}
@@ -577,16 +594,21 @@ impl Applier<'_> {
                 }
             }
         }
+        while let Some(done) = uploads.join_next().await {
+            uploaded(done)?;
+        }
         Ok(())
     }
 
-    /// Reads `path` again and uploads the chunks in `missing` that it holds. Returns
-    /// whether the file still has exactly the planned content.
+    /// Reads `path` again and starts uploading the chunks in `missing` that it holds,
+    /// each taking one of the run's slots. Returns whether the file still has exactly the
+    /// planned content.
     async fn upload_file(
         &self,
         path: &Path,
         content: &Content,
         missing: &mut HashSet<ChunkId>,
+        uploads: &mut JoinSet<Result<()>>,
     ) -> Result<bool> {
         let Ok(mut file) = File::open(path) else {
             return Ok(false);
@@ -614,9 +636,22 @@ impl Applier<'_> {
                     break;
                 }
                 if missing.remove(&chunk.id) {
-                    self.client
-                        .upload_chunk(self.namespace, chunk.id, encrypt_chunk(self.keys, &chunk))
-                        .await?;
+                    let slot = self
+                        .slots
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .expect("a sync's slots are never closed");
+                    let envelope = encrypt_chunk(self.keys, &chunk);
+                    let (client, namespace, id) = (self.client.clone(), self.namespace, chunk.id);
+                    uploads.spawn(async move {
+                        let _slot = slot;
+                        Ok(client.upload_chunk(namespace, id, envelope).await?)
+                    });
+                    // Failures show as soon as they happen, not only at the end.
+                    while let Some(done) = uploads.try_join_next() {
+                        uploaded(done)?;
+                    }
                 }
             }
             if !matches {

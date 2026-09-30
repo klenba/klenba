@@ -13,11 +13,13 @@ pub mod folder;
 pub mod lock;
 pub mod model;
 pub mod plan;
+pub mod prefetch;
 pub mod pull;
 pub mod run;
 pub mod scan;
 pub mod state;
 pub mod status;
+pub mod transfer;
 
 use crate::config::{AccountConfig, Paths};
 use crate::error::{Error, Result};

@@ -314,6 +314,7 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
     a.synced().await;
 
     let (session, keys) = b.namespace_keys().await;
+    let keys = std::sync::Arc::new(keys);
     let state = State::open(&state_path(&b.paths)).await.unwrap();
     let synced = state.synced().await.unwrap();
     let remote = state.remote().await.unwrap();
@@ -344,6 +345,7 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
         keys: &keys,
         state: &state,
         synced,
+        slots: klenba_client::sync::transfer::slots(),
         stop_after: None,
         actions: 0,
     };

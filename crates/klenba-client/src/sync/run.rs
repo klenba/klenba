@@ -160,7 +160,8 @@ fn identity_of(text: &str) -> Option<(u64, u64)> {
 pub struct Syncer {
     paths: Paths,
     session: account::Session,
-    keys: NamespaceKeys,
+    /// Shared with the tasks that download and decrypt ahead of a run's steps.
+    keys: Arc<NamespaceKeys>,
     folder: PathBuf,
     state: State,
 }
@@ -168,7 +169,7 @@ pub struct Syncer {
 impl Syncer {
     pub async fn open(paths: &Paths, store: Arc<dyn KeyStore>) -> Result<Syncer> {
         let session = account::session(paths, store).await?;
-        let keys = namespace_keys(&session).await?;
+        let keys = Arc::new(namespace_keys(&session).await?);
         let folder = folder_of(&session.config)?;
         let state = State::open(&state_path(paths)).await?;
         Ok(Syncer {
@@ -262,7 +263,7 @@ pub async fn sync(
 
 async fn run(
     session: &account::Session,
-    keys: &NamespaceKeys,
+    keys: &Arc<NamespaceKeys>,
     folder: &Path,
     device: &str,
     state: &State,
@@ -293,6 +294,7 @@ async fn run(
             keys,
             state,
             synced,
+            slots: super::transfer::slots(),
             stop_after: None,
             actions: 0,
         };
@@ -361,6 +363,7 @@ async fn run(
             keys,
             state,
             synced,
+            slots: super::transfer::slots(),
             stop_after: options.stop_after,
             actions: 0,
         };
