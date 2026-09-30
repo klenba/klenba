@@ -4,8 +4,12 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+mod bucket;
+
+pub use bucket::TestBucket;
+
 use crate::clock::Clock;
-use crate::config::Config;
+use crate::config::{ChunkStore, Config};
 use crate::datadir;
 use crate::http::AppState;
 
@@ -49,11 +53,20 @@ impl TestServer {
 
     /// With these addresses trusted as reverse proxies.
     pub async fn start_with(trusted_proxies: Vec<IpAddr>) -> TestServer {
+        Self::start_full(trusted_proxies, ChunkStore::Disk).await
+    }
+
+    /// Keeping chunks in `bucket` instead of the data directory.
+    pub async fn start_on(bucket: &TestBucket) -> TestServer {
+        Self::start_full(Vec::new(), ChunkStore::S3(bucket.settings())).await
+    }
+
+    async fn start_full(trusted_proxies: Vec<IpAddr>, chunk_store: ChunkStore) -> TestServer {
         let dir = tempfile::tempdir().expect("temporary directory");
         datadir::init(dir.path())
             .await
             .expect("init data directory");
-        let data = datadir::open(dir.path())
+        let data = datadir::open(dir.path(), &chunk_store)
             .await
             .expect("open data directory");
         let clock = Clock::manual(START);
@@ -61,6 +74,7 @@ impl TestServer {
             listen: "127.0.0.1:0".parse().expect("valid address"),
             data_dir: dir.path().to_path_buf(),
             trusted_proxies,
+            chunk_store,
         };
         let state = AppState::new(data, clock.clone(), &config);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

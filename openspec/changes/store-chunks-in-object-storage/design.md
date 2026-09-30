@@ -50,7 +50,7 @@ list() -> (namespace, chunk, name, stored at)...   for sweeping leftovers
 
 A migration adds:
 
-- `chunks.blob TEXT`: the name's suffix, or NULL for a chunk from before this change (disk only).
+- `chunks.blob_name TEXT`: the name's suffix, or NULL for a chunk from before this change (disk only).
 - `server_meta (key, value)`, holding `chunk_store`: `disk`, or `s3:<endpoint>/<bucket>`. The migration writes `disk`, since every existing chunk is on disk.
 
 Store methods change to match: `insert_chunk` takes the name, the chunk lookup returns size and name, and `unreferenced_chunks` returns names. The conformance suite covers them.
@@ -118,7 +118,7 @@ A server with no chunks yet records whichever store is configured, so a new serv
 ### D10. Testing
 
 - **A blob store conformance suite,** run against both stores: unique names, get after put, a missing blob, deleting a missing blob, and listing with upload times.
-- **The S3 store against an S3-compatible server started inside the test process** (the `s3s-fs` crate, or a minimal fake if that proves heavy), so both CI jobs run it with no services. The same tests can point at a real bucket through an environment variable, for the manual check.
+- **The S3 store against an S3-compatible server started inside the test process,** so both CI jobs run it with no services. It is the `s3s` crate, which speaks the S3 protocol and checks request signatures, over a small in-memory bucket. (`s3s-fs`, its folder-backed server, was dropped: it needs a copyleft crate to build, and the project allows permissive licenses only.) The same tests can point at a real bucket through an environment variable, for the manual check.
 - **Chunk flows over both stores:**
   - two uploads of one chunk racing;
   - an upload over quota deleting its bytes;

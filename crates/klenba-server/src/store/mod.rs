@@ -33,10 +33,12 @@ use klenba_core::types::ChunkRef;
 use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId, UserId};
 use klenba_protocol::DeviceId;
 
+use crate::blob::BlobName;
+
 pub mod sqlite;
 
 #[cfg(test)]
-mod conformance;
+pub(crate) mod conformance;
 
 pub use sqlite::SqliteStore;
 
@@ -315,24 +317,56 @@ pub trait StoreTx: Send {
         namespace: NamespaceId,
         ids: &[ChunkId],
     ) -> impl Future<Output = StoreResult<HashMap<ChunkId, u64>>> + Send;
+    /// The name a stored chunk's bytes are under, if the chunk is stored.
+    fn chunk_name(
+        &mut self,
+        namespace: NamespaceId,
+        id: ChunkId,
+    ) -> impl Future<Output = StoreResult<Option<BlobName>>> + Send;
     fn insert_chunk(
         &mut self,
         namespace: NamespaceId,
         id: ChunkId,
         size: u64,
         created_at: i64,
+        name: &BlobName,
     ) -> impl Future<Output = StoreResult<()>> + Send;
     fn delete_chunk(
         &mut self,
         namespace: NamespaceId,
         id: ChunkId,
     ) -> impl Future<Output = StoreResult<()>> + Send;
-    /// Chunks no committed revision references, stored before `created_before`.
+    /// Chunks no committed revision references, stored before `created_before`, with
+    /// their sizes and names.
     fn unreferenced_chunks(
         &mut self,
         namespace: NamespaceId,
         created_before: i64,
-    ) -> impl Future<Output = StoreResult<Vec<(ChunkId, u64)>>> + Send;
+    ) -> impl Future<Output = StoreResult<Vec<(ChunkId, u64, BlobName)>>> + Send;
+    /// Whether any chunk is stored, in any namespace.
+    fn has_chunks(&mut self) -> impl Future<Output = StoreResult<bool>> + Send;
+    /// Every chunk after `after`, in order of namespace and ID, at most `limit` of them:
+    /// namespace, ID, size and name.
+    fn chunks_after(
+        &mut self,
+        after: Option<(NamespaceId, ChunkId)>,
+        limit: u32,
+    ) -> impl Future<Output = StoreResult<Vec<(NamespaceId, ChunkId, u64, BlobName)>>> + Send;
+    /// Records `name` as every chunk's name, as moving them to another store does.
+    fn set_every_chunk_name(
+        &mut self,
+        name: &BlobName,
+    ) -> impl Future<Output = StoreResult<()>> + Send;
+    /// A fact about the server itself, such as `chunk_store`.
+    fn server_meta(
+        &mut self,
+        key: &str,
+    ) -> impl Future<Output = StoreResult<Option<String>>> + Send;
+    fn set_server_meta(
+        &mut self,
+        key: &str,
+        value: &str,
+    ) -> impl Future<Output = StoreResult<()>> + Send;
     fn add_usage(
         &mut self,
         namespace: NamespaceId,

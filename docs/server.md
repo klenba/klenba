@@ -55,6 +55,16 @@ trusted_proxies = ["127.0.0.1"]  # KLENBA_TRUSTED_PROXIES (comma-separated)
 | `listen` | `127.0.0.1:8080` | Address and port to serve HTTP on |
 | `data_dir` | `data` | Where the database, secret and chunks live |
 | `trusted_proxies` | none | Reverse proxies whose `X-Forwarded-For` header is believed |
+| `chunk_store` | `disk` | Where chunk bytes are kept: `disk` (the data directory) or `s3` (a bucket) |
+| `s3_endpoint` | none | The bucket's endpoint URL, HTTPS unless it is localhost (`s3` only) |
+| `s3_bucket` | none | The bucket (`s3` only) |
+| `s3_region` | `auto` | The region; `auto` for Cloudflare R2 (`s3` only) |
+| `s3_access_key_id` | none | The access key ID (`s3` only) |
+| `s3_secret_access_key_file` | none | A file holding the secret key (`s3` only) |
+
+The S3 secret key never goes in the config file, which refuses it: set
+`KLENBA_S3_SECRET_ACCESS_KEY`, or name a file holding it with
+`s3_secret_access_key_file`, which suits Docker secrets.
 
 An invalid setting stops the server at startup with an error naming it.
 
@@ -141,9 +151,57 @@ The admin cannot read anyone's files, and cannot reset a password: a user who lo
 both their password and their recovery key loses their data. Users revoke their own
 lost devices from their other devices.
 
+## Keep chunks in a bucket
+
+Chunks are nearly all the space a server uses. Instead of the data directory, the server
+can keep them in an S3-compatible bucket: Cloudflare R2, Amazon S3 or MinIO. The database
+and `server.key` stay in the data directory.
+
+For Cloudflare R2:
+
+1. In the Cloudflare dashboard, create an R2 bucket, such as `klenba`, and an R2 API token
+   with Object Read & Write permission for that bucket. Note the access key ID, the
+   secret access key, and the S3 endpoint, `https://<account id>.r2.cloudflarestorage.com`.
+2. Configure the server:
+
+   ```toml
+   chunk_store = "s3"
+   s3_endpoint = "https://<account id>.r2.cloudflarestorage.com"
+   s3_bucket = "klenba"
+   s3_access_key_id = "<access key id>"
+   s3_secret_access_key_file = "/run/secrets/klenba_s3_secret"
+   ```
+
+   With Docker, pass the same settings as environment variables (`KLENBA_CHUNK_STORE=s3`,
+   `KLENBA_S3_ENDPOINT`, `KLENBA_S3_BUCKET`, `KLENBA_S3_ACCESS_KEY_ID`), and the secret key
+   as a Docker secret named by `KLENBA_S3_SECRET_ACCESS_KEY_FILE`, or in
+   `KLENBA_S3_SECRET_ACCESS_KEY`.
+
+A new server starts on the bucket straight away. A server that already has chunks moves
+them first:
+
+3. Back up the data directory (see below), and stop the server.
+4. With the settings in place, move the chunks:
+
+   ```sh
+   klenba-server admin move-chunks
+   ```
+
+   It copies every chunk to the bucket and checks each copy, then switches the server to
+   the bucket in one step. If it is interrupted, nothing has switched yet: run it again.
+   With Docker, run it in a one-off container with the same volume and settings:
+   `docker run --rm -v klenba-data:/data --env-file klenba.env klenba-server admin move-chunks`.
+5. Start the server with the same settings, and check that a client can download and
+   restore files.
+6. The files in the data directory's `chunks/` are no longer used: delete them.
+
+The server refuses to start with settings that point somewhere other than where its
+chunks are, and says why. Once a day, it removes bytes that an interrupted upload left
+behind in the bucket.
+
 ## Back up
 
-Everything is in the data directory. To back it up consistently, stop the server
-(or snapshot the filesystem) and copy the whole directory, including `server.key`.
-The chunks are encrypted, but the directory still reveals how much each user stores,
-so treat backups like the server itself.
+Everything is in the data directory, apart from the chunks when they are in a bucket.
+To back it up consistently, stop the server (or snapshot the filesystem) and copy the
+whole directory, including `server.key`. The chunks are encrypted, but the directory
+still reveals how much each user stores, so treat backups like the server itself.

@@ -16,6 +16,8 @@ use sqlx::sqlite::{
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::blob::BlobName;
+
 use super::{
     DeviceRow, EntryRow, InviteRow, RevisionRow, Store, StoreError, StoreResult, StoreTx, UserRow,
     UserSummary,
@@ -771,20 +773,38 @@ impl StoreTx for SqliteTx {
         Ok(sizes)
     }
 
+    async fn chunk_name(
+        &mut self,
+        namespace: NamespaceId,
+        id: ChunkId,
+    ) -> StoreResult<Option<BlobName>> {
+        let row =
+            sqlx::query("SELECT blob_name FROM chunks WHERE namespace_id = ? AND chunk_id = ?")
+                .bind(&namespace.as_bytes()[..])
+                .bind(&id.as_bytes()[..])
+                .fetch_optional(self.conn()?)
+                .await?;
+        row.map(|r| Ok(BlobName::from_db(r.try_get("blob_name")?)))
+            .transpose()
+    }
+
     async fn insert_chunk(
         &mut self,
         namespace: NamespaceId,
         id: ChunkId,
         size: u64,
         created_at: i64,
+        name: &BlobName,
     ) -> StoreResult<()> {
         sqlx::query(
-            "INSERT INTO chunks (namespace_id, chunk_id, size, created_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO chunks (namespace_id, chunk_id, size, created_at, blob_name) \
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&namespace.as_bytes()[..])
         .bind(&id.as_bytes()[..])
         .bind(to_i64(size)?)
         .bind(created_at)
+        .bind(name.as_db())
         .execute(self.conn()?)
         .await?;
         Ok(())
@@ -803,10 +823,10 @@ impl StoreTx for SqliteTx {
         &mut self,
         namespace: NamespaceId,
         created_before: i64,
-    ) -> StoreResult<Vec<(ChunkId, u64)>> {
+    ) -> StoreResult<Vec<(ChunkId, u64, BlobName)>> {
         let rows = sqlx::query(
-            "SELECT chunk_id, size FROM chunks WHERE namespace_id = ? AND referenced = 0 \
-             AND created_at < ?",
+            "SELECT chunk_id, size, blob_name FROM chunks WHERE namespace_id = ? \
+             AND referenced = 0 AND created_at < ?",
         )
         .bind(&namespace.as_bytes()[..])
         .bind(created_before)
@@ -817,9 +837,74 @@ impl StoreTx for SqliteTx {
                 Ok((
                     ChunkId::from_bytes(blob(row, "chunk_id")?),
                     uint(row, "size")?,
+                    BlobName::from_db(row.try_get("blob_name")?),
                 ))
             })
             .collect()
+    }
+
+    async fn has_chunks(&mut self) -> StoreResult<bool> {
+        let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM chunks) AS found")
+            .fetch_one(self.conn()?)
+            .await?;
+        Ok(row.try_get("found")?)
+    }
+
+    async fn chunks_after(
+        &mut self,
+        after: Option<(NamespaceId, ChunkId)>,
+        limit: u32,
+    ) -> StoreResult<Vec<(NamespaceId, ChunkId, u64, BlobName)>> {
+        let (ns, id) = after.map_or((Vec::new(), Vec::new()), |(ns, id)| {
+            (ns.as_bytes().to_vec(), id.as_bytes().to_vec())
+        });
+        let rows = sqlx::query(
+            "SELECT namespace_id, chunk_id, size, blob_name FROM chunks \
+             WHERE (namespace_id, chunk_id) > (?, ?) ORDER BY namespace_id, chunk_id LIMIT ?",
+        )
+        .bind(ns)
+        .bind(id)
+        .bind(i64::from(limit))
+        .fetch_all(self.conn()?)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    NamespaceId::from_bytes(blob(row, "namespace_id")?),
+                    ChunkId::from_bytes(blob(row, "chunk_id")?),
+                    uint(row, "size")?,
+                    BlobName::from_db(row.try_get("blob_name")?),
+                ))
+            })
+            .collect()
+    }
+
+    async fn set_every_chunk_name(&mut self, name: &BlobName) -> StoreResult<()> {
+        sqlx::query("UPDATE chunks SET blob_name = ?")
+            .bind(name.as_db())
+            .execute(self.conn()?)
+            .await?;
+        Ok(())
+    }
+
+    async fn server_meta(&mut self, key: &str) -> StoreResult<Option<String>> {
+        let row = sqlx::query("SELECT value FROM server_meta WHERE key = ?")
+            .bind(key)
+            .fetch_optional(self.conn()?)
+            .await?;
+        row.map(|r| Ok(r.try_get("value")?)).transpose()
+    }
+
+    async fn set_server_meta(&mut self, key: &str, value: &str) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO server_meta (key, value) VALUES (?, ?) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(self.conn()?)
+        .await?;
+        Ok(())
     }
 
     async fn add_usage(&mut self, namespace: NamespaceId, delta: i64) -> StoreResult<()> {
@@ -1026,6 +1111,42 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn chunks_from_before_names_keep_their_old_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("klenba.db"), true)
+            .await
+            .unwrap();
+        MIGRATOR.run_to(2, &store.pool).await.unwrap();
+        let (_, ns) = with_namespace(&store).await;
+        let chunk = ChunkId::from_bytes([3; 32]);
+        sqlx::query(
+            "INSERT INTO chunks (namespace_id, chunk_id, size, created_at) VALUES (?, ?, 5, 1)",
+        )
+        .bind(&ns.as_bytes()[..])
+        .bind(&chunk.as_bytes()[..])
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+
+        let mut tx = store.begin_write(None).await.unwrap();
+        assert_eq!(tx.chunk_name(ns, chunk).await.unwrap(), Some(BlobName::Old));
+        assert_eq!(
+            tx.server_meta("chunk_store").await.unwrap().as_deref(),
+            Some("disk"),
+            "every chunk so far is on disk"
+        );
+        tx.set_server_meta("chunk_store", "s3:https://e.example/b")
+            .await
+            .unwrap();
+        assert_eq!(
+            tx.server_meta("chunk_store").await.unwrap().as_deref(),
+            Some("s3:https://e.example/b")
+        );
+        assert_eq!(tx.server_meta("nothing").await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn migrates_a_fresh_database_and_reopens() {
         let (store, dir) = temp_store().await;
         store.migrate().await.unwrap();
@@ -1166,7 +1287,11 @@ pub(crate) mod tests {
         );
 
         let chunk = ChunkId::from_bytes([4; 32]);
-        tx.insert_chunk(ns, chunk, 100, 10).await.unwrap();
+        let name = BlobName::Suffix("a1".into());
+        assert_eq!(tx.chunk_name(ns, chunk).await.unwrap(), None);
+        tx.insert_chunk(ns, chunk, 100, 10, &name).await.unwrap();
+        assert_eq!(tx.chunk_name(ns, chunk).await.unwrap(), Some(name.clone()));
+        assert!(tx.has_chunks().await.unwrap());
         tx.add_usage(ns, 100).await.unwrap();
         assert_eq!(tx.user_usage(uid).await.unwrap(), 100);
         let sizes = tx
@@ -1176,7 +1301,7 @@ pub(crate) mod tests {
         assert_eq!(sizes, HashMap::from([(chunk, 100)]));
         assert_eq!(
             tx.unreferenced_chunks(ns, 11).await.unwrap(),
-            vec![(chunk, 100)]
+            vec![(chunk, 100, name)]
         );
         assert!(tx.unreferenced_chunks(ns, 10).await.unwrap().is_empty());
 

@@ -28,7 +28,9 @@ fn documented_commands() -> Vec<Vec<String>> {
 /// What the invitee's client does with the code the admin gave them.
 async fn sign_up(data_dir: &std::path::Path, code: &str) {
     use klenba_core::keys::{Argon2Params, create_account};
-    let data = klenba_server::datadir::open(data_dir).await.unwrap();
+    let data = klenba_server::datadir::open(data_dir, &klenba_server::config::ChunkStore::Disk)
+        .await
+        .unwrap();
     let now = klenba_server::clock::Clock::system().now();
     let invite = klenba_server::accounts::invite_info(&data.store, code, now)
         .await
@@ -59,13 +61,24 @@ async fn documented_commands_run_as_written() {
     assert!(commands.len() >= 7, "found only {commands:?}");
     assert_eq!(commands[0], ["init"], "the guide starts with init");
     let dir = tempfile::tempdir().unwrap();
+    // `move-chunks` needs a bucket: one in this process, reached through the settings.
+    let bucket = klenba_server::testing::TestBucket::start().await;
+    let s3 = bucket.settings();
     for args in commands {
-        let output = Command::new(env!("CARGO_BIN_EXE_klenba-server"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_klenba-server"));
+        command
             .args(&args)
             .env("KLENBA_DATA_DIR", dir.path())
-            .env_remove("KLENBA_CONFIG")
-            .output()
-            .unwrap();
+            .env_remove("KLENBA_CONFIG");
+        if args == ["admin", "move-chunks"] {
+            command
+                .env("KLENBA_CHUNK_STORE", "s3")
+                .env("KLENBA_S3_ENDPOINT", s3.endpoint.as_str())
+                .env("KLENBA_S3_BUCKET", &s3.bucket)
+                .env("KLENBA_S3_ACCESS_KEY_ID", &s3.access_key_id)
+                .env("KLENBA_S3_SECRET_ACCESS_KEY", &s3.secret_access_key);
+        }
+        let output = command.output().unwrap();
         assert!(
             output.status.success(),
             "`klenba-server {}` failed: {}",

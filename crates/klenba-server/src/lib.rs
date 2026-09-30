@@ -13,6 +13,7 @@ pub mod config;
 pub mod datadir;
 pub mod error;
 pub mod http;
+pub mod move_chunks;
 pub mod notify;
 pub mod store;
 pub mod sync;
@@ -45,8 +46,11 @@ impl AppState {
 /// How often uncommitted chunks are looked for.
 pub const CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
+/// Leftover bytes are swept with every this many cleanups (once a day), from the first.
+pub const SWEEP_EVERY: u32 = 24;
+
 /// Serves the API on `listener` until `shutdown` completes, cleaning up uncommitted
-/// chunks every hour meanwhile.
+/// chunks every hour and sweeping leftover bytes once a day meanwhile.
 pub async fn serve(
     state: AppState,
     listener: tokio::net::TcpListener,
@@ -56,6 +60,7 @@ pub async fn serve(
         let state = state.clone();
         async move {
             let mut tick = tokio::time::interval(CLEANUP_INTERVAL);
+            let mut cleanups: u32 = 0;
             loop {
                 tick.tick().await;
                 match chunks::cleanup(&state.store, &state.blobs, state.clock.now()).await {
@@ -63,6 +68,14 @@ pub async fn serve(
                     Ok(n) => tracing::info!("removed {n} uncommitted chunks"),
                     Err(e) => tracing::warn!("chunk cleanup failed: {e}"),
                 }
+                if cleanups.is_multiple_of(SWEEP_EVERY) {
+                    match chunks::sweep(&state.store, &state.blobs, state.clock.now()).await {
+                        Ok(0) => {}
+                        Ok(n) => tracing::info!("removed {n} leftover chunk blobs"),
+                        Err(e) => tracing::warn!("sweeping leftover chunk blobs failed: {e}"),
+                    }
+                }
+                cleanups = cleanups.wrapping_add(1);
             }
         }
     });

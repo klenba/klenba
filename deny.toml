@@ -14,7 +14,11 @@ ignore = []
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
+    # rusty-s3 (the server's S3 request signer): BSD-3-Clause without the endorsement clause.
+    "BSD-2-Clause",
     "BSD-3-Clause",
+    # xxhash-rust, via s3s in the server's tests only: the Boost license, permissive.
+    "BSL-1.0",
     "CC0-1.0",
     # CA root certificates bundled by the client's TLS stack (webpki roots).
     "CDLA-Permissive-2.0",

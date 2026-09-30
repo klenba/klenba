@@ -5,9 +5,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use klenba_server::admin;
 use klenba_server::clock::Clock;
-use klenba_server::config::Config;
+use klenba_server::config::{ChunkStore, Config};
 use klenba_server::datadir::{self, InitOutcome};
 use klenba_server::http::AppState;
+use klenba_server::move_chunks::move_chunks;
 
 /// The klenba server.
 #[derive(Parser)]
@@ -26,7 +27,7 @@ enum Command {
     Init,
     /// Serve the HTTP API.
     Serve,
-    /// Manage users. Works while the server is running.
+    /// Manage users (works while the server is running), or move the chunks to a bucket.
     #[command(subcommand)]
     Admin(Admin),
 }
@@ -43,6 +44,9 @@ enum Admin {
     Enable { username: String },
     /// Set a user's storage quota: a size such as 10GiB or 500MB, or `unlimited`.
     Quota { username: String, size: String },
+    /// Move every chunk from the data directory to the bucket in the S3 settings, then
+    /// switch the server to it. Run it with the server stopped; the files stay.
+    MoveChunks,
 }
 
 #[tokio::main]
@@ -83,7 +87,8 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
             }
         }
         Command::Serve => {
-            let data = datadir::open(&config.data_dir).await?;
+            let _lock = datadir::lock(&config.data_dir)?;
+            let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
             let state = AppState::new(data, Clock::system(), &config);
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             tracing::info!("listening on http://{}", listener.local_addr()?);
@@ -92,8 +97,32 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
             })
             .await?;
         }
+        Command::Admin(Admin::MoveChunks) => {
+            let ChunkStore::S3(bucket) = &config.chunk_store else {
+                return Err(
+                    "set the S3 settings for the bucket first: chunk_store = \"s3\", \
+                            s3_endpoint, s3_bucket, s3_access_key_id and the secret key"
+                        .into(),
+                );
+            };
+            let chunks = config.data_dir.join(datadir::CHUNKS_DIR);
+            println!(
+                "Moving the chunks in {} to the bucket {}...",
+                chunks.display(),
+                config.chunk_store.identity().trim_start_matches("s3:")
+            );
+            let moved = move_chunks(&config.data_dir, bucket, &mut |n| {
+                println!("  {n} copied");
+            })
+            .await?;
+            println!("Moved {moved} chunks. The server now keeps its chunks in the bucket.");
+            println!(
+                "The files in {} are no longer used: delete them once the server works.",
+                chunks.display()
+            );
+        }
         Command::Admin(command) => {
-            let data = datadir::open(&config.data_dir).await?;
+            let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
             run_admin(command, &data.store).await?;
         }
     }
@@ -152,6 +181,7 @@ async fn run_admin(
                 None => println!("{username} now has no quota."),
             }
         }
+        Admin::MoveChunks => unreachable!("handled before the data directory opens"),
     }
     Ok(())
 }

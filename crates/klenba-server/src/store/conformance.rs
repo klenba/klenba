@@ -67,6 +67,7 @@ async fn writes_are_serialized<S: Store>(store: S) {
 use klenba_core::metadata::EntryKind;
 use klenba_protocol::{ChunkRef as WireChunk, ConflictCode, Op, OpResult};
 
+use crate::blob::BlobName;
 use crate::notify::LocalNotifier;
 use crate::sync;
 
@@ -116,9 +117,15 @@ impl<S: Store> Fixture<S> {
         self.commit(vec![op]).await.remove(0)
     }
 
+    /// A chunk row with no bytes behind it: enough for the sync rules.
     async fn store_chunk(&self, id: ChunkId, size: u64, created_at: i64) {
+        self.store_chunk_named(id, size, created_at, &BlobName::Old)
+            .await;
+    }
+
+    async fn store_chunk_named(&self, id: ChunkId, size: u64, created_at: i64, name: &BlobName) {
         let mut tx = self.store.begin_write(Some(self.ns)).await.unwrap();
-        tx.insert_chunk(self.ns, id, size, created_at)
+        tx.insert_chunk(self.ns, id, size, created_at, name)
             .await
             .unwrap();
         tx.add_usage(self.ns, size as i64).await.unwrap();
@@ -619,25 +626,13 @@ async fn cleanup_of_uncommitted_chunks<S: Store>(store: S) {
     let dir = tempfile::tempdir().unwrap();
     let blobs = DiskBlobStore::new(dir.path());
     let f = Fixture::new(store).await;
-    let put = |n: u8| {
-        let blobs = blobs.clone();
-        async move {
-            let temp = blobs.write_temp(vec![n; 10]).await.unwrap();
-            blobs
-                .install(
-                    temp,
-                    NamespaceId::from_bytes([101; 16]),
-                    ChunkId::from_bytes([n; 32]),
-                )
-                .await
-                .unwrap();
-        }
-    };
     let abandoned = ChunkId::from_bytes([1; 32]);
     let committed = ChunkId::from_bytes([2; 32]);
+    let mut names = Vec::new();
     for (n, chunk) in [(1, abandoned), (2, committed)] {
-        put(n).await;
-        f.store_chunk(chunk, 10, 0).await;
+        let name = blobs.put(f.ns, chunk, vec![n; 10]).await.unwrap();
+        f.store_chunk_named(chunk, 10, 0, &name).await;
+        names.push(name);
     }
     ok(&f.one(file(1, EntryId::ROOT, 1)).await);
     ok(&f
@@ -672,8 +667,20 @@ async fn cleanup_of_uncommitted_chunks<S: Store>(store: S) {
     let left = tx.chunk_sizes(f.ns, &[abandoned, committed]).await.unwrap();
     assert_eq!(left.keys().collect::<Vec<_>>(), vec![&committed]);
     assert_eq!(tx.user_usage(f.user.id).await.unwrap(), 10);
-    assert!(blobs.get(f.ns, abandoned).await.unwrap().is_none());
-    assert!(blobs.get(f.ns, committed).await.unwrap().is_some());
+    assert!(
+        blobs
+            .get(f.ns, abandoned, &names[0])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        blobs
+            .get(f.ns, committed, &names[1])
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 async fn cleanup_racing_a_commit<S: Store>(store: S) {
@@ -685,9 +692,8 @@ async fn cleanup_racing_a_commit<S: Store>(store: S) {
     let f = std::sync::Arc::new(Fixture::new(store).await);
     for n in 1..=30u8 {
         let chunk = ChunkId::from_bytes([n; 32]);
-        let temp = blobs.write_temp(vec![n; 10]).await.unwrap();
-        blobs.install(temp, f.ns, chunk).await.unwrap();
-        f.store_chunk(chunk, 10, 0).await;
+        let name = blobs.put(f.ns, chunk, vec![n; 10]).await.unwrap();
+        f.store_chunk_named(chunk, 10, 0, &name).await;
         ok(&f.one(file(n, EntryId::ROOT, n)).await);
 
         let committer = {
@@ -721,7 +727,7 @@ async fn cleanup_racing_a_commit<S: Store>(store: S) {
                     "committed chunk kept"
                 );
                 assert!(
-                    blobs.get(f.ns, chunk).await.unwrap().is_some(),
+                    blobs.get(f.ns, chunk, &name).await.unwrap().is_some(),
                     "committed chunk bytes kept"
                 );
             }

@@ -19,7 +19,7 @@ use klenba_protocol::{ErrorCode, HealthResponse};
 use serde::de::DeserializeOwned;
 use tower_http::trace::TraceLayer;
 
-use crate::blob::DiskBlobStore;
+use crate::blob::Blobs;
 use crate::clock::Clock;
 use crate::error::{ApiError, ApiResult};
 use crate::notify::LocalNotifier;
@@ -31,7 +31,7 @@ use crate::throttle::Throttle;
 #[derive(Clone)]
 pub struct AppState {
     pub store: SqliteStore,
-    pub blobs: DiskBlobStore,
+    pub blobs: Blobs,
     pub notifier: LocalNotifier,
     pub clock: Clock,
     pub secret: Arc<[u8; 32]>,
