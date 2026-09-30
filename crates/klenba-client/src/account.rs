@@ -610,11 +610,14 @@ pub fn pick_device<'a>(devices: &'a [DeviceInfo], prefix: &str) -> Result<&'a De
     }
 }
 
+/// Shows the account, this computer, the storage used and the background sync. When the
+/// server can't be reached, shows what this computer knows and says so; returns the
+/// server's view of the account when there was one.
 pub async fn status(
     paths: &Paths,
     prompt: &mut dyn Prompt,
     store: Arc<dyn KeyStore>,
-) -> Result<AccountResponse> {
+) -> Result<Option<AccountResponse>> {
     if config::load(paths)?.is_none() {
         return Err(Error::new(
             ErrorKind::NotSignedIn,
@@ -622,24 +625,41 @@ pub async fn status(
         ));
     }
     let session = session(paths, store).await?;
-    let account = session.client.account().await?;
-    let devices = session.client.devices().await?.devices;
-    let this = devices.iter().find(|d| d.current);
-    let quota = account
-        .quota_bytes
-        .map_or("unlimited".to_owned(), format_size);
+    let config = &session.config;
+    let from_server = async {
+        let account = session.client.account().await?;
+        let devices = session.client.devices().await?.devices;
+        Ok::<_, Error>((account, devices))
+    }
+    .await;
+    let (name, storage, account) = match from_server {
+        Ok((account, devices)) => {
+            let name = devices
+                .iter()
+                .find(|d| d.current)
+                .map_or_else(|| config.device_name.clone(), |d| d.name.clone());
+            let quota = account
+                .quota_bytes
+                .map_or("unlimited".to_owned(), format_size);
+            let storage = format!("{} of {quota}", format_size(account.usage_bytes));
+            (name, storage, Some(account))
+        }
+        Err(e) if e.kind == ErrorKind::Unreachable => (
+            config.device_name.clone(),
+            format!("unknown; the server can't be reached right now ({e})"),
+            None,
+        ),
+        Err(e) => return Err(e),
+    };
     let background = crate::sync::status::describe(
         crate::sync::lock::daemon_running(paths),
         crate::sync::status::read(paths).as_ref(),
     );
     prompt.say(&format!(
-        "Signed in as {} on {}\nThis computer: {} ({})\nStorage: {} of {}\n{}",
-        account.username,
-        session.config.server,
-        this.map_or("unknown", |d| d.name.as_str()),
-        session.config.device_id,
-        format_size(account.usage_bytes),
-        quota,
+        "Signed in as {} on {}\nThis computer: {name} ({})\nStorage: {storage}\n{}",
+        config.username,
+        config.server,
+        config.device_id,
         background.join("\n")
     ));
     Ok(account)

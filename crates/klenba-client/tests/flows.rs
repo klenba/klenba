@@ -176,6 +176,7 @@ async fn signup_confirms_the_recovery_key_then_signs_in() {
     let mut quiet = ScriptedPrompt::new(|_, _| None);
     let account = account::status(&laptop.paths, &mut quiet, laptop.store())
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(account.username, "bob");
     assert!(quiet.transcript().contains("Signed in as bob on"));
@@ -626,6 +627,42 @@ async fn revoking_another_device_by_prefix() {
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Auth);
+}
+
+#[tokio::test]
+async fn status_without_the_server() {
+    let mut server = TestServer::start().await;
+    let laptop = Computer::new();
+    sign_up(&server, &laptop, "bob").await;
+    server.stop().await;
+
+    let mut quiet = ScriptedPrompt::new(|_, _| None);
+    let account = account::status(&laptop.paths, &mut quiet, laptop.store())
+        .await
+        .unwrap();
+    assert!(account.is_none(), "nothing from the server");
+    let shown = quiet.transcript();
+    for line in [
+        format!("Signed in as bob on {}", server.url),
+        "This computer: laptop (".to_owned(),
+        "Storage: unknown; the server can't be reached right now (".to_owned(),
+        "Background sync: not running".to_owned(),
+    ] {
+        assert!(shown.contains(&line), "{line:?} missing from:\n{shown}");
+    }
+
+    // Back again: the storage as usual.
+    server.restart().await;
+    let mut quiet = ScriptedPrompt::new(|_, _| None);
+    account::status(&laptop.paths, &mut quiet, laptop.store())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        quiet.transcript().contains("Storage: 0 B of unlimited"),
+        "{}",
+        quiet.transcript()
+    );
 }
 
 #[tokio::test]
