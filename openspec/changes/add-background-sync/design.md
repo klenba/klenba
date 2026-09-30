@@ -124,7 +124,7 @@ macOS silently keeps an unbundled program started by launchd off the local netwo
 
 The bundle is built beside the old one and swapped in only when complete, after the running agent is taken out. `klenba stop` removes it with the launch agent. Because the bundle holds a copy, `klenba start` has to run again after klenba is updated, and a new ad-hoc signature may make macOS ask again; the documentation says both.
 
-The daemon also recognises the symptom and says what to do: "no route to host" to a private address while the Mac otherwise has network. The status becomes "macOS is blocking local network access: allow klenba in System Settings → Privacy & Security → Local Network". The manual check in task 4.3 confirms both the prompt and this status on the Mac.
+The daemon also recognises the symptom and says what to do: "no route to host" to a private address while the Mac otherwise has network. The status becomes "macOS is blocking local network access: allow klenba in System Settings → Privacy & Security → Local Network". The manual check of both, the prompt and this status, moved to the follow-up change `verify-background-sync-on-macos`. It carries one more finding from the same Mac: `klenba` run from a terminal there got a local network prompt naming klenba itself, and allowing it did not take effect. Connections still failed, and the new entry in System Settings (34 items became 35) was not listed under klenba's name. The daemon's bundle is a separate identity, so this does not decide whether the bundle works.
 
 ### D8. Logs
 
@@ -165,4 +165,5 @@ Nothing to migrate: the daemon is opt-in (`klenba start`), and `klenba sync` kee
 
 ## Open Questions
 
+- Retrying as soon as the network comes back. After a reboot on Linux, the daemon started before the network, and the doubling backoff left it offline for 27 s after the network came up; with the 60 s cap, a change of network can take up to a minute to notice. Listening for network changes would cut this to seconds. It is noted for `verify-background-sync-on-macos`, where moving between networks is checked.
 - Fine-tuning of the debounce (2 s / 30 s), safety-net (10 min) and backoff (60 s cap) intervals after real use. They are constants in one place and do not affect the specs' shape.
