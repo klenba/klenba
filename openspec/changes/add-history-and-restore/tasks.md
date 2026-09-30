@@ -25,5 +25,14 @@
 
 ## 5. End to end
 
-- [ ] 5.1 Add two-computer integration tests over a real test server: restore a deleted file, an earlier version, and a folder after a mass deletion confirmed with `--allow-deletes`, each arriving on the other computer; a moved-away file comes back as a copy; a restore waits for the background sync's cycle; a restore undone by another restore; verify they pass under `cargo test --workspace` on both CI jobs
-- [ ] 5.2 Upgrade the real server: back up its data volume, rebuild and restart, and confirm the migration ran; then on Omarchy, with real data, list the history of the video folder, delete a few files, restore them, and check their checksums; verify each step is observed working, with results recorded here
+- [x] 5.1 Add two-computer integration tests over a real test server: restore a deleted file, an earlier version, and a folder after a mass deletion confirmed with `--allow-deletes`, each arriving on the other computer; a moved-away file comes back as a copy; a restore waits for the background sync's cycle; a restore undone by another restore; verify they pass under `cargo test --workspace` on both CI jobs
+- [x] 5.2 Upgrade the real server: back up its data volume, rebuild and restart, and confirm the migration ran; then on Omarchy, with real data, list the history of the video folder, delete a few files, restore them, and check their checksums; verify each step is observed working, with results recorded here
+  - 2026-09-30, the server on 192.168.1.116 behind Nginx Proxy Manager, and Omarchy with the video folder (147 files, 1.07 GB) from `add-background-sync`'s real-data test.
+  - Backup: the server stopped, and its data volume archived to a 1.1 GB file.
+  - Upgrade: rebuilt and restarted. The migration numbered the existing history with no mismatch, and the server started normally (health 200).
+  - Omarchy's client updated and background sync restarted; `klenba status` shows local time.
+  - `klenba history` of the whole folder, the video folder and one video listed the real history, including the signed-out test computer as "a removed computer (24eb6bf2)".
+  - Three videos deleted; background sync deleted them on the server at 15:49:13.
+  - `klenba restore 20240712 --at "2026-09-30 15:49"` without `--yes` showed "3 files brought back" and refused. With `--yes` it restored them in 0.8 s, uploading nothing, and all three were identical to the originals (SHA-256).
+  - The folder's history showed the deletion and the restore as one line, "added 3 files, deleted 3 files", since they fell in the same minute on the same computer: the grouping question in the design, seen in real use.
+  - Found along the way: `klenba status` fails outright ("the server returned an error (502)") while the server is down, instead of showing what it knows locally. Left for a follow-up.
