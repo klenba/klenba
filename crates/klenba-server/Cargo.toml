@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 axum = "0.8"
 base64 = "0.23"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "4", features = ["derive", "env"] }
 getrandom = "0.4"
 hmac = "0.13"
@@ -25,6 +26,7 @@ tokio = { version = "1", features = ["full"] }
 toml = "1"
 tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
+zeroize = "1"
 tempfile = { version = "3", optional = true }
 # The S3 protocol, with request signatures checked, over an in-memory bucket: for
 # tests of the S3 chunk store.

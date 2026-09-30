@@ -61,10 +61,12 @@ trusted_proxies = ["127.0.0.1"]  # KLENBA_TRUSTED_PROXIES (comma-separated)
 | `s3_region` | `auto` | The region; `auto` for Cloudflare R2 (`s3` only) |
 | `s3_access_key_id` | none | The access key ID (`s3` only) |
 | `s3_secret_access_key_file` | none | A file holding the secret key (`s3` only) |
+| `backup_key_file` | none | A file holding the backup key, which turns on daily backups to the bucket (`s3` only; see [Back up](#back-up)) |
 
 The S3 secret key never goes in the config file, which refuses it: set
 `KLENBA_S3_SECRET_ACCESS_KEY`, or name a file holding it with
-`s3_secret_access_key_file`, which suits Docker secrets.
+`s3_secret_access_key_file`, which suits Docker secrets. The backup key is the same:
+`KLENBA_BACKUP_KEY`, or a file named by `backup_key_file`.
 
 An invalid setting stops the server at startup with an error naming it.
 
@@ -201,7 +203,80 @@ behind in the bucket.
 
 ## Back up
 
-Everything is in the data directory, apart from the chunks when they are in a bucket.
-To back it up consistently, stop the server (or snapshot the filesystem) and copy the
-whole directory, including `server.key`. The chunks are encrypted, but the directory
-still reveals how much each user stores, so treat backups like the server itself.
+A server whose chunks are in a bucket backs itself up to that bucket. Every day it
+copies its database and `server.key`, encrypts them with a backup key only you hold, and
+stores them under `backups/`, beside the chunks. With the chunks already encrypted, the
+bucket then reveals nothing to anyone without your keys. A server whose chunks are on
+disk is backed up by hand ([below](#without-a-bucket)).
+
+### Turn backups on
+
+1. Create a backup key:
+
+   ```sh
+   klenba-server admin backup-key
+   ```
+
+   It prints 64 hexadecimal digits. Keep a copy somewhere other than the server and its
+   bucket, such as your password manager: without it no backup can be restored, and
+   with it and the bucket anyone could read one.
+2. Give the key to the server in a file named by `backup_key_file`, as you did the S3
+   secret key, or in `KLENBA_BACKUP_KEY`. With Docker, write the file and make it
+   readable only by the container's user:
+
+   ```text
+   docker run --rm klenba-server admin backup-key > backup_key
+   sudo chown 10001 backup_key && sudo chmod 400 backup_key
+   ```
+
+   Then mount it with `-v "$PWD/backup_key:/run/secrets/backup_key:ro"` and set
+   `KLENBA_BACKUP_KEY_FILE=/run/secrets/backup_key`.
+3. Restart the server. It takes the first backup at once and logs its name, such as
+   `20261001T030000Z`, the UTC time it was taken. From then on it checks every hour
+   and takes a backup whenever the newest is more than a day old, so restarts never delay
+   one. It keeps the 7 newest.
+
+To take one now, even while the server runs:
+
+```sh
+klenba-server admin backup
+```
+
+With Docker: `docker exec klenba klenba-server admin backup`.
+
+### Restore
+
+List the backups, newest first:
+
+```sh
+klenba-server admin restore-backup
+```
+
+With the server stopped, restore one by its name:
+
+```sh
+klenba-server admin restore-backup 20261001T030000Z
+```
+
+- It checks the backup with the key, and the database inside it, before it changes
+  anything. The current `klenba.db`, its journal files and `server.key` are moved aside
+  as `klenba.db.replaced-<time>` and so on, never deleted.
+- It works on an empty data directory. To rebuild a server on a new machine, give it
+  the same settings (the bucket, its keys and the backup key), restore the newest
+  backup, and start it. With Docker, run the restore in a one-off container with the new
+  volume, the settings and the mounted key:
+  `docker run --rm -v klenba-data:/data --env-file klenba.env -v "$PWD/backup_key:/run/secrets/backup_key:ro" klenba-server admin restore-backup 20261001T030000Z`.
+- **Afterwards, every computer that synced since the backup was taken must sign out and
+  in again** (`klenba logout`, then `klenba login`). The server has gone back to the
+  time of the backup, and until then a computer can miss changes. Signing in again
+  merges its folder with the server, uploading the files the server lost.
+- Never start a restored server beside the old one on the same bucket. Each would
+  clean the bucket from its own database and could delete the other's chunks. A restore
+  replaces a server.
+
+### Without a bucket
+
+Everything is in the data directory. To back it up consistently, stop the server (or
+snapshot the filesystem) and copy the whole directory, including `server.key`. The
+chunks are encrypted, but the directory still reveals how much each user stores, so
+treat backups like the server itself.

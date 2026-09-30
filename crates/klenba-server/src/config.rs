@@ -9,15 +9,19 @@
 //! s3_bucket = "klenba"
 //! s3_access_key_id = "..."
 //! s3_secret_access_key_file = "/run/secrets/klenba_s3_secret"
+//! backup_key_file = "/run/secrets/klenba_backup_key"
 //! ```
 //!
 //! The S3 secret key comes only from `KLENBA_S3_SECRET_ACCESS_KEY` or the file named by
-//! `s3_secret_access_key_file`, never from the config file itself.
+//! `s3_secret_access_key_file`, and the backup key only from `KLENBA_BACKUP_KEY` or the
+//! file named by `backup_key_file`: never from the config file itself.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+
+use crate::backup::BackupKey;
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
 pub const DEFAULT_DATA_DIR: &str = "data";
@@ -32,6 +36,8 @@ pub struct Config {
     pub trusted_proxies: Vec<IpAddr>,
     /// Where chunk bytes are kept.
     pub chunk_store: ChunkStore,
+    /// What backups are encrypted with. None: no backups.
+    pub backup_key: Option<BackupKey>,
 }
 
 /// Where chunk bytes are kept.
@@ -81,6 +87,8 @@ impl fmt::Debug for S3Settings {
 
 /// The setting that would hold the secret key, refused in the config file.
 const SECRET_IN_FILE: &str = "s3_secret_access_key";
+/// The setting that would hold the backup key, refused in the config file.
+const BACKUP_KEY_IN_FILE: &str = "backup_key";
 
 /// A setting that could not be used, named so the operator can fix it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +123,7 @@ const SETTINGS: &[&str] = &[
     "s3_region",
     "s3_access_key_id",
     "s3_secret_access_key_file",
+    "backup_key_file",
 ];
 
 #[derive(Default)]
@@ -128,6 +137,7 @@ struct FileConfig {
     s3_region: Option<String>,
     s3_access_key_id: Option<String>,
     s3_secret_access_key_file: Option<PathBuf>,
+    backup_key_file: Option<PathBuf>,
 }
 
 fn read_file(path: &Path) -> Result<FileConfig, ConfigError> {
@@ -141,6 +151,13 @@ fn read_file(path: &Path) -> Result<FileConfig, ConfigError> {
             SECRET_IN_FILE,
             "the secret key does not belong in the config file: set \
              KLENBA_S3_SECRET_ACCESS_KEY, or put it in a file named by s3_secret_access_key_file",
+        ));
+    }
+    if table.contains_key(BACKUP_KEY_IN_FILE) {
+        return Err(invalid(
+            BACKUP_KEY_IN_FILE,
+            "the backup key does not belong in the config file: set KLENBA_BACKUP_KEY, \
+             or put it in a file named by backup_key_file",
         ));
     }
     if let Some(unknown) = table.keys().find(|k| !SETTINGS.contains(&k.as_str())) {
@@ -179,6 +196,7 @@ fn read_file(path: &Path) -> Result<FileConfig, ConfigError> {
         s3_region: string("s3_region")?,
         s3_access_key_id: string("s3_access_key_id")?,
         s3_secret_access_key_file: string("s3_secret_access_key_file")?.map(PathBuf::from),
+        backup_key_file: string("backup_key_file")?.map(PathBuf::from),
     })
 }
 
@@ -270,11 +288,27 @@ impl Config {
             }
         };
 
+        let key_file = env
+            .get("KLENBA_BACKUP_KEY_FILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or(from_file.backup_key_file);
+        let backup_key = backup_key(env, key_file.as_deref())?;
+        if let Some((setting, _)) = &backup_key
+            && chunk_store == ChunkStore::Disk
+        {
+            return Err(invalid(
+                setting,
+                "backups go to the chunk bucket, so they need chunk_store = `s3`",
+            ));
+        }
+
         Ok(Config {
             listen,
             data_dir,
             trusted_proxies,
             chunk_store,
+            backup_key: backup_key.map(|(_, key)| key),
         })
     }
 }
@@ -325,6 +359,29 @@ fn s3_secret(env: &HashMap<String, String>, file: Option<&Path>) -> Result<Strin
         return Err(invalid(setting, format!("{} is empty", path.display())));
     }
     Ok(secret.to_owned())
+}
+
+/// The backup key, with the setting it came from: `KLENBA_BACKUP_KEY`, or the contents of
+/// the named file. None when neither is set.
+fn backup_key(
+    env: &HashMap<String, String>,
+    file: Option<&Path>,
+) -> Result<Option<(&'static str, BackupKey)>, ConfigError> {
+    const HOW: &str = "64 hexadecimal digits, as `klenba-server admin backup-key` prints";
+    if let Some(text) = env.get("KLENBA_BACKUP_KEY").filter(|v| !v.is_empty()) {
+        let key = BackupKey::parse(text)
+            .ok_or_else(|| invalid(BACKUP_KEY_IN_FILE, format!("must be {HOW}")))?;
+        return Ok(Some((BACKUP_KEY_IN_FILE, key)));
+    }
+    let Some(path) = file else {
+        return Ok(None);
+    };
+    let setting = "backup_key_file";
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| invalid(setting, format!("cannot read {}: {e}", path.display())))?;
+    let key = BackupKey::parse(&text)
+        .ok_or_else(|| invalid(setting, format!("{} does not hold {HOW}", path.display())))?;
+    Ok(Some((setting, key)))
 }
 
 #[cfg(test)]
@@ -515,6 +572,98 @@ mod tests {
             err.to_string().contains("KLENBA_S3_SECRET_ACCESS_KEY"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_backup_key_from_the_environment_or_a_file() {
+        let key = BackupKey::random();
+        let with_bucket = |extra: &[(&str, &str)]| {
+            let mut pairs = vec![
+                ("KLENBA_CHUNK_STORE", "s3"),
+                ("KLENBA_S3_ENDPOINT", "https://e.example"),
+                ("KLENBA_S3_BUCKET", "b"),
+                ("KLENBA_S3_ACCESS_KEY_ID", "k"),
+                ("KLENBA_S3_SECRET_ACCESS_KEY", "s"),
+            ];
+            pairs.extend_from_slice(extra);
+            env(&pairs)
+        };
+        let hex = key.to_hex();
+        assert_eq!(
+            Config::load(None, &with_bucket(&[])).unwrap().backup_key,
+            None
+        );
+        let config = Config::load(None, &with_bucket(&[("KLENBA_BACKUP_KEY", &hex)])).unwrap();
+        assert_eq!(config.backup_key, Some(key.clone()));
+        assert!(!format!("{config:?}").contains(&hex), "never printed");
+
+        let key_file = file(&format!("{hex}\n"));
+        let path = key_file.path().display().to_string();
+        let from_env = Config::load(None, &with_bucket(&[("KLENBA_BACKUP_KEY_FILE", &path)]));
+        assert_eq!(from_env.unwrap().backup_key, Some(key.clone()));
+        let f = file(&format!("{S3_FILE}backup_key_file = \"{path}\"\n"));
+        let from_file = Config::load(
+            Some(f.path()),
+            &env(&[("KLENBA_S3_SECRET_ACCESS_KEY", "s")]),
+        );
+        assert_eq!(from_file.unwrap().backup_key, Some(key));
+    }
+
+    #[test]
+    fn a_malformed_backup_key() {
+        let with_bucket = |extra: (&str, &str)| {
+            Config::load(
+                None,
+                &env(&[
+                    ("KLENBA_CHUNK_STORE", "s3"),
+                    ("KLENBA_S3_ENDPOINT", "https://e.example"),
+                    ("KLENBA_S3_BUCKET", "b"),
+                    ("KLENBA_S3_ACCESS_KEY_ID", "k"),
+                    ("KLENBA_S3_SECRET_ACCESS_KEY", "s"),
+                    extra,
+                ]),
+            )
+        };
+        let short = file("abc123\n");
+        let path = short.path().display().to_string();
+        let err = with_bucket(("KLENBA_BACKUP_KEY_FILE", &path)).unwrap_err();
+        assert_eq!(err.setting, "backup_key_file");
+        assert!(err.to_string().contains("64 hexadecimal digits"), "{err}");
+        let err = with_bucket(("KLENBA_BACKUP_KEY_FILE", "/nonexistent")).unwrap_err();
+        assert_eq!(err.setting, "backup_key_file");
+        let err = with_bucket(("KLENBA_BACKUP_KEY", "not a key")).unwrap_err();
+        assert_eq!(err.setting, "backup_key");
+    }
+
+    #[test]
+    fn a_backup_key_in_the_config_file() {
+        let f = file(&format!(
+            "{S3_FILE}backup_key = \"{}\"\n",
+            BackupKey::random().to_hex()
+        ));
+        let err = Config::load(
+            Some(f.path()),
+            &env(&[("KLENBA_S3_SECRET_ACCESS_KEY", "s")]),
+        )
+        .unwrap_err();
+        assert_eq!(err.setting, "backup_key");
+        assert!(err.to_string().contains("KLENBA_BACKUP_KEY"), "{err}");
+        assert!(err.to_string().contains("backup_key_file"), "{err}");
+    }
+
+    #[test]
+    fn a_backup_key_without_a_bucket() {
+        let hex = BackupKey::random().to_hex();
+        let err = Config::load(None, &env(&[("KLENBA_BACKUP_KEY", &hex)])).unwrap_err();
+        assert_eq!(err.setting, "backup_key");
+        assert!(err.to_string().contains("chunk_store = `s3`"), "{err}");
+        let key_file = file(&hex);
+        let f = file(&format!(
+            "backup_key_file = \"{}\"\n",
+            key_file.path().display()
+        ));
+        let err = Config::load(Some(f.path()), &env(&[])).unwrap_err();
+        assert_eq!(err.setting, "backup_key_file");
     }
 
     #[test]

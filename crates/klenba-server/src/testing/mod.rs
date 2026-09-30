@@ -61,11 +61,25 @@ impl TestServer {
         Self::start_full(Vec::new(), ChunkStore::S3(bucket.settings())).await
     }
 
+    /// On the data directory `dir` as it is, such as one a backup was restored into,
+    /// keeping chunks in `bucket`.
+    pub async fn start_in(dir: tempfile::TempDir, bucket: &TestBucket) -> TestServer {
+        Self::start_on_dir(dir, Vec::new(), ChunkStore::S3(bucket.settings())).await
+    }
+
     async fn start_full(trusted_proxies: Vec<IpAddr>, chunk_store: ChunkStore) -> TestServer {
         let dir = tempfile::tempdir().expect("temporary directory");
         datadir::init(dir.path())
             .await
             .expect("init data directory");
+        Self::start_on_dir(dir, trusted_proxies, chunk_store).await
+    }
+
+    async fn start_on_dir(
+        dir: tempfile::TempDir,
+        trusted_proxies: Vec<IpAddr>,
+        chunk_store: ChunkStore,
+    ) -> TestServer {
         let data = datadir::open(dir.path(), &chunk_store)
             .await
             .expect("open data directory");
@@ -75,6 +89,7 @@ impl TestServer {
             data_dir: dir.path().to_path_buf(),
             trusted_proxies,
             chunk_store,
+            backup_key: None,
         };
         let state = AppState::new(data, clock.clone(), &config);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

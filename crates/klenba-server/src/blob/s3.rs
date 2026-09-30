@@ -15,6 +15,8 @@ use crate::config::S3Settings;
 
 /// Where chunks live in the bucket, so the bucket can hold other things too.
 const PREFIX: &str = "chunks/";
+/// Where backups of the database live, beside the chunks.
+const BACKUPS: &str = "backups/";
 /// How long a signed request stays valid: it is sent at once.
 const SIGNED_FOR: Duration = Duration::from_secs(15 * 60);
 /// How often a request that failed for a passing reason is tried again.
@@ -82,21 +84,7 @@ impl S3BlobStore {
         name: &BlobName,
         bytes: Vec<u8>,
     ) -> io::Result<()> {
-        let key = Self::key(namespace, id, name);
-        let bytes = axum::body::Bytes::from(bytes);
-        let url = || {
-            self.inner
-                .bucket
-                .put_object(Some(&self.inner.credentials), &key)
-                .sign(SIGNED_FOR)
-        };
-        let response = self
-            .send("upload", || self.inner.http.put(url()).body(bytes.clone()))
-            .await?;
-        if !response.status().is_success() {
-            return Err(unexpected("upload", response).await);
-        }
-        Ok(())
+        self.put_key(&Self::key(namespace, id, name), bytes).await
     }
 
     /// An object's size, if it is there.
@@ -157,6 +145,131 @@ impl S3BlobStore {
     }
 }
 
+/// An object found by listing.
+struct Listed {
+    key: String,
+    last_modified: String,
+    size: u64,
+}
+
+impl S3BlobStore {
+    /// Stores `bytes` under `key`, replacing an object there.
+    async fn put_key(&self, key: &str, bytes: Vec<u8>) -> io::Result<()> {
+        let bytes = axum::body::Bytes::from(bytes);
+        let url = || {
+            self.inner
+                .bucket
+                .put_object(Some(&self.inner.credentials), key)
+                .sign(SIGNED_FOR)
+        };
+        let response = self
+            .send("upload", || self.inner.http.put(url()).body(bytes.clone()))
+            .await?;
+        if !response.status().is_success() {
+            return Err(unexpected("upload", response).await);
+        }
+        Ok(())
+    }
+
+    /// The object under `key`, or none when there is none.
+    async fn get_key(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
+        let url = || {
+            self.inner
+                .bucket
+                .get_object(Some(&self.inner.credentials), key)
+                .sign(SIGNED_FOR)
+        };
+        let response = self.send("download", || self.inner.http.get(url())).await?;
+        match response.status().as_u16() {
+            404 => Ok(None),
+            s if (200..300).contains(&s) => {
+                let bytes = response.bytes().await.map_err(|e| failed("download", e))?;
+                Ok(Some(bytes.to_vec()))
+            }
+            _ => Err(unexpected("download", response).await),
+        }
+    }
+
+    /// Removes the object under `key`. One that is not there is not an error.
+    async fn delete_key(&self, key: &str) -> io::Result<()> {
+        let url = || {
+            self.inner
+                .bucket
+                .delete_object(Some(&self.inner.credentials), key)
+                .sign(SIGNED_FOR)
+        };
+        let response = self
+            .send("removal", || self.inner.http.delete(url()))
+            .await?;
+        match response.status().as_u16() {
+            404 => Ok(()),
+            s if (200..300).contains(&s) => Ok(()),
+            _ => Err(unexpected("removal", response).await),
+        }
+    }
+
+    /// Every object whose key starts with `prefix`, page after page.
+    async fn list_keys(&self, prefix: &str) -> io::Result<Vec<Listed>> {
+        let mut found = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let url = || {
+                let mut action = self
+                    .inner
+                    .bucket
+                    .list_objects_v2(Some(&self.inner.credentials));
+                action.with_prefix(prefix);
+                if let Some(token) = &token {
+                    action.with_continuation_token(token.clone());
+                }
+                action.sign(SIGNED_FOR)
+            };
+            let response = self.send("listing", || self.inner.http.get(url())).await?;
+            if !response.status().is_success() {
+                return Err(unexpected("listing", response).await);
+            }
+            let text = response.text().await.map_err(|e| failed("listing", e))?;
+            let page = ListObjectsV2::parse_response(&text).map_err(|e| failed("listing", e))?;
+            found.extend(page.contents.into_iter().map(|o| Listed {
+                key: o.key,
+                last_modified: o.last_modified,
+                size: o.size,
+            }));
+            match page.next_continuation_token {
+                Some(next) => token = Some(next),
+                None => return Ok(found),
+            }
+        }
+    }
+
+    // Backups: objects under `backups/`, beside the chunks.
+
+    /// Stores `bytes` as the backup file `file`, replacing one there.
+    pub async fn put_backup(&self, file: &str, bytes: Vec<u8>) -> io::Result<()> {
+        self.put_key(&format!("{BACKUPS}{file}"), bytes).await
+    }
+
+    /// The backup file `file`, or none when there is none.
+    pub async fn get_backup(&self, file: &str) -> io::Result<Option<Vec<u8>>> {
+        self.get_key(&format!("{BACKUPS}{file}")).await
+    }
+
+    /// Removes the backup file `file`. One that is not there is not an error.
+    pub async fn delete_backup(&self, file: &str) -> io::Result<()> {
+        self.delete_key(&format!("{BACKUPS}{file}")).await
+    }
+
+    /// Every file under `backups/`, with its size in bytes.
+    pub async fn list_backups(&self) -> io::Result<Vec<(String, u64)>> {
+        Ok(self
+            .list_keys(BACKUPS)
+            .await?
+            .into_iter()
+            .filter_map(|o| Some((o.key.strip_prefix(BACKUPS)?.to_owned(), o.size)))
+            .collect())
+    }
+}
+
 /// An error for a response that is neither success nor an expected status.
 async fn unexpected(what: &str, response: reqwest::Response) -> io::Error {
     let status = response.status();
@@ -182,74 +295,21 @@ impl BlobStore for S3BlobStore {
         id: ChunkId,
         name: &BlobName,
     ) -> io::Result<Option<Vec<u8>>> {
-        let key = Self::key(namespace, id, name);
-        let url = || {
-            self.inner
-                .bucket
-                .get_object(Some(&self.inner.credentials), &key)
-                .sign(SIGNED_FOR)
-        };
-        let response = self.send("download", || self.inner.http.get(url())).await?;
-        match response.status().as_u16() {
-            404 => Ok(None),
-            s if (200..300).contains(&s) => {
-                let bytes = response.bytes().await.map_err(|e| failed("download", e))?;
-                Ok(Some(bytes.to_vec()))
-            }
-            _ => Err(unexpected("download", response).await),
-        }
+        self.get_key(&Self::key(namespace, id, name)).await
     }
 
     async fn delete(&self, namespace: NamespaceId, id: ChunkId, name: &BlobName) -> io::Result<()> {
-        let key = Self::key(namespace, id, name);
-        let url = || {
-            self.inner
-                .bucket
-                .delete_object(Some(&self.inner.credentials), &key)
-                .sign(SIGNED_FOR)
-        };
-        let response = self
-            .send("removal", || self.inner.http.delete(url()))
-            .await?;
-        match response.status().as_u16() {
-            404 => Ok(()),
-            s if (200..300).contains(&s) => Ok(()),
-            _ => Err(unexpected("removal", response).await),
-        }
+        self.delete_key(&Self::key(namespace, id, name)).await
     }
 
     async fn list(&self, namespace: NamespaceId) -> io::Result<Vec<StoredBlob>> {
         let prefix = format!("{PREFIX}{}/", namespace.to_hex());
-        let mut found = Vec::new();
-        let mut token: Option<String> = None;
-        loop {
-            let url = || {
-                let mut action = self
-                    .inner
-                    .bucket
-                    .list_objects_v2(Some(&self.inner.credentials));
-                action.with_prefix(prefix.clone());
-                if let Some(token) = &token {
-                    action.with_continuation_token(token.clone());
-                }
-                action.sign(SIGNED_FOR)
-            };
-            let response = self.send("listing", || self.inner.http.get(url())).await?;
-            if !response.status().is_success() {
-                return Err(unexpected("listing", response).await);
-            }
-            let text = response.text().await.map_err(|e| failed("listing", e))?;
-            let page = ListObjectsV2::parse_response(&text).map_err(|e| failed("listing", e))?;
-            for object in page.contents {
-                if let Some(blob) = parse_key(&object.key, &object.last_modified) {
-                    found.push(blob);
-                }
-            }
-            match page.next_continuation_token {
-                Some(next) => token = Some(next),
-                None => return Ok(found),
-            }
-        }
+        Ok(self
+            .list_keys(&prefix)
+            .await?
+            .iter()
+            .filter_map(|o| parse_key(&o.key, &o.last_modified))
+            .collect())
     }
 
     async fn remove_interrupted(&self, _before: i64) -> io::Result<usize> {
@@ -310,6 +370,50 @@ mod tests {
         assert_eq!((blob.namespace, blob.id, blob.stored_at), (ns, id, 60));
         assert!(parse_key("backups/db.sqlite", "1970-01-01T00:00:00Z").is_none());
         assert!(parse_key("chunks/not-hex/x", "1970-01-01T00:00:00Z").is_none());
+    }
+
+    #[tokio::test]
+    async fn backups_beside_the_chunks() {
+        let bucket = TestBucket::start().await;
+        let store = S3BlobStore::new(&bucket.settings()).unwrap();
+        let ns = NamespaceId::from_bytes([3; 16]);
+        let chunk = store
+            .put(ns, ChunkId::from_bytes([3; 32]), vec![3])
+            .await
+            .unwrap();
+        assert!(store.list_backups().await.unwrap().is_empty());
+        assert_eq!(store.get_backup("a.klenba-backup").await.unwrap(), None);
+
+        store
+            .put_backup("a.klenba-backup", vec![1; 10])
+            .await
+            .unwrap();
+        store
+            .put_backup("b.klenba-backup", vec![2; 20])
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get_backup("a.klenba-backup").await.unwrap(),
+            Some(vec![1; 10])
+        );
+        let mut listed = store.list_backups().await.unwrap();
+        listed.sort();
+        assert_eq!(
+            listed,
+            vec![
+                ("a.klenba-backup".to_owned(), 10),
+                ("b.klenba-backup".to_owned(), 20)
+            ]
+        );
+        // Each listing sees only its own.
+        let chunks = store.list(ns).await.unwrap();
+        assert_eq!((chunks.len(), &chunks[0].name), (1, &chunk));
+        assert!(bucket.keys().iter().any(|k| k == "backups/a.klenba-backup"));
+
+        store.delete_backup("a.klenba-backup").await.unwrap();
+        store.delete_backup("a.klenba-backup").await.unwrap();
+        assert_eq!(store.list_backups().await.unwrap().len(), 1);
+        assert_eq!(store.get_backup("a.klenba-backup").await.unwrap(), None);
     }
 
     #[tokio::test]

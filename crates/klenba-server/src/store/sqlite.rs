@@ -13,7 +13,7 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions, SqliteRow,
     SqliteSynchronous,
 };
-use sqlx::{Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{Connection, Row, Sqlite, SqlitePool, Transaction};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::blob::BlobName;
@@ -84,6 +84,49 @@ impl SqliteStore {
 
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+
+    /// Writes a complete copy of the database to `path`, as of one read snapshot, beside
+    /// any writers. `path` must not exist yet.
+    pub async fn copy_to(&self, path: &Path) -> StoreResult<()> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| StoreError::new("the copy's path is not valid UTF-8"))?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(path)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Checks that the file at `path` is a sound klenba database: SQLite's quick check
+    /// passes and it has the table migrations record themselves in. Only reads it, and
+    /// leaves no journal files beside it: nothing else may be writing to it.
+    pub async fn check_file(path: &Path) -> StoreResult<()> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .immutable(true)
+            .create_if_missing(false);
+        let mut conn = SqliteConnection::connect_with(&options).await?;
+        let verdict: String = sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_one(&mut conn)
+            .await?;
+        if verdict != "ok" {
+            return Err(StoreError::new(format!(
+                "the database is damaged: {verdict}"
+            )));
+        }
+        let migrated: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '_sqlx_migrations')",
+        )
+        .fetch_one(&mut conn)
+        .await?;
+        conn.close().await?;
+        if !migrated {
+            return Err(StoreError::new("it is not a klenba database"));
+        }
+        Ok(())
     }
 
     /// A read-only transaction over the whole database.

@@ -64,13 +64,24 @@ async fn documented_commands_run_as_written() {
     // `move-chunks` needs a bucket: one in this process, reached through the settings.
     let bucket = klenba_server::testing::TestBucket::start().await;
     let s3 = bucket.settings();
-    for args in commands {
+    let key = klenba_server::backup::BackupKey::random();
+    // The name the guide's restore example stands for: the backup taken before it.
+    let mut last_backup = None;
+    for mut args in commands {
+        let on_bucket = args.len() >= 2
+            && args[0] == "admin"
+            && ["move-chunks", "backup", "restore-backup"].contains(&args[1].as_str());
+        if args.len() == 3 && args[1] == "restore-backup" {
+            args[2] = last_backup
+                .clone()
+                .expect("a backup is taken before one is restored");
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_klenba-server"));
         command
             .args(&args)
             .env("KLENBA_DATA_DIR", dir.path())
             .env_remove("KLENBA_CONFIG");
-        if args == ["admin", "move-chunks"] {
+        if on_bucket {
             command
                 .env("KLENBA_CHUNK_STORE", "s3")
                 .env("KLENBA_S3_ENDPOINT", s3.endpoint.as_str())
@@ -78,7 +89,13 @@ async fn documented_commands_run_as_written() {
                 .env("KLENBA_S3_ACCESS_KEY_ID", &s3.access_key_id)
                 .env("KLENBA_S3_SECRET_ACCESS_KEY", &s3.secret_access_key);
         }
-        let output = command.output().unwrap();
+        if on_bucket && args[1] != "move-chunks" {
+            command.env("KLENBA_BACKUP_KEY", key.to_hex());
+        }
+        // The bucket answers from this process: wait without blocking it.
+        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
         assert!(
             output.status.success(),
             "`klenba-server {}` failed: {}",
@@ -88,6 +105,9 @@ async fn documented_commands_run_as_written() {
         if args.len() >= 2 && args[0] == "admin" && args[1] == "invite" {
             let stdout = String::from_utf8(output.stdout).unwrap();
             sign_up(dir.path(), stdout.lines().last().unwrap()).await;
+        } else if args == ["admin", "backup"] {
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            last_backup = Some(stdout.trim().to_owned());
         }
     }
 }

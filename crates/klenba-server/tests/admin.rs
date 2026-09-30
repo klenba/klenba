@@ -27,6 +27,83 @@ fn stdout(output: &Output) -> String {
 }
 
 #[test]
+fn a_new_backup_key() {
+    let key = || {
+        // Settings that could not load: the command must not read them.
+        let output = Command::new(env!("CARGO_BIN_EXE_klenba-server"))
+            .args(["admin", "backup-key"])
+            .env("KLENBA_LISTEN", "not an address")
+            .env_remove("KLENBA_CONFIG")
+            .output()
+            .unwrap();
+        let printed = stdout(&output);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("password manager"),
+            "the advice goes to standard error"
+        );
+        printed
+    };
+    let (first, second) = (key(), key());
+    for printed in [&first, &second] {
+        let line = printed.strip_suffix('\n').expect("one line");
+        assert_eq!(line.len(), 64, "{printed:?}");
+        assert!(line.bytes().all(|b| b.is_ascii_hexdigit()), "{printed:?}");
+    }
+    assert_ne!(first, second);
+
+    let env = std::collections::HashMap::from([
+        ("KLENBA_CHUNK_STORE".to_owned(), "s3".to_owned()),
+        (
+            "KLENBA_S3_ENDPOINT".to_owned(),
+            "https://e.example".to_owned(),
+        ),
+        ("KLENBA_S3_BUCKET".to_owned(), "b".to_owned()),
+        ("KLENBA_S3_ACCESS_KEY_ID".to_owned(), "k".to_owned()),
+        ("KLENBA_S3_SECRET_ACCESS_KEY".to_owned(), "s".to_owned()),
+        ("KLENBA_BACKUP_KEY".to_owned(), first.clone()),
+    ]);
+    let config = klenba_server::config::Config::load(None, &env).unwrap();
+    assert_eq!(config.backup_key.unwrap().to_hex(), first.trim());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_on_demand_beside_a_running_server() {
+    let bucket = klenba_server::testing::TestBucket::start().await;
+    let server = TestServer::start_on(&bucket).await;
+    server.signup("bob", "pw").await;
+    let s3 = bucket.settings();
+    let key = klenba_server::backup::BackupKey::random();
+    let output = tokio::task::spawn_blocking({
+        let dir = server.dir.path().to_owned();
+        move || {
+            Command::new(env!("CARGO_BIN_EXE_klenba-server"))
+                .args(["admin", "backup"])
+                .env("KLENBA_DATA_DIR", dir)
+                .env_remove("KLENBA_CONFIG")
+                .env("KLENBA_CHUNK_STORE", "s3")
+                .env("KLENBA_S3_ENDPOINT", s3.endpoint.as_str())
+                .env("KLENBA_S3_BUCKET", &s3.bucket)
+                .env("KLENBA_S3_ACCESS_KEY_ID", &s3.access_key_id)
+                .env("KLENBA_S3_SECRET_ACCESS_KEY", &s3.secret_access_key)
+                .env("KLENBA_BACKUP_KEY", key.to_hex())
+                .output()
+                .unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    let name = stdout(&output).trim().to_owned();
+    assert_eq!(name.len(), 16, "{name:?}");
+    assert!(
+        bucket
+            .keys()
+            .contains(&format!("backups/{name}.klenba-backup"))
+    );
+    // Still serving.
+    server.signup("carol", "pw").await;
+}
+
+#[test]
 fn init_admin_commands_and_errors() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

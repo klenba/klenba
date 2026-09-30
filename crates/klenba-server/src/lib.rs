@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 pub mod accounts;
 pub mod admin;
+pub mod backup;
 pub mod blob;
 pub mod chunks;
 pub mod clock;
@@ -22,6 +23,7 @@ pub mod sync;
 pub mod testing;
 pub mod throttle;
 
+use backup::Backups;
 use blob::Blobs;
 use clock::Clock;
 use config::Config;
@@ -36,12 +38,14 @@ use throttle::Throttle;
 impl AppState {
     /// State for an opened data directory.
     pub fn new(data: DataDir, clock: Clock, config: &Config) -> AppState {
+        let secret = Arc::new(data.secret);
         AppState {
+            backups: backups(&data.store, &data.blobs, &secret, config),
             store: data.store,
             blobs: data.blobs,
             notifier: LocalNotifier::default(),
             clock,
-            secret: Arc::new(data.secret),
+            secret,
             throttle: Throttle::default(),
             trusted_proxies: Arc::new(config.trusted_proxies.clone()),
         }
@@ -58,6 +62,7 @@ impl AppState {
             secret: Arc::new([0; 32]),
             throttle: Throttle::default(),
             trusted_proxies: Arc::new(Vec::new()),
+            backups: None,
         }
     }
 
@@ -72,39 +77,80 @@ impl AppState {
     }
 }
 
-/// How often uncommitted chunks are looked for.
+/// The server's backups: with a backup key, to the chunk bucket. The settings refuse a
+/// key without the `s3` store.
+pub fn backups(
+    store: &SqliteStore,
+    blobs: &Blobs,
+    secret: &Arc<[u8; 32]>,
+    config: &Config,
+) -> Option<Backups> {
+    match (&config.backup_key, blobs) {
+        (Some(key), Blobs::S3(bucket)) => Some(Backups::new(
+            store.clone(),
+            config.data_dir.clone(),
+            secret.clone(),
+            bucket.clone(),
+            key.clone(),
+        )),
+        _ => None,
+    }
+}
+
+/// What the server does every hour, the `run`th time: backs up the database if a backup
+/// is due, removes uncommitted chunks, and every [`SWEEP_EVERY`] runs from the first
+/// sweeps leftover bytes. Each failure is logged; the next run tries again.
+pub async fn every_hour(state: &AppState, run: u32) {
+    if let Some(backups) = &state.backups
+        && let Err(e) = backups.take_if_due(state.clock.now()).await
+    {
+        tracing::warn!("backing up the database failed: {e}; trying again in an hour");
+    }
+    match chunks::cleanup(state, state.clock.now()).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("removed {n} uncommitted chunks"),
+        Err(e) => tracing::warn!("chunk cleanup failed: {e}"),
+    }
+    if run.is_multiple_of(SWEEP_EVERY) {
+        match chunks::sweep(state, state.clock.now()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("removed {n} leftover chunk blobs"),
+            Err(e) => tracing::warn!("sweeping leftover chunk blobs failed: {e}"),
+        }
+    }
+}
+
+/// How often [`every_hour`] runs.
 pub const CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Leftover bytes are swept with every this many cleanups (once a day), from the first.
 pub const SWEEP_EVERY: u32 = 24;
 
-/// Serves the API on `listener` until `shutdown` completes, cleaning up uncommitted
-/// chunks every hour and sweeping leftover bytes once a day meanwhile.
+/// Serves the API on `listener` until `shutdown` completes, doing [`every_hour`]'s work
+/// meanwhile, the first time at once.
 pub async fn serve(
     state: AppState,
     listener: tokio::net::TcpListener,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    if let Some(backups) = &state.backups {
+        match backups.list().await {
+            Ok(stored) => match stored.first() {
+                Some(newest) => tracing::info!("backups on; the newest is {}", newest.name),
+                None => tracing::info!("backups on; none taken yet"),
+            },
+            Err(e) => tracing::warn!("backups on, but the bucket could not be listed: {e}"),
+        }
+    }
     let cleaner = tokio::spawn({
         let state = state.clone();
         async move {
             let mut tick = tokio::time::interval(CLEANUP_INTERVAL);
-            let mut cleanups: u32 = 0;
+            let mut run: u32 = 0;
             loop {
                 tick.tick().await;
-                match chunks::cleanup(&state, state.clock.now()).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("removed {n} uncommitted chunks"),
-                    Err(e) => tracing::warn!("chunk cleanup failed: {e}"),
-                }
-                if cleanups.is_multiple_of(SWEEP_EVERY) {
-                    match chunks::sweep(&state, state.clock.now()).await {
-                        Ok(0) => {}
-                        Ok(n) => tracing::info!("removed {n} leftover chunk blobs"),
-                        Err(e) => tracing::warn!("sweeping leftover chunk blobs failed: {e}"),
-                    }
-                }
-                cleanups = cleanups.wrapping_add(1);
+                every_hour(&state, run).await;
+                run = run.wrapping_add(1);
             }
         }
     });

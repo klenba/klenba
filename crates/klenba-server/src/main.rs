@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use klenba_server::admin;
+use klenba_server::backup::{self, BackupKey};
+use klenba_server::blob::S3BlobStore;
 use klenba_server::clock::Clock;
 use klenba_server::config::{ChunkStore, Config};
 use klenba_server::datadir::{self, InitOutcome};
@@ -27,7 +29,8 @@ enum Command {
     Init,
     /// Serve the HTTP API.
     Serve,
-    /// Manage users (works while the server is running), or move the chunks to a bucket.
+    /// Manage users (works while the server is running), back up the database, or move
+    /// the chunks to a bucket.
     #[command(subcommand)]
     Admin(Admin),
 }
@@ -47,16 +50,36 @@ enum Admin {
     /// Move every chunk from the data directory to the bucket in the S3 settings, then
     /// switch the server to it. Run it with the server stopped; the files stay.
     MoveChunks,
+    /// Print a new backup key, to keep in a password manager and give the server in a
+    /// file. Needs no settings.
+    BackupKey,
+    /// Back up the database to the bucket now, even while the server runs.
+    Backup,
+    /// List the backups in the bucket, or restore one by name into the data directory,
+    /// with the server stopped. The files it replaces are moved aside, never deleted.
+    RestoreBackup { name: Option<String> },
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Logs go to standard error, so what a command prints stays clean on standard output.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
     let cli = Cli::parse();
+    if let Command::Admin(Admin::BackupKey) = cli.command {
+        // Before any settings are read, so a new server can make its key first.
+        println!("{}", BackupKey::random().to_hex());
+        eprintln!(
+            "That is a new backup key. Keep a copy somewhere other than this server and its \
+             bucket, such as a password manager: without it, no backup can be restored. Give \
+             it to the server in a file named by backup_key_file, or in KLENBA_BACKUP_KEY."
+        );
+        return ExitCode::SUCCESS;
+    }
     let env: HashMap<String, String> = std::env::vars().collect();
     let config = match Config::load(cli.config.as_deref(), &env) {
         Ok(config) => config,
@@ -73,6 +96,10 @@ async fn main() -> ExitCode {
         }
     }
 }
+
+const NO_BACKUP_KEY: &str = "backups need a backup key: create one with `klenba-server admin \
+     backup-key`, and give it to the server in a file named by backup_key_file, or in \
+     KLENBA_BACKUP_KEY";
 
 async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error::Error>> {
     match command {
@@ -120,6 +147,45 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
                 "The files in {} are no longer used: delete them once the server works.",
                 chunks.display()
             );
+        }
+        Command::Admin(Admin::RestoreBackup { name }) => {
+            let ChunkStore::S3(settings) = &config.chunk_store else {
+                return Err(
+                    "backups are in the chunk bucket: set the S3 settings for it, \
+                            chunk_store = \"s3\" among them"
+                        .into(),
+                );
+            };
+            let bucket = S3BlobStore::new(settings)?;
+            match name {
+                None => print!("{}", backup::listing(&backup::list(&bucket).await?)),
+                Some(name) => {
+                    let Some(key) = &config.backup_key else {
+                        return Err(NO_BACKUP_KEY.into());
+                    };
+                    let _lock = datadir::lock_to_restore(&config.data_dir)?;
+                    let restored = backup::restore::restore(
+                        &bucket,
+                        key,
+                        &config.data_dir,
+                        &name,
+                        Clock::system().now(),
+                    )
+                    .await?;
+                    print!("{}", restored.report());
+                }
+            }
+        }
+        Command::Admin(Admin::Backup) => {
+            let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
+            let secret = std::sync::Arc::new(data.secret);
+            let Some(backups) = klenba_server::backups(&data.store, &data.blobs, &secret, &config)
+            else {
+                return Err(NO_BACKUP_KEY.into());
+            };
+            let name = backups.take(Clock::system().now()).await?;
+            println!("{name}");
+            data.store.close().await;
         }
         Command::Admin(command) => {
             let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
@@ -182,6 +248,9 @@ async fn run_admin(
             }
         }
         Admin::MoveChunks => unreachable!("handled before the data directory opens"),
+        Admin::BackupKey => unreachable!("handled before the settings are read"),
+        Admin::Backup => unreachable!("handled with the data directory's secret"),
+        Admin::RestoreBackup { .. } => unreachable!("handled without opening the database"),
     }
     Ok(())
 }

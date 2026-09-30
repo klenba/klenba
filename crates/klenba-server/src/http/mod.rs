@@ -19,6 +19,7 @@ use klenba_protocol::{ErrorCode, HealthResponse};
 use serde::de::DeserializeOwned;
 use tower_http::trace::TraceLayer;
 
+use crate::backup::Backups;
 use crate::blob::Blobs;
 use crate::clock::Clock;
 use crate::error::{ApiError, ApiResult};
@@ -39,6 +40,8 @@ pub struct AppState {
     pub secret: Arc<[u8; 32]>,
     pub throttle: Throttle,
     pub trusted_proxies: Arc<Vec<IpAddr>>,
+    /// Where backups go, when the server has a backup key.
+    pub backups: Option<Backups>,
 }
 
 pub fn router(state: AppState) -> Router {

@@ -108,6 +108,17 @@ pub fn lock(dir: &Path) -> Result<ServerLock, DataDirError> {
     if !dir.join(DATABASE_FILE).is_file() {
         return Err(DataDirError::NotInitialized(dir.to_path_buf()));
     }
+    take_lock(dir)
+}
+
+/// Takes the lock of a data directory that may be empty or missing, creating it: a
+/// restore can rebuild a server from nothing.
+pub fn lock_to_restore(dir: &Path) -> Result<ServerLock, DataDirError> {
+    std::fs::create_dir_all(dir)?;
+    take_lock(dir)
+}
+
+fn take_lock(dir: &Path) -> Result<ServerLock, DataDirError> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
