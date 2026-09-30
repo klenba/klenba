@@ -15,5 +15,8 @@
 
 ## 4. End to end
 
-- [ ] 4.1 Verify the whole workspace passes on both CI jobs
-- [ ] 4.2 On the owner's server and Omarchy: download the 1.1 GB video folder to a second computer and upload a large file, timing both against the 152 s measured before, and compare checksums; verify each is observed working, with results recorded here
+- [x] 4.1 Verify the whole workspace passes on both CI jobs
+- [x] 4.2 On the owner's server and Omarchy: download the 1.1 GB video folder to a second computer and upload a large file, timing both against the 152 s measured before, and compare checksums; verify each is observed working, with results recorded here
+  - 2026-09-30: the server on 192.168.1.116 with chunks in Cloudflare R2, and Omarchy running the new client (background sync restarted on it).
+  - The 1.1 GB video folder (148 files) downloaded to a second computer in 23.8 s, against 152 s one chunk at a time: about 6.4 times faster, and faster than the 30 s it took from the server's disk before R2. All 147 videos were identical to the originals by SHA-256, and no temporary files were left.
+  - A 200 MB file uploaded in 18.1 s (about 11 MB/s, most likely the home upstream). There is no earlier upload through R2 to compare with. Omarchy's background sync received it 7 s later, identical by SHA-256.
