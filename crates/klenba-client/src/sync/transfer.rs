@@ -119,24 +119,27 @@ pub async fn fetch_in_order<S: ChunkSource>(
     Ok(())
 }
 
-/// A new, unused name for a download in `.klenba/tmp`.
-pub fn new_download_path(root: &Path) -> Result<PathBuf> {
+/// A new, empty file for a download in `.klenba/tmp`, under a name no other uses.
+pub fn new_download(root: &Path) -> Result<(PathBuf, File)> {
     let dir = tmp_dir(root);
     fs::create_dir_all(&dir).map_err(|e| io_error(&dir, e))?;
-    Ok(dir.join(format!("dl-{}", EntryId::random().to_hex())))
+    let path = dir.join(format!("dl-{}", EntryId::random().to_hex()));
+    let file = File::create(&path).map_err(|e| io_error(&path, e))?;
+    Ok((path, file))
 }
 
-/// Downloads a file's chunks into `path`, several at a time, each decrypted and checked
-/// and written in order; then sets its mode and mtime and flushes it to disk.
+/// Downloads a file's chunks into `file`, the one at `path`, several at a time, each
+/// decrypted and checked and written in order; then sets its mode and mtime and flushes
+/// it to disk.
 pub async fn download<S: ChunkSource>(
     source: &S,
     keys: &NamespaceKeys,
     slots: &Arc<Semaphore>,
+    mut file: File,
     path: &Path,
     content: &Content,
     mtime_ns: i64,
 ) -> Result<()> {
-    let mut file = File::create(path).map_err(|e| io_error(path, e))?;
     fetch_in_order(source, slots, &content.chunks, |id, envelope| {
         let data = decrypt_chunk(keys, id, &envelope).map_err(|_| {
             Error::other(format!(

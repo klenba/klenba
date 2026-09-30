@@ -4,7 +4,10 @@
 //! run ahead, up to [`AHEAD`] files at a time, each into its own temporary file, sharing
 //! the run's transfer slots. A step takes its file when it gets there. A file no step
 //! takes, and every fetch still running when the prefetcher is dropped, is stopped and
-//! its temporary file removed; `recover` clears anything a crash left.
+//! its temporary file removed; `recover` clears anything a crash left. Each temporary
+//! file is created before its fetch starts, so a fetch that is still running when it is
+//! stopped only ever writes to the file it was given, never creates one after the
+//! removal.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -15,7 +18,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use super::model::Content;
-use super::transfer::{ChunkSource, download, new_download_path};
+use super::transfer::{ChunkSource, download, new_download};
 use crate::error::{Error, Result};
 
 /// Files fetched ahead of the step being run.
@@ -91,8 +94,8 @@ impl<S: ChunkSource> Prefetch<S> {
             else {
                 return;
             };
-            let running = match new_download_path(&self.root) {
-                Ok(path) => {
+            let running = match new_download(&self.root) {
+                Ok((path, file)) => {
                     let (source, keys, slots, target) = (
                         self.source.clone(),
                         self.keys.clone(),
@@ -102,7 +105,8 @@ impl<S: ChunkSource> Prefetch<S> {
                     Running {
                         path: Some(path),
                         task: tokio::spawn(async move {
-                            download(&source, &keys, &slots, &target, &content, mtime_ns).await
+                            download(&source, &keys, &slots, file, &target, &content, mtime_ns)
+                                .await
                         }),
                     }
                 }
@@ -295,6 +299,20 @@ mod tests {
         }
         let err = ahead.take(6).await.unwrap_err();
         assert!(err.to_string().contains("failed its check"), "{err}");
+    }
+
+    /// Dropped just as its downloads start on other threads, a prefetcher still leaves
+    /// nothing behind: no download creates its file after the drop removed it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn nothing_is_left_when_dropped_as_downloads_start() {
+        let w = world(8);
+        for _ in 0..300 {
+            let ahead = start(&w, w.fake.clone());
+            tokio::task::yield_now().await;
+            drop(ahead);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(downloads_left(&w), 0);
     }
 
     #[tokio::test]
