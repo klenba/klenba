@@ -5,6 +5,7 @@ use axum::extract::{FromRequestParts, Path, State};
 use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
+use klenba_core::NamespaceId;
 use klenba_protocol::*;
 
 use super::{ApiJson, AppState, ClientIp};
@@ -16,6 +17,22 @@ use crate::store::{DeviceRow, UserRow};
 pub struct AuthDevice {
     pub user: UserRow,
     pub device: DeviceRow,
+    /// The namespaces mounted for the user.
+    pub mounts: Vec<NamespaceId>,
+}
+
+impl AuthDevice {
+    /// 403 unless `namespace` is mounted for the user. Mounts are only ever added, so one
+    /// mounted when the request began still is when it ends.
+    pub fn check_mounted(&self, namespace: NamespaceId) -> ApiResult<()> {
+        if self.mounts.contains(&namespace) {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(
+                "that namespace is not mounted for this user",
+            ))
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for AuthDevice {
@@ -30,8 +47,12 @@ impl FromRequestParts<AppState> for AuthDevice {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .ok_or_else(ApiError::unauthenticated)?;
-        let (user, device) = accounts::authenticate(&state.store, token, state.clock.now()).await?;
-        Ok(AuthDevice { user, device })
+        let signed_in = accounts::authenticate(&state.store, token, state.clock.now()).await?;
+        Ok(AuthDevice {
+            user: signed_in.user,
+            device: signed_in.device,
+            mounts: signed_in.mounts,
+        })
     }
 }
 
@@ -114,7 +135,13 @@ pub async fn account(
     State(state): State<AppState>,
     auth: AuthDevice,
 ) -> ApiResult<Json<AccountResponse>> {
-    accounts::account(&state.store, &auth.user).await.map(Json)
+    let mut usage_bytes = 0;
+    for ns in accounts::owned_namespaces(&state.store, auth.user.id).await? {
+        usage_bytes += state.namespace(ns).usage().await?;
+    }
+    accounts::account(&state.store, &auth.user, usage_bytes)
+        .await
+        .map(Json)
 }
 
 pub async fn change_password(

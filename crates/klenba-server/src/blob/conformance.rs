@@ -64,24 +64,36 @@ async fn missing<B: BlobStore>(store: &B) {
 }
 
 async fn listing<B: BlobStore>(store: &B) {
-    assert!(
-        store.list().await.unwrap().is_empty(),
-        "everything deleted so far"
-    );
-    let before = now();
     let (a_ns, a) = ids(4);
     let (b_ns, b) = ids(5);
+    assert!(
+        store.list(a_ns).await.unwrap().is_empty(),
+        "nothing stored there yet"
+    );
+    let before = now();
     let a_name = store.put(a_ns, a, vec![4; 100]).await.unwrap();
     let b_name = store.put(b_ns, b, vec![5; 100]).await.unwrap();
+    let a_other = store.put(a_ns, b, vec![6; 100]).await.unwrap();
     let after = now();
-    let mut listed = store.list().await.unwrap();
+    // Each namespace's bytes are listed apart.
+    let mut listed = store.list(a_ns).await.unwrap();
     listed.sort_by_key(|s| s.id);
     assert_eq!(
         listed
             .iter()
             .map(|s| (s.namespace, s.id, s.name.clone()))
             .collect::<Vec<_>>(),
-        vec![(a_ns, a, a_name.clone()), (b_ns, b, b_name.clone())]
+        vec![(a_ns, a, a_name.clone()), (a_ns, b, a_other.clone())]
+    );
+    assert_eq!(
+        store
+            .list(b_ns)
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| (s.namespace, s.id, s.name.clone()))
+            .collect::<Vec<_>>(),
+        vec![(b_ns, b, b_name.clone())]
     );
     for s in &listed {
         assert!(
@@ -91,6 +103,8 @@ async fn listing<B: BlobStore>(store: &B) {
         );
     }
     store.delete(a_ns, a, &a_name).await.unwrap();
+    store.delete(a_ns, b, &a_other).await.unwrap();
     store.delete(b_ns, b, &b_name).await.unwrap();
-    assert!(store.list().await.unwrap().is_empty());
+    assert!(store.list(a_ns).await.unwrap().is_empty());
+    assert!(store.list(b_ns).await.unwrap().is_empty());
 }

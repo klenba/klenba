@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{ServerExt, TestServer};
 use klenba_core::metadata::EntryKind;
-use klenba_core::{ChunkId, EntryId, NameTag};
+use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId};
 use klenba_protocol::limits::{MAX_CHUNK_BODY, MAX_ENCRYPTED_METADATA};
 use klenba_protocol::*;
 use tokio::io::AsyncWriteExt;
@@ -209,6 +209,66 @@ async fn quotas_refuse_uploads_that_would_exceed_them() {
 }
 
 #[tokio::test]
+async fn the_quota_is_the_namespace_owners() {
+    use klenba_server::store::{AccountStore, AccountTx};
+
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    let alice = server.signup("alice", "pw").await;
+    // Bob's namespace mounted for Alice too, as a shared folder would be, and a second
+    // namespace of Bob's own.
+    let extra = NamespaceId::random();
+    let mut tx = server.state.store.write_accounts().await.unwrap();
+    tx.insert_mount(alice.user_id, bob.namespace_id, "/bob")
+        .await
+        .unwrap();
+    tx.insert_namespace(extra, bob.user_id).await.unwrap();
+    tx.insert_mount(bob.user_id, extra, "/extra").await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let chunks = bob.encrypt_file(&pseudo_random(12 * 1024 * 1024, 4));
+    assert!(chunks.len() >= 3, "{} chunks", chunks.len());
+    let size = |n: usize| chunks[n].1.len() as u64;
+    let quota = size(0) + size(1) + 10;
+    klenba_server::admin::set_quota(&server.state.store, "bob", Some(quota))
+        .await
+        .unwrap();
+    // Bob's other namespace counts against the same quota.
+    bob.client
+        .upload_chunk(extra, chunks[0].0, chunks[0].1.clone())
+        .await
+        .unwrap();
+    // Alice has no quota, but uploading into Bob's namespace counts against his.
+    alice
+        .client
+        .upload_chunk(bob.namespace_id, chunks[1].0, chunks[1].1.clone())
+        .await
+        .unwrap();
+    let err = alice
+        .client
+        .upload_chunk(bob.namespace_id, chunks[2].0, chunks[2].1.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some(ErrorCode::OverQuota));
+
+    let bobs = bob.client.account().await.unwrap();
+    assert_eq!(
+        bobs.usage_bytes,
+        size(0) + size(1),
+        "both of his namespaces"
+    );
+    let alices = alice.client.account().await.unwrap();
+    assert_eq!((alices.usage_bytes, alices.quota_bytes), (0, None));
+    // In her own namespace the same chunk is no one else's business.
+    alice
+        .client
+        .upload_chunk(alice.namespace_id, chunks[2].0, chunks[2].1.clone())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn chunks_are_per_namespace_and_other_namespaces_are_forbidden() {
     let server = TestServer::start().await;
     let bob = server.signup("bob", "pw").await;
@@ -268,6 +328,16 @@ async fn chunks_are_per_namespace_and_other_namespaces_are_forbidden() {
     let cursors = BTreeMap::from([(bob_ns, 0)]);
     assert_eq!(
         status(&alice.client.wait(cursors, Some(1)).await.unwrap_err()),
+        403
+    );
+    // A namespace nobody has gets the same answer: nothing about Bob's is revealed.
+    let nobodys = NamespaceId::random();
+    let bobs = alice.client.changes(bob_ns, 0, None).await.unwrap_err();
+    let made_up = alice.client.changes(nobodys, 0, None).await.unwrap_err();
+    assert_eq!(status(&made_up), 403);
+    assert_eq!(made_up.to_string(), bobs.to_string());
+    assert_eq!(
+        status(&alice.client.download_chunk(nobodys, id).await.unwrap_err()),
         403
     );
 }
@@ -549,6 +619,47 @@ async fn wait_is_woken_by_another_devices_commit() {
         elapsed < Duration::from_secs(5),
         "woken promptly, not at the timeout"
     );
+}
+
+#[tokio::test]
+async fn wait_on_two_namespaces_is_woken_by_either() {
+    use klenba_server::store::{AccountStore, AccountTx};
+
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    let desktop = server.login(&bob, "desktop").await;
+    // A second namespace mounted for Bob, as a shared folder would be.
+    let (home, extra) = (bob.namespace_id, NamespaceId::random());
+    let mut tx = server.state.store.write_accounts().await.unwrap();
+    tx.insert_namespace(extra, bob.user_id).await.unwrap();
+    tx.insert_mount(bob.user_id, extra, "/extra").await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    for (n, target) in [(1u8, extra), (2, home)] {
+        // Both up to date: the first round moves `extra` to 1, the second `home`.
+        let cursors = BTreeMap::from([(home, 0), (extra, u64::from(n) - 1)]);
+        let waiter = tokio::spawn({
+            let client = bob.client.clone();
+            async move {
+                let started = Instant::now();
+                let changed = client.wait(cursors, Some(30)).await.unwrap();
+                (changed, started.elapsed())
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waiter.is_finished(), "nothing to report yet");
+        desktop
+            .commit(target, vec![file_op(EntryId::random(), n, &[])])
+            .await
+            .unwrap();
+        let (changed, elapsed) = waiter.await.unwrap();
+        assert_eq!(changed, vec![target]);
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "woken promptly, not at the timeout"
+        );
+    }
 }
 
 #[tokio::test]

@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::error::{ApiError, ApiResult};
-use crate::store::{DeviceRow, InviteRow, Store, StoreTx, UserRow};
+use crate::store::{AccountStore, AccountTx, DeviceRow, InviteRow, UserRow};
 use crate::throttle::Throttle;
 
 /// How long an invite can be used.
@@ -94,7 +94,7 @@ fn new_device(user: UserId, name: &str, now: i64) -> (DeviceRow, DeviceSession) 
 // ---- Invites -------------------------------------------------------------------------
 
 /// Reserves a user ID and namespace ID for `username` and returns the one-time code.
-pub async fn create_invite<S: Store>(
+pub async fn create_invite<S: AccountStore>(
     store: &S,
     username: &str,
     now: i64,
@@ -102,7 +102,7 @@ pub async fn create_invite<S: Store>(
     validate_username(username).map_err(ApiError::malformed)?;
     let code: String = random::<16>().iter().map(|b| format!("{b:02x}")).collect();
     let expires_at = now + INVITE_TTL_SECS;
-    let mut tx = store.begin_write(None).await?;
+    let mut tx = store.write_accounts().await?;
     if tx.username_reserved(username, now).await? {
         return Err(ApiError::malformed(format!(
             "`{username}` already has an account or a pending invite"
@@ -123,15 +123,19 @@ pub async fn create_invite<S: Store>(
 }
 
 /// A usable invite: exists, unused, unexpired. Anything else is simply not found.
-async fn usable_invite<T: StoreTx>(tx: &mut T, code: &str, now: i64) -> ApiResult<InviteRow> {
+async fn usable_invite<T: AccountTx>(tx: &mut T, code: &str, now: i64) -> ApiResult<InviteRow> {
     match tx.invite(&sha256(code.as_bytes())).await? {
         Some(invite) if invite.used_at.is_none() && invite.expires_at > now => Ok(invite),
         _ => Err(ApiError::not_found()),
     }
 }
 
-pub async fn invite_info<S: Store>(store: &S, code: &str, now: i64) -> ApiResult<InviteInfo> {
-    let invite = usable_invite(&mut store.begin_read().await?, code, now).await?;
+pub async fn invite_info<S: AccountStore>(
+    store: &S,
+    code: &str,
+    now: i64,
+) -> ApiResult<InviteInfo> {
+    let invite = usable_invite(&mut store.read_accounts().await?, code, now).await?;
     Ok(InviteInfo {
         username: invite.username,
         user_id: invite.user_id,
@@ -141,13 +145,13 @@ pub async fn invite_info<S: Store>(store: &S, code: &str, now: i64) -> ApiResult
 
 // ---- Signup, prelogin, login ---------------------------------------------------------
 
-pub async fn signup<S: Store>(
+pub async fn signup<S: AccountStore>(
     store: &S,
     request: &SignupRequest,
     now: i64,
 ) -> ApiResult<DeviceSession> {
     validate_device_name(&request.device_name)?;
-    let mut tx = store.begin_write(None).await?;
+    let mut tx = store.write_accounts().await?;
     let invite = usable_invite(&mut tx, &request.invite_code, now).await?;
     let bundle = decode_bundle(&request.bundle)?;
     if bundle.user_id != invite.user_id {
@@ -201,12 +205,16 @@ fn fake_salt(secret: &[u8; 32], username: &str) -> [u8; 16] {
     out[..16].try_into().expect("HMAC-SHA256 is 32 bytes")
 }
 
-pub async fn prelogin<S: Store>(
+pub async fn prelogin<S: AccountStore>(
     store: &S,
     secret: &[u8; 32],
     username: &str,
 ) -> ApiResult<PreloginResponse> {
-    let user = store.begin_read().await?.user_by_username(username).await?;
+    let user = store
+        .read_accounts()
+        .await?
+        .user_by_username(username)
+        .await?;
     let (salt, params) = match user {
         Some(user) => {
             let bundle = KeyBundle::decode(&user.bundle).map_err(|e| {
@@ -231,7 +239,7 @@ fn throttle_check(throttle: &Throttle, username: &str, ip: IpAddr, now: i64) -> 
         .map_err(ApiError::throttled)
 }
 
-pub async fn login<S: Store>(
+pub async fn login<S: AccountStore>(
     store: &S,
     throttle: &Throttle,
     ip: IpAddr,
@@ -240,7 +248,7 @@ pub async fn login<S: Store>(
 ) -> ApiResult<LoginResponse> {
     throttle_check(throttle, &request.username, ip, now)?;
     validate_device_name(&request.device_name)?;
-    let mut tx = store.begin_write(None).await?;
+    let mut tx = store.write_accounts().await?;
     let user = tx.user_by_username(&request.username).await?;
     let verified = match &user {
         Some(u) => matches(&u.password_verifier, &request.password_auth_key),
@@ -273,14 +281,23 @@ pub async fn login<S: Store>(
 
 // ---- Authenticated requests ---------------------------------------------------------
 
+/// A device signed in by its token.
+#[derive(Debug, Clone)]
+pub struct SignedIn {
+    pub user: UserRow,
+    pub device: DeviceRow,
+    /// The namespaces mounted for the user: the only ones the device may use.
+    pub mounts: Vec<NamespaceId>,
+}
+
 /// Checks a device token. 401 for missing, unknown or revoked tokens; 403 for disabled users.
-pub async fn authenticate<S: Store>(
+pub async fn authenticate<S: AccountStore>(
     store: &S,
     token: &str,
     now: i64,
-) -> ApiResult<(UserRow, DeviceRow)> {
+) -> ApiResult<SignedIn> {
     let hash = sha256(token.as_bytes());
-    let mut read = store.begin_read().await?;
+    let mut read = store.read_accounts().await?;
     let device = read
         .device_by_token(&hash)
         .await?
@@ -289,21 +306,35 @@ pub async fn authenticate<S: Store>(
         .user(device.user_id)
         .await?
         .ok_or_else(ApiError::unauthenticated)?;
+    let mounts = read
+        .mounts(user.id)
+        .await?
+        .into_iter()
+        .map(|(ns, _)| ns)
+        .collect();
     drop(read);
     if user.disabled {
         return Err(ApiError::forbidden("this account is disabled"));
     }
     if now - device.last_seen_at >= TOUCH_INTERVAL_SECS {
-        let mut tx = store.begin_write(None).await?;
+        let mut tx = store.write_accounts().await?;
         tx.touch_device(device.id, now).await?;
         tx.commit().await?;
     }
-    Ok((user, device))
+    Ok(SignedIn {
+        user,
+        device,
+        mounts,
+    })
 }
 
-pub async fn account<S: Store>(store: &S, user: &UserRow) -> ApiResult<AccountResponse> {
-    let mut read = store.begin_read().await?;
-    let usage_bytes = read.user_usage(user.id).await?;
+/// The account as its devices see it, with `usage_bytes` as the namespaces it owns report.
+pub async fn account<S: AccountStore>(
+    store: &S,
+    user: &UserRow,
+    usage_bytes: u64,
+) -> ApiResult<AccountResponse> {
+    let mut read = store.read_accounts().await?;
     let mounts = read
         .mounts(user.id)
         .await?
@@ -321,12 +352,63 @@ pub async fn account<S: Store>(store: &S, user: &UserRow) -> ApiResult<AccountRe
     })
 }
 
-pub async fn devices<S: Store>(
+// ---- Namespaces ----------------------------------------------------------------------
+
+/// The quota an upload to a namespace counts against, and where else it is used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerQuota {
+    pub quota: u64,
+    /// The owner's other namespaces, whose usage counts against the same quota.
+    pub other_namespaces: Vec<NamespaceId>,
+}
+
+/// The quota of `namespace`'s owner, or none when the owner has no quota. 404 for a
+/// namespace nobody owns.
+pub async fn namespace_quota<S: AccountStore>(
+    store: &S,
+    namespace: NamespaceId,
+) -> ApiResult<Option<OwnerQuota>> {
+    let mut read = store.read_accounts().await?;
+    let owner = read
+        .namespace_owner(namespace)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let Some(quota) = read.user(owner).await?.and_then(|u| u.quota_bytes) else {
+        return Ok(None);
+    };
+    let other_namespaces = read
+        .owned_namespaces(owner)
+        .await?
+        .into_iter()
+        .filter(|ns| *ns != namespace)
+        .collect();
+    Ok(Some(OwnerQuota {
+        quota,
+        other_namespaces,
+    }))
+}
+
+/// The namespaces `user` owns.
+pub async fn owned_namespaces<S: AccountStore>(
+    store: &S,
+    user: UserId,
+) -> ApiResult<Vec<NamespaceId>> {
+    Ok(store.read_accounts().await?.owned_namespaces(user).await?)
+}
+
+/// Every namespace there is.
+pub async fn namespaces<S: AccountStore>(store: &S) -> ApiResult<Vec<NamespaceId>> {
+    Ok(store.read_accounts().await?.namespaces().await?)
+}
+
+// ---- Devices -------------------------------------------------------------------------
+
+pub async fn devices<S: AccountStore>(
     store: &S,
     user: &UserRow,
     current: DeviceId,
 ) -> ApiResult<DevicesResponse> {
-    let rows = store.begin_read().await?.devices(user.id).await?;
+    let rows = store.read_accounts().await?.devices(user.id).await?;
     Ok(DevicesResponse {
         devices: rows
             .into_iter()
@@ -341,8 +423,12 @@ pub async fn devices<S: Store>(
     })
 }
 
-pub async fn revoke_device<S: Store>(store: &S, user: &UserRow, device: DeviceId) -> ApiResult<()> {
-    let mut tx = store.begin_write(None).await?;
+pub async fn revoke_device<S: AccountStore>(
+    store: &S,
+    user: &UserRow,
+    device: DeviceId,
+) -> ApiResult<()> {
+    let mut tx = store.write_accounts().await?;
     if !tx.delete_device(user.id, device).await? {
         return Err(ApiError::not_found());
     }
@@ -377,7 +463,7 @@ enum Slot {
 /// Shared by password and recovery-key changes: re-check the current password, the
 /// expected revision and the shape of the change, then store it.
 #[allow(clippy::too_many_arguments)]
-async fn change_slot<S: Store>(
+async fn change_slot<S: AccountStore>(
     store: &S,
     throttle: &Throttle,
     ip: IpAddr,
@@ -390,7 +476,7 @@ async fn change_slot<S: Store>(
     now: i64,
 ) -> ApiResult<BundleUpdated> {
     throttle_check(throttle, &user.username, ip, now)?;
-    let mut tx = store.begin_write(None).await?;
+    let mut tx = store.write_accounts().await?;
     let stored = tx
         .user(user.id)
         .await?
@@ -443,7 +529,7 @@ async fn change_slot<S: Store>(
     })
 }
 
-pub async fn change_password<S: Store>(
+pub async fn change_password<S: AccountStore>(
     store: &S,
     throttle: &Throttle,
     ip: IpAddr,
@@ -466,7 +552,7 @@ pub async fn change_password<S: Store>(
     .await
 }
 
-pub async fn change_recovery_key<S: Store>(
+pub async fn change_recovery_key<S: AccountStore>(
     store: &S,
     throttle: &Throttle,
     ip: IpAddr,
@@ -491,7 +577,7 @@ pub async fn change_recovery_key<S: Store>(
 
 /// The user whose recovery auth key this is. Unknown usernames and wrong keys fail the
 /// same way, count as failed attempts, and take the same time. Disabled users get 403.
-async fn verify_recovery_key<T: StoreTx>(
+async fn verify_recovery_key<T: AccountTx>(
     tx: &mut T,
     throttle: &Throttle,
     ip: IpAddr,
@@ -522,7 +608,7 @@ async fn verify_recovery_key<T: StoreTx>(
 
 /// The key bundle, for a device recovering an account: it has neither the password nor
 /// the bundle, only the recovery key.
-pub async fn recovery_bundle<S: Store>(
+pub async fn recovery_bundle<S: AccountStore>(
     store: &S,
     throttle: &Throttle,
     ip: IpAddr,
@@ -530,7 +616,7 @@ pub async fn recovery_bundle<S: Store>(
     now: i64,
 ) -> ApiResult<RecoverBundleResponse> {
     throttle_check(throttle, &request.username, ip, now)?;
-    let mut tx = store.begin_read().await?;
+    let mut tx = store.read_accounts().await?;
     let user = verify_recovery_key(
         &mut tx,
         throttle,
@@ -546,7 +632,7 @@ pub async fn recovery_bundle<S: Store>(
     })
 }
 
-pub async fn recover<S: Store>(
+pub async fn recover<S: AccountStore>(
     store: &S,
     throttle: &Throttle,
     ip: IpAddr,
@@ -555,7 +641,7 @@ pub async fn recover<S: Store>(
 ) -> ApiResult<DeviceSession> {
     throttle_check(throttle, &request.username, ip, now)?;
     validate_device_name(&request.device_name)?;
-    let mut tx = store.begin_write(None).await?;
+    let mut tx = store.write_accounts().await?;
     let user = verify_recovery_key(
         &mut tx,
         throttle,
@@ -589,7 +675,113 @@ pub async fn recover<S: Store>(
 
 #[cfg(test)]
 mod tests {
+    use klenba_core::keys::create_account;
+
     use super::*;
+    use crate::store::conformance::user_with_namespace;
+    use crate::store::sqlite::tests::temp_store;
+
+    #[tokio::test]
+    async fn namespaces_and_their_owners_quota() {
+        let (store, _dir) = temp_store().await;
+        let (alice, home) = user_with_namespace(&store, 1).await;
+        let (_, bobs) = user_with_namespace(&store, 2).await;
+        let extra = NamespaceId::from_bytes([50; 16]);
+        let mut tx = store.write_accounts().await.unwrap();
+        tx.insert_namespace(extra, alice).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut all = namespaces(&store).await.unwrap();
+        all.sort();
+        let mut expected = vec![home, bobs, extra];
+        expected.sort();
+        assert_eq!(all, expected);
+        let mut owned = vec![home, extra];
+        owned.sort();
+        assert_eq!(owned_namespaces(&store, alice).await.unwrap(), owned);
+
+        assert_eq!(namespace_quota(&store, home).await.unwrap(), None);
+        crate::admin::set_quota(&store, "user1", Some(50))
+            .await
+            .unwrap();
+        assert_eq!(
+            namespace_quota(&store, home).await.unwrap(),
+            Some(OwnerQuota {
+                quota: 50,
+                other_namespaces: vec![extra],
+            })
+        );
+        assert_eq!(namespace_quota(&store, bobs).await.unwrap(), None);
+        let err = namespace_quota(&store, NamespaceId::from_bytes([0; 16]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_device_brings_its_mounts() {
+        let (store, _dir) = temp_store().await;
+        let (alice, home) = user_with_namespace(&store, 1).await;
+        let (device, session) = new_device(alice, "laptop", 0);
+        let mut tx = store.write_accounts().await.unwrap();
+        tx.insert_device(&device).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let signed_in = authenticate(&store, &session.device_token, 10)
+            .await
+            .unwrap();
+        assert_eq!((signed_in.user.id, signed_in.device.id), (alice, device.id));
+        assert_eq!(signed_in.mounts, vec![home]);
+        let err = authenticate(&store, "not a token", 10).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthenticated);
+    }
+
+    #[tokio::test]
+    async fn a_failed_signup_leaves_nothing() {
+        let (store, _dir) = temp_store().await;
+        let (code, _) = create_invite(&store, "carol", 0).await.unwrap();
+        let invite = invite_info(&store, &code, 0).await.unwrap();
+        let keys = create_account(
+            invite.user_id,
+            invite.namespace_id,
+            "pw",
+            Argon2Params::MINIMUM,
+        )
+        .unwrap();
+        let request = SignupRequest {
+            invite_code: code.clone(),
+            bundle: keys.bundle.encode(),
+            password_auth_key: *keys.password_auth_key.as_bytes(),
+            recovery_auth_key: *keys.recovery_auth_key.as_bytes(),
+            device_name: "laptop".into(),
+        };
+        // Someone else already has the namespace the invite reserved, so signup fails
+        // after writing the user.
+        let (someone, _) = user_with_namespace(&store, 1).await;
+        let mut tx = store.write_accounts().await.unwrap();
+        tx.insert_namespace(invite.namespace_id, someone)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        assert!(signup(&store, &request, 0).await.is_err());
+        let mut read = store.read_accounts().await.unwrap();
+        assert_eq!(read.user_by_username("carol").await.unwrap(), None);
+        assert!(read.devices(invite.user_id).await.unwrap().is_empty());
+        assert!(read.mounts(invite.user_id).await.unwrap().is_empty());
+        assert_eq!(
+            read.namespace_owner(invite.namespace_id).await.unwrap(),
+            Some(someone),
+            "only what was there before"
+        );
+        drop(read);
+        invite_info(&store, &code, 0)
+            .await
+            .expect("the invite is still unused");
+    }
 
     #[test]
     fn usernames() {

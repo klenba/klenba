@@ -19,8 +19,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use crate::blob::BlobName;
 
 use super::{
-    DeviceRow, EntryRow, InviteRow, RevisionRow, Store, StoreError, StoreResult, StoreTx, UserRow,
-    UserSummary,
+    AccountStore, AccountTx, DeviceRow, EntryRow, InviteRow, NamespaceStore, NamespaceTx,
+    RevisionRow, StoreError, StoreResult, UserListing, UserRow,
 };
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -85,20 +85,18 @@ impl SqliteStore {
     pub async fn close(&self) {
         self.pool.close().await;
     }
-}
 
-impl Store for SqliteStore {
-    type Tx = SqliteTx;
-
-    async fn begin_read(&self) -> StoreResult<SqliteTx> {
+    /// A read-only transaction over the whole database.
+    pub async fn begin_read(&self) -> StoreResult<SqliteTx> {
         Ok(SqliteTx {
             tx: Some(self.pool.begin().await?),
             _guard: None,
         })
     }
 
-    async fn begin_write(&self, _namespace: Option<NamespaceId>) -> StoreResult<SqliteTx> {
-        // SQLite has one writer, so every write is serialized with every other.
+    /// A write transaction over the whole database. SQLite has one writer, so every
+    /// write is serialized with every other: more than either contract asks.
+    pub async fn begin_write(&self) -> StoreResult<SqliteTx> {
         let guard = self.write_lock.clone().lock_owned().await;
         let tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         Ok(SqliteTx {
@@ -108,9 +106,39 @@ impl Store for SqliteStore {
     }
 }
 
+impl AccountStore for SqliteStore {
+    type Tx = SqliteAccountTx;
+
+    async fn read_accounts(&self) -> StoreResult<SqliteAccountTx> {
+        Ok(SqliteAccountTx(self.begin_read().await?))
+    }
+
+    async fn write_accounts(&self) -> StoreResult<SqliteAccountTx> {
+        Ok(SqliteAccountTx(self.begin_write().await?))
+    }
+}
+
+impl NamespaceStore for SqliteStore {
+    type Tx = SqliteNamespaceTx;
+
+    async fn read_namespace(&self, ns: NamespaceId) -> StoreResult<SqliteNamespaceTx> {
+        Ok(SqliteNamespaceTx {
+            tx: self.begin_read().await?,
+            ns,
+        })
+    }
+
+    async fn write_namespace(&self, ns: NamespaceId) -> StoreResult<SqliteNamespaceTx> {
+        Ok(SqliteNamespaceTx {
+            tx: self.begin_write().await?,
+            ns,
+        })
+    }
+}
+
 pub struct SqliteTx {
     tx: Option<Transaction<'static, Sqlite>>,
-    /// Held until the transaction is dropped, including after commit (contract 2).
+    /// Held until the transaction is dropped, including after commit.
     _guard: Option<OwnedMutexGuard<()>>,
 }
 
@@ -120,6 +148,86 @@ impl SqliteTx {
             Some(tx) => Ok(&mut **tx),
             None => Err(StoreError::new("transaction already committed")),
         }
+    }
+
+    /// Commits. The write lock is held until the transaction is dropped.
+    pub async fn commit(&mut self) -> StoreResult<()> {
+        match self.tx.take() {
+            Some(tx) => Ok(tx.commit().await?),
+            None => Err(StoreError::new("transaction already committed")),
+        }
+    }
+
+    // What only a server with a data directory needs: which chunk store it uses, and
+    // moving every chunk to another.
+
+    /// Whether any chunk is stored, in any namespace.
+    pub async fn has_chunks(&mut self) -> StoreResult<bool> {
+        let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM chunks) AS found")
+            .fetch_one(self.conn()?)
+            .await?;
+        Ok(row.try_get("found")?)
+    }
+
+    /// Every chunk after `after`, in order of namespace and ID, at most `limit` of them:
+    /// namespace, ID, size and name.
+    pub async fn chunks_after(
+        &mut self,
+        after: Option<(NamespaceId, ChunkId)>,
+        limit: u32,
+    ) -> StoreResult<Vec<(NamespaceId, ChunkId, u64, BlobName)>> {
+        let (ns, id) = after.map_or((Vec::new(), Vec::new()), |(ns, id)| {
+            (ns.as_bytes().to_vec(), id.as_bytes().to_vec())
+        });
+        let rows = sqlx::query(
+            "SELECT namespace_id, chunk_id, size, blob_name FROM chunks \
+             WHERE (namespace_id, chunk_id) > (?, ?) ORDER BY namespace_id, chunk_id LIMIT ?",
+        )
+        .bind(ns)
+        .bind(id)
+        .bind(i64::from(limit))
+        .fetch_all(self.conn()?)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    NamespaceId::from_bytes(blob(row, "namespace_id")?),
+                    ChunkId::from_bytes(blob(row, "chunk_id")?),
+                    uint(row, "size")?,
+                    BlobName::from_db(row.try_get("blob_name")?),
+                ))
+            })
+            .collect()
+    }
+
+    /// Records `name` as every chunk's name, as moving them to another store does.
+    pub async fn set_every_chunk_name(&mut self, name: &BlobName) -> StoreResult<()> {
+        sqlx::query("UPDATE chunks SET blob_name = ?")
+            .bind(name.as_db())
+            .execute(self.conn()?)
+            .await?;
+        Ok(())
+    }
+
+    /// A fact about the server itself, such as `chunk_store`.
+    pub async fn server_meta(&mut self, key: &str) -> StoreResult<Option<String>> {
+        let row = sqlx::query("SELECT value FROM server_meta WHERE key = ?")
+            .bind(key)
+            .fetch_optional(self.conn()?)
+            .await?;
+        row.map(|r| Ok(r.try_get("value")?)).transpose()
+    }
+
+    pub async fn set_server_meta(&mut self, key: &str, value: &str) -> StoreResult<()> {
+        sqlx::query(
+            "INSERT INTO server_meta (key, value) VALUES (?, ?) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(self.conn()?)
+        .await?;
+        Ok(())
     }
 }
 
@@ -249,12 +357,18 @@ fn chunk_ref(row: &SqliteRow) -> StoreResult<ChunkRef> {
     })
 }
 
-impl StoreTx for SqliteTx {
+/// An accounts transaction.
+pub struct SqliteAccountTx(SqliteTx);
+
+impl SqliteAccountTx {
+    fn conn(&mut self) -> StoreResult<&mut SqliteConnection> {
+        self.0.conn()
+    }
+}
+
+impl AccountTx for SqliteAccountTx {
     async fn commit(&mut self) -> StoreResult<()> {
-        match self.tx.take() {
-            Some(tx) => Ok(tx.commit().await?),
-            None => Err(StoreError::new("transaction already committed")),
-        }
+        self.0.commit().await
     }
 
     async fn ping(&mut self) -> StoreResult<()> {
@@ -393,11 +507,9 @@ impl StoreTx for SqliteTx {
         Ok(result.rows_affected() > 0)
     }
 
-    async fn user_summaries(&mut self) -> StoreResult<Vec<UserSummary>> {
+    async fn user_listings(&mut self) -> StoreResult<Vec<UserListing>> {
         let rows = sqlx::query(
-            "SELECT u.username, u.disabled, u.quota_bytes, \
-                (SELECT COALESCE(SUM(n.usage_bytes), 0) FROM namespaces n \
-                 WHERE n.owner_user_id = u.id) AS usage_bytes, \
+            "SELECT u.id, u.username, u.disabled, u.quota_bytes, \
                 (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS devices \
              FROM users u ORDER BY u.username",
         )
@@ -405,10 +517,10 @@ impl StoreTx for SqliteTx {
         .await?;
         rows.iter()
             .map(|row| {
-                Ok(UserSummary {
+                Ok(UserListing {
+                    id: UserId::from_bytes(blob(row, "id")?),
                     username: row.try_get("username")?,
                     disabled: row.try_get("disabled")?,
-                    usage_bytes: uint(row, "usage_bytes")?,
                     quota_bytes: row
                         .try_get::<Option<i64>, _>("quota_bytes")?
                         .map(|q| q.max(0) as u64),
@@ -425,6 +537,34 @@ impl StoreTx for SqliteTx {
             .execute(self.conn()?)
             .await?;
         Ok(())
+    }
+
+    async fn namespace_owner(&mut self, namespace: NamespaceId) -> StoreResult<Option<UserId>> {
+        sqlx::query("SELECT owner_user_id FROM namespaces WHERE id = ?")
+            .bind(&namespace.as_bytes()[..])
+            .fetch_optional(self.conn()?)
+            .await?
+            .map(|row| Ok(UserId::from_bytes(blob(&row, "owner_user_id")?)))
+            .transpose()
+    }
+
+    async fn namespaces(&mut self) -> StoreResult<Vec<NamespaceId>> {
+        let rows = sqlx::query("SELECT id FROM namespaces")
+            .fetch_all(self.conn()?)
+            .await?;
+        rows.iter()
+            .map(|row| Ok(NamespaceId::from_bytes(blob(row, "id")?)))
+            .collect()
+    }
+
+    async fn owned_namespaces(&mut self, user: UserId) -> StoreResult<Vec<NamespaceId>> {
+        let rows = sqlx::query("SELECT id FROM namespaces WHERE owner_user_id = ? ORDER BY id")
+            .bind(&user.as_bytes()[..])
+            .fetch_all(self.conn()?)
+            .await?;
+        rows.iter()
+            .map(|row| Ok(NamespaceId::from_bytes(blob(row, "id")?)))
+            .collect()
     }
 
     async fn insert_mount(
@@ -455,15 +595,6 @@ impl StoreTx for SqliteTx {
                     row.try_get("path")?,
                 ))
             })
-            .collect()
-    }
-
-    async fn namespaces(&mut self) -> StoreResult<Vec<NamespaceId>> {
-        let rows = sqlx::query("SELECT id FROM namespaces")
-            .fetch_all(self.conn()?)
-            .await?;
-        rows.iter()
-            .map(|row| Ok(NamespaceId::from_bytes(blob(row, "id")?)))
             .collect()
     }
 
@@ -517,12 +648,27 @@ impl StoreTx for SqliteTx {
             .await?;
         Ok(())
     }
+}
 
-    async fn entry(
-        &mut self,
-        namespace: NamespaceId,
-        entry: EntryId,
-    ) -> StoreResult<Option<EntryRow>> {
+/// A transaction on one namespace.
+pub struct SqliteNamespaceTx {
+    tx: SqliteTx,
+    ns: NamespaceId,
+}
+
+impl SqliteNamespaceTx {
+    fn conn(&mut self) -> StoreResult<&mut SqliteConnection> {
+        self.tx.conn()
+    }
+}
+
+impl NamespaceTx for SqliteNamespaceTx {
+    async fn commit(&mut self) -> StoreResult<()> {
+        self.tx.commit().await
+    }
+
+    async fn entry(&mut self, entry: EntryId) -> StoreResult<Option<EntryRow>> {
+        let namespace = self.ns;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {ENTRY_COLUMNS} FROM entries WHERE namespace_id = ? AND entry_id = ?"
         )))
@@ -534,12 +680,8 @@ impl StoreTx for SqliteTx {
         .transpose()
     }
 
-    async fn revision(
-        &mut self,
-        namespace: NamespaceId,
-        entry: EntryId,
-        rev: u64,
-    ) -> StoreResult<Option<RevisionRow>> {
+    async fn revision(&mut self, entry: EntryId, rev: u64) -> StoreResult<Option<RevisionRow>> {
+        let namespace = self.ns;
         let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {REVISION_COLUMNS} FROM revisions \
              WHERE namespace_id = ? AND entry_id = ? AND rev = ?"
@@ -568,11 +710,8 @@ impl StoreTx for SqliteTx {
         Ok(Some(revision_row(&row, chunks)?))
     }
 
-    async fn live_child_exists(
-        &mut self,
-        namespace: NamespaceId,
-        parent: EntryId,
-    ) -> StoreResult<bool> {
+    async fn live_child_exists(&mut self, parent: EntryId) -> StoreResult<bool> {
+        let namespace = self.ns;
         let row = sqlx::query(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE namespace_id = ? AND parent_id = ? \
              AND deleted = 0) AS found",
@@ -586,11 +725,11 @@ impl StoreTx for SqliteTx {
 
     async fn name_tag_taken(
         &mut self,
-        namespace: NamespaceId,
         parent: EntryId,
         name_tag: NameTag,
         except: Option<EntryId>,
     ) -> StoreResult<bool> {
+        let namespace = self.ns;
         let row = sqlx::query(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE namespace_id = ?1 AND parent_id = ?2 \
              AND name_tag = ?3 AND deleted = 0 AND (?4 IS NULL OR entry_id != ?4)) AS found",
@@ -604,7 +743,8 @@ impl StoreTx for SqliteTx {
         Ok(row.try_get("found")?)
     }
 
-    async fn next_seq(&mut self, namespace: NamespaceId) -> StoreResult<u64> {
+    async fn next_seq(&mut self) -> StoreResult<u64> {
+        let namespace = self.ns;
         let row = sqlx::query("UPDATE namespaces SET seq = seq + 1 WHERE id = ? RETURNING seq")
             .bind(&namespace.as_bytes()[..])
             .fetch_one(self.conn()?)
@@ -612,16 +752,17 @@ impl StoreTx for SqliteTx {
         uint(&row, "seq")
     }
 
-    async fn seq(&mut self, namespace: NamespaceId) -> StoreResult<Option<u64>> {
+    async fn seq(&mut self) -> StoreResult<u64> {
+        let namespace = self.ns;
         sqlx::query("SELECT seq FROM namespaces WHERE id = ?")
             .bind(&namespace.as_bytes()[..])
             .fetch_optional(self.conn()?)
             .await?
-            .map(|row| uint(&row, "seq"))
-            .transpose()
+            .map_or(Ok(0), |row| uint(&row, "seq"))
     }
 
-    async fn put_entry(&mut self, namespace: NamespaceId, entry: &EntryRow) -> StoreResult<()> {
+    async fn put_entry(&mut self, entry: &EntryRow) -> StoreResult<()> {
+        let namespace = self.ns;
         sqlx::query(
             "INSERT INTO entries (namespace_id, entry_id, parent_id, kind, name_tag, rev, deleted, seq) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
@@ -642,11 +783,8 @@ impl StoreTx for SqliteTx {
         Ok(())
     }
 
-    async fn insert_revision(
-        &mut self,
-        namespace: NamespaceId,
-        revision: &RevisionRow,
-    ) -> StoreResult<()> {
+    async fn insert_revision(&mut self, revision: &RevisionRow) -> StoreResult<()> {
+        let namespace = self.ns;
         let ns = namespace.as_bytes().to_vec();
         let entry = revision.entry_id.as_bytes().to_vec();
         let rev = to_i64(revision.rev)?;
@@ -690,12 +828,8 @@ impl StoreTx for SqliteTx {
         Ok(())
     }
 
-    async fn changed_entries(
-        &mut self,
-        namespace: NamespaceId,
-        since: u64,
-        limit: u32,
-    ) -> StoreResult<Vec<EntryRow>> {
+    async fn changed_entries(&mut self, since: u64, limit: u32) -> StoreResult<Vec<EntryRow>> {
+        let namespace = self.ns;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {ENTRY_COLUMNS} FROM entries WHERE namespace_id = ? AND seq > ? \
              ORDER BY seq LIMIT ?"
@@ -708,12 +842,8 @@ impl StoreTx for SqliteTx {
         rows.iter().map(entry_row).collect()
     }
 
-    async fn revisions_since(
-        &mut self,
-        namespace: NamespaceId,
-        since: u64,
-        limit: u32,
-    ) -> StoreResult<Vec<RevisionRow>> {
+    async fn revisions_since(&mut self, since: u64, limit: u32) -> StoreResult<Vec<RevisionRow>> {
+        let namespace = self.ns;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {REVISION_COLUMNS} FROM revisions WHERE namespace_id = ? AND seq > ? \
              ORDER BY seq LIMIT ?"
@@ -750,11 +880,8 @@ impl StoreTx for SqliteTx {
             .collect()
     }
 
-    async fn chunk_sizes(
-        &mut self,
-        namespace: NamespaceId,
-        ids: &[ChunkId],
-    ) -> StoreResult<HashMap<ChunkId, u64>> {
+    async fn chunk_sizes(&mut self, ids: &[ChunkId]) -> StoreResult<HashMap<ChunkId, u64>> {
+        let namespace = self.ns;
         let mut sizes = HashMap::new();
         for id in ids {
             if sizes.contains_key(id) {
@@ -773,11 +900,8 @@ impl StoreTx for SqliteTx {
         Ok(sizes)
     }
 
-    async fn chunk_name(
-        &mut self,
-        namespace: NamespaceId,
-        id: ChunkId,
-    ) -> StoreResult<Option<BlobName>> {
+    async fn chunk_name(&mut self, id: ChunkId) -> StoreResult<Option<BlobName>> {
+        let namespace = self.ns;
         let row =
             sqlx::query("SELECT blob_name FROM chunks WHERE namespace_id = ? AND chunk_id = ?")
                 .bind(&namespace.as_bytes()[..])
@@ -790,12 +914,12 @@ impl StoreTx for SqliteTx {
 
     async fn insert_chunk(
         &mut self,
-        namespace: NamespaceId,
         id: ChunkId,
         size: u64,
         created_at: i64,
         name: &BlobName,
     ) -> StoreResult<()> {
+        let namespace = self.ns;
         sqlx::query(
             "INSERT INTO chunks (namespace_id, chunk_id, size, created_at, blob_name) \
              VALUES (?, ?, ?, ?, ?)",
@@ -810,7 +934,8 @@ impl StoreTx for SqliteTx {
         Ok(())
     }
 
-    async fn delete_chunk(&mut self, namespace: NamespaceId, id: ChunkId) -> StoreResult<()> {
+    async fn delete_chunk(&mut self, id: ChunkId) -> StoreResult<()> {
+        let namespace = self.ns;
         sqlx::query("DELETE FROM chunks WHERE namespace_id = ? AND chunk_id = ?")
             .bind(&namespace.as_bytes()[..])
             .bind(&id.as_bytes()[..])
@@ -821,9 +946,9 @@ impl StoreTx for SqliteTx {
 
     async fn unreferenced_chunks(
         &mut self,
-        namespace: NamespaceId,
         created_before: i64,
     ) -> StoreResult<Vec<(ChunkId, u64, BlobName)>> {
+        let namespace = self.ns;
         let rows = sqlx::query(
             "SELECT chunk_id, size, blob_name FROM chunks WHERE namespace_id = ? \
              AND referenced = 0 AND created_at < ?",
@@ -843,71 +968,8 @@ impl StoreTx for SqliteTx {
             .collect()
     }
 
-    async fn has_chunks(&mut self) -> StoreResult<bool> {
-        let row = sqlx::query("SELECT EXISTS (SELECT 1 FROM chunks) AS found")
-            .fetch_one(self.conn()?)
-            .await?;
-        Ok(row.try_get("found")?)
-    }
-
-    async fn chunks_after(
-        &mut self,
-        after: Option<(NamespaceId, ChunkId)>,
-        limit: u32,
-    ) -> StoreResult<Vec<(NamespaceId, ChunkId, u64, BlobName)>> {
-        let (ns, id) = after.map_or((Vec::new(), Vec::new()), |(ns, id)| {
-            (ns.as_bytes().to_vec(), id.as_bytes().to_vec())
-        });
-        let rows = sqlx::query(
-            "SELECT namespace_id, chunk_id, size, blob_name FROM chunks \
-             WHERE (namespace_id, chunk_id) > (?, ?) ORDER BY namespace_id, chunk_id LIMIT ?",
-        )
-        .bind(ns)
-        .bind(id)
-        .bind(i64::from(limit))
-        .fetch_all(self.conn()?)
-        .await?;
-        rows.iter()
-            .map(|row| {
-                Ok((
-                    NamespaceId::from_bytes(blob(row, "namespace_id")?),
-                    ChunkId::from_bytes(blob(row, "chunk_id")?),
-                    uint(row, "size")?,
-                    BlobName::from_db(row.try_get("blob_name")?),
-                ))
-            })
-            .collect()
-    }
-
-    async fn set_every_chunk_name(&mut self, name: &BlobName) -> StoreResult<()> {
-        sqlx::query("UPDATE chunks SET blob_name = ?")
-            .bind(name.as_db())
-            .execute(self.conn()?)
-            .await?;
-        Ok(())
-    }
-
-    async fn server_meta(&mut self, key: &str) -> StoreResult<Option<String>> {
-        let row = sqlx::query("SELECT value FROM server_meta WHERE key = ?")
-            .bind(key)
-            .fetch_optional(self.conn()?)
-            .await?;
-        row.map(|r| Ok(r.try_get("value")?)).transpose()
-    }
-
-    async fn set_server_meta(&mut self, key: &str, value: &str) -> StoreResult<()> {
-        sqlx::query(
-            "INSERT INTO server_meta (key, value) VALUES (?, ?) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        )
-        .bind(key)
-        .bind(value)
-        .execute(self.conn()?)
-        .await?;
-        Ok(())
-    }
-
-    async fn add_usage(&mut self, namespace: NamespaceId, delta: i64) -> StoreResult<()> {
+    async fn add_usage(&mut self, delta: i64) -> StoreResult<()> {
+        let namespace = self.ns;
         sqlx::query("UPDATE namespaces SET usage_bytes = MAX(0, usage_bytes + ?) WHERE id = ?")
             .bind(delta)
             .bind(&namespace.as_bytes()[..])
@@ -916,23 +978,13 @@ impl StoreTx for SqliteTx {
         Ok(())
     }
 
-    async fn user_usage(&mut self, user: UserId) -> StoreResult<u64> {
-        let row = sqlx::query(
-            "SELECT COALESCE(SUM(usage_bytes), 0) AS usage FROM namespaces WHERE owner_user_id = ?",
-        )
-        .bind(&user.as_bytes()[..])
-        .fetch_one(self.conn()?)
-        .await?;
-        uint(&row, "usage")
-    }
-
-    async fn namespace_owner(&mut self, namespace: NamespaceId) -> StoreResult<Option<UserId>> {
-        sqlx::query("SELECT owner_user_id FROM namespaces WHERE id = ?")
+    async fn usage(&mut self) -> StoreResult<u64> {
+        let namespace = self.ns;
+        sqlx::query("SELECT usage_bytes FROM namespaces WHERE id = ?")
             .bind(&namespace.as_bytes()[..])
             .fetch_optional(self.conn()?)
             .await?
-            .map(|row| Ok(UserId::from_bytes(blob(&row, "owner_user_id")?)))
-            .transpose()
+            .map_or(Ok(0), |row| uint(&row, "usage_bytes"))
     }
 }
 
@@ -967,7 +1019,7 @@ pub(crate) mod tests {
     async fn with_namespace(store: &SqliteStore) -> (UserId, NamespaceId) {
         let u = user(1);
         let ns = NamespaceId::from_bytes([7; 16]);
-        let mut tx = store.begin_write(None).await.unwrap();
+        let mut tx = store.write_accounts().await.unwrap();
         tx.insert_user(&u).await.unwrap();
         tx.insert_namespace(ns, u.id).await.unwrap();
         tx.insert_mount(u.id, ns, "/").await.unwrap();
@@ -1000,8 +1052,8 @@ pub(crate) mod tests {
     /// One operation as the first schema's commit code made it: the next sequence value
     /// on the entry, and a revision row without one.
     async fn old_commit(store: &SqliteStore, ns: NamespaceId, id: u8, rev: u64, deleted: bool) {
-        let mut tx = store.begin_write(Some(ns)).await.unwrap();
-        let seq = tx.next_seq(ns).await.unwrap();
+        let mut tx = store.write_namespace(ns).await.unwrap();
+        let seq = tx.next_seq().await.unwrap();
         let row = EntryRow {
             entry_id: EntryId::from_bytes([id; 16]),
             parent_id: EntryId::ROOT,
@@ -1011,7 +1063,7 @@ pub(crate) mod tests {
             deleted,
             seq,
         };
-        tx.put_entry(ns, &row).await.unwrap();
+        tx.put_entry(&row).await.unwrap();
         sqlx::query(
             "INSERT INTO revisions (namespace_id, entry_id, rev, parent_id, kind, name_tag, \
              deleted, encrypted_metadata, device_id, created_at) \
@@ -1033,7 +1085,7 @@ pub(crate) mod tests {
     async fn old_history(store: &SqliteStore) -> (NamespaceId, NamespaceId) {
         let (_, a) = with_namespace(store).await;
         let b = NamespaceId::from_bytes([8; 16]);
-        let mut tx = store.begin_write(None).await.unwrap();
+        let mut tx = store.write_accounts().await.unwrap();
         tx.insert_user(&user(2)).await.unwrap();
         tx.insert_namespace(b, user(2).id).await.unwrap();
         tx.commit().await.unwrap();
@@ -1053,7 +1105,6 @@ pub(crate) mod tests {
         let (a, b) = old_history(&store).await;
         store.migrate().await.unwrap();
 
-        let mut tx = store.begin_read().await.unwrap();
         let seq = |r: Option<RevisionRow>| r.unwrap().seq;
         for (ns, id, rev, expected) in [
             (a, 1, 1, 1),
@@ -1063,11 +1114,13 @@ pub(crate) mod tests {
             (b, 3, 1, 1),
             (b, 3, 2, 2),
         ] {
-            let revision = tx.revision(ns, EntryId::from_bytes([id; 16]), rev).await;
+            let mut tx = store.read_namespace(ns).await.unwrap();
+            let revision = tx.revision(EntryId::from_bytes([id; 16]), rev).await;
             assert_eq!(seq(revision.unwrap()), expected, "entry {id} rev {rev}");
         }
         // The changes feed is as it was.
-        let changed = tx.changed_entries(a, 0, 10).await.unwrap();
+        let mut tx = store.read_namespace(a).await.unwrap();
+        let changed = tx.changed_entries(0, 10).await.unwrap();
         assert_eq!(
             changed.iter().map(|e| (e.rev, e.seq)).collect::<Vec<_>>(),
             vec![(2, 3), (2, 4)]
@@ -1075,8 +1128,8 @@ pub(crate) mod tests {
         drop(tx);
 
         // New commits carry on from the counter.
-        let mut tx = store.begin_write(Some(a)).await.unwrap();
-        assert_eq!(tx.next_seq(a).await.unwrap(), 5);
+        let mut tx = store.write_namespace(a).await.unwrap();
+        assert_eq!(tx.next_seq().await.unwrap(), 5);
     }
 
     #[tokio::test]
@@ -1129,8 +1182,10 @@ pub(crate) mod tests {
         .unwrap();
         store.migrate().await.unwrap();
 
-        let mut tx = store.begin_write(None).await.unwrap();
-        assert_eq!(tx.chunk_name(ns, chunk).await.unwrap(), Some(BlobName::Old));
+        let mut tx = store.read_namespace(ns).await.unwrap();
+        assert_eq!(tx.chunk_name(chunk).await.unwrap(), Some(BlobName::Old));
+        drop(tx);
+        let mut tx = store.begin_write().await.unwrap();
         assert_eq!(
             tx.server_meta("chunk_store").await.unwrap().as_deref(),
             Some("disk"),
@@ -1147,6 +1202,46 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn which_chunks_exist_across_namespaces() {
+        let (store, _dir) = temp_store().await;
+        let (_, ns) = with_namespace(&store).await;
+        assert!(
+            !store
+                .begin_read()
+                .await
+                .unwrap()
+                .has_chunks()
+                .await
+                .unwrap()
+        );
+        let (a, b) = (ChunkId::from_bytes([1; 32]), ChunkId::from_bytes([2; 32]));
+        let mut tx = store.write_namespace(ns).await.unwrap();
+        tx.insert_chunk(a, 10, 0, &BlobName::Suffix("a1".into()))
+            .await
+            .unwrap();
+        tx.insert_chunk(b, 20, 0, &BlobName::Old).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = store.begin_write().await.unwrap();
+        assert!(tx.has_chunks().await.unwrap());
+        assert_eq!(
+            tx.chunks_after(None, 1).await.unwrap(),
+            vec![(ns, a, 10, BlobName::Suffix("a1".into()))]
+        );
+        assert_eq!(
+            tx.chunks_after(Some((ns, a)), 10).await.unwrap(),
+            vec![(ns, b, 20, BlobName::Old)]
+        );
+        let moved = BlobName::Suffix("moved".into());
+        tx.set_every_chunk_name(&moved).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = store.read_namespace(ns).await.unwrap();
+        assert_eq!(tx.chunk_name(b).await.unwrap(), Some(moved));
+    }
+
+    #[tokio::test]
     async fn migrates_a_fresh_database_and_reopens() {
         let (store, dir) = temp_store().await;
         store.migrate().await.unwrap();
@@ -1155,7 +1250,13 @@ pub(crate) mod tests {
             .await
             .unwrap();
         reopened.migrate().await.unwrap();
-        reopened.begin_read().await.unwrap().ping().await.unwrap();
+        reopened
+            .read_accounts()
+            .await
+            .unwrap()
+            .ping()
+            .await
+            .unwrap();
         assert!(
             SqliteStore::open(&dir.path().join("missing.db"), false)
                 .await
@@ -1167,223 +1268,19 @@ pub(crate) mod tests {
     async fn live_name_tags_are_unique_per_folder_in_the_database_itself() {
         let (store, _dir) = temp_store().await;
         let (_, ns) = with_namespace(&store).await;
-        let mut tx = store.begin_write(Some(ns)).await.unwrap();
-        tx.put_entry(ns, &entry(1, EntryId::ROOT, 5, 1))
-            .await
-            .unwrap();
-        assert!(
-            tx.put_entry(ns, &entry(2, EntryId::ROOT, 5, 2))
-                .await
-                .is_err()
-        );
+        let mut tx = store.write_namespace(ns).await.unwrap();
+        tx.put_entry(&entry(1, EntryId::ROOT, 5, 1)).await.unwrap();
+        assert!(tx.put_entry(&entry(2, EntryId::ROOT, 5, 2)).await.is_err());
         drop(tx);
         // A deleted entry does not hold its name, and other folders are separate.
-        let mut tx = store.begin_write(Some(ns)).await.unwrap();
+        let mut tx = store.write_namespace(ns).await.unwrap();
         let mut gone = entry(1, EntryId::ROOT, 5, 1);
         gone.deleted = true;
-        tx.put_entry(ns, &gone).await.unwrap();
-        tx.put_entry(ns, &entry(2, EntryId::ROOT, 5, 2))
-            .await
-            .unwrap();
-        tx.put_entry(ns, &entry(3, EntryId::from_bytes([2; 16]), 5, 3))
+        tx.put_entry(&gone).await.unwrap();
+        tx.put_entry(&entry(2, EntryId::ROOT, 5, 2)).await.unwrap();
+        tx.put_entry(&entry(3, EntryId::from_bytes([2; 16]), 5, 3))
             .await
             .unwrap();
         tx.commit().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn users_invites_and_devices() {
-        let (store, _dir) = temp_store().await;
-        let mut tx = store.begin_write(None).await.unwrap();
-        let invite = InviteRow {
-            code_hash: [3; 32],
-            username: "bob".into(),
-            user_id: UserId::from_bytes([4; 16]),
-            namespace_id: NamespaceId::from_bytes([5; 16]),
-            created_at: 10,
-            expires_at: 20,
-            used_at: None,
-        };
-        tx.insert_invite(&invite).await.unwrap();
-        assert_eq!(tx.invite(&[3; 32]).await.unwrap(), Some(invite.clone()));
-        assert!(tx.username_reserved("bob", 15).await.unwrap());
-        assert!(
-            !tx.username_reserved("bob", 25).await.unwrap(),
-            "expired invite"
-        );
-        tx.mark_invite_used(&[3; 32], 16).await.unwrap();
-        assert_eq!(
-            tx.invite(&[3; 32]).await.unwrap().unwrap().used_at,
-            Some(16)
-        );
-        assert!(
-            !tx.username_reserved("bob", 17).await.unwrap(),
-            "used invite"
-        );
-
-        let u = user(1);
-        tx.insert_user(&u).await.unwrap();
-        assert!(tx.username_reserved("user1", 0).await.unwrap());
-        assert_eq!(tx.user(u.id).await.unwrap(), Some(u.clone()));
-        assert_eq!(tx.user_by_username("user1").await.unwrap(), Some(u.clone()));
-        assert_eq!(tx.user_by_username("nobody").await.unwrap(), None);
-
-        tx.update_bundle(u.id, &[8], 2, Some([6; 32]), None)
-            .await
-            .unwrap();
-        let updated = tx.user(u.id).await.unwrap().unwrap();
-        assert_eq!((updated.bundle, updated.bundle_rev), (vec![8], 2));
-        assert_eq!(
-            (updated.password_verifier, updated.recovery_verifier),
-            ([6; 32], [2; 32])
-        );
-
-        assert!(tx.set_disabled("user1", true).await.unwrap());
-        assert!(!tx.set_disabled("nobody", true).await.unwrap());
-        assert!(tx.set_quota("user1", Some(1000)).await.unwrap());
-        let got = tx.user(u.id).await.unwrap().unwrap();
-        assert!(got.disabled);
-        assert_eq!(got.quota_bytes, Some(1000));
-
-        let device = DeviceRow {
-            id: DeviceId::from_bytes([9; 16]),
-            user_id: u.id,
-            name: "laptop".into(),
-            token_hash: [7; 32],
-            created_at: 50,
-            last_seen_at: 50,
-        };
-        tx.insert_device(&device).await.unwrap();
-        assert_eq!(
-            tx.device_by_token(&[7; 32]).await.unwrap(),
-            Some(device.clone())
-        );
-        tx.touch_device(device.id, 60).await.unwrap();
-        assert_eq!(tx.devices(u.id).await.unwrap()[0].last_seen_at, 60);
-        assert!(
-            !tx.delete_device(UserId::from_bytes([2; 16]), device.id)
-                .await
-                .unwrap()
-        );
-        assert!(tx.delete_device(u.id, device.id).await.unwrap());
-        assert_eq!(tx.device_by_token(&[7; 32]).await.unwrap(), None);
-        tx.commit().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn namespaces_entries_revisions_and_chunks() {
-        let (store, _dir) = temp_store().await;
-        let (uid, ns) = with_namespace(&store).await;
-        let mut tx = store.begin_write(Some(ns)).await.unwrap();
-        assert_eq!(tx.mounts(uid).await.unwrap(), vec![(ns, "/".to_string())]);
-        assert_eq!(tx.namespaces().await.unwrap(), vec![ns]);
-        assert_eq!(tx.namespace_owner(ns).await.unwrap(), Some(uid));
-        assert_eq!(tx.seq(ns).await.unwrap(), Some(0));
-        assert_eq!(tx.next_seq(ns).await.unwrap(), 1);
-        assert_eq!(tx.next_seq(ns).await.unwrap(), 2);
-        assert_eq!(
-            tx.seq(NamespaceId::from_bytes([0; 16])).await.unwrap(),
-            None
-        );
-
-        let chunk = ChunkId::from_bytes([4; 32]);
-        let name = BlobName::Suffix("a1".into());
-        assert_eq!(tx.chunk_name(ns, chunk).await.unwrap(), None);
-        tx.insert_chunk(ns, chunk, 100, 10, &name).await.unwrap();
-        assert_eq!(tx.chunk_name(ns, chunk).await.unwrap(), Some(name.clone()));
-        assert!(tx.has_chunks().await.unwrap());
-        tx.add_usage(ns, 100).await.unwrap();
-        assert_eq!(tx.user_usage(uid).await.unwrap(), 100);
-        let sizes = tx
-            .chunk_sizes(ns, &[chunk, ChunkId::from_bytes([5; 32])])
-            .await
-            .unwrap();
-        assert_eq!(sizes, HashMap::from([(chunk, 100)]));
-        assert_eq!(
-            tx.unreferenced_chunks(ns, 11).await.unwrap(),
-            vec![(chunk, 100, name)]
-        );
-        assert!(tx.unreferenced_chunks(ns, 10).await.unwrap().is_empty());
-
-        let folder = entry(1, EntryId::ROOT, 1, 1);
-        let mut file = entry(2, folder.entry_id, 2, 2);
-        file.kind = EntryKind::File;
-        tx.put_entry(ns, &folder).await.unwrap();
-        tx.put_entry(ns, &file).await.unwrap();
-        assert_eq!(
-            tx.entry(ns, file.entry_id).await.unwrap(),
-            Some(file.clone())
-        );
-        assert!(tx.live_child_exists(ns, folder.entry_id).await.unwrap());
-        assert!(!tx.live_child_exists(ns, file.entry_id).await.unwrap());
-        assert!(
-            tx.name_tag_taken(ns, folder.entry_id, file.name_tag, None)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !tx.name_tag_taken(ns, folder.entry_id, file.name_tag, Some(file.entry_id))
-                .await
-                .unwrap()
-        );
-
-        let revision = RevisionRow {
-            entry_id: file.entry_id,
-            rev: 1,
-            seq: file.seq,
-            parent_id: folder.entry_id,
-            kind: EntryKind::File,
-            name_tag: file.name_tag,
-            deleted: false,
-            encrypted_metadata: vec![1, 2, 3],
-            device_id: Some(DeviceId::from_bytes([3; 16])),
-            created_at: 20,
-            chunks: vec![ChunkRef {
-                id: chunk,
-                encrypted_len: 100,
-            }],
-        };
-        tx.insert_revision(ns, &revision).await.unwrap();
-        assert_eq!(
-            tx.revision(ns, file.entry_id, 1).await.unwrap(),
-            Some(revision)
-        );
-        assert!(
-            tx.unreferenced_chunks(ns, 1000).await.unwrap().is_empty(),
-            "now referenced"
-        );
-
-        let changed = tx.changed_entries(ns, 1, 10).await.unwrap();
-        assert_eq!(changed, vec![file.clone()]);
-        assert_eq!(tx.changed_entries(ns, 0, 1).await.unwrap(), vec![folder]);
-
-        tx.delete_chunk(ns, chunk).await.unwrap();
-        tx.add_usage(ns, -100).await.unwrap();
-        assert!(tx.chunk_sizes(ns, &[chunk]).await.unwrap().is_empty());
-        assert_eq!(tx.user_usage(uid).await.unwrap(), 0);
-        tx.commit().await.unwrap();
-
-        let summaries = store
-            .begin_read()
-            .await
-            .unwrap()
-            .user_summaries()
-            .await
-            .unwrap();
-        assert_eq!(summaries.len(), 1);
-        assert_eq!(
-            (summaries[0].username.as_str(), summaries[0].devices),
-            ("user1", 0)
-        );
-    }
-
-    #[tokio::test]
-    async fn uncommitted_writes_roll_back() {
-        let (store, _dir) = temp_store().await;
-        let mut tx = store.begin_write(None).await.unwrap();
-        tx.insert_user(&user(1)).await.unwrap();
-        drop(tx);
-        let mut read = store.begin_read().await.unwrap();
-        assert_eq!(read.user_by_username("user1").await.unwrap(), None);
     }
 }

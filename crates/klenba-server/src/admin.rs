@@ -3,9 +3,19 @@
 
 use crate::accounts;
 use crate::error::ApiError;
-use crate::store::{Store, StoreTx, UserSummary};
+use crate::store::{AccountStore, AccountTx, NamespaceStore, NamespaceTx};
 
-pub async fn invite<S: Store>(
+/// What `admin users` shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSummary {
+    pub username: String,
+    pub disabled: bool,
+    pub usage_bytes: u64,
+    pub quota_bytes: Option<u64>,
+    pub devices: u64,
+}
+
+pub async fn invite<S: AccountStore>(
     store: &S,
     username: &str,
     now: i64,
@@ -15,17 +25,36 @@ pub async fn invite<S: Store>(
         .map_err(|e: ApiError| e.message)
 }
 
-pub async fn users<S: Store>(store: &S) -> Result<Vec<UserSummary>, String> {
-    let mut tx = store.begin_read().await.map_err(|e| e.to_string())?;
-    tx.user_summaries().await.map_err(|e| e.to_string())
+/// Every user with their usage: the total of the namespaces they own.
+pub async fn users<S: AccountStore + NamespaceStore>(
+    store: &S,
+) -> Result<Vec<UserSummary>, String> {
+    let text = |e: crate::store::StoreError| e.to_string();
+    let mut accounts = store.read_accounts().await.map_err(text)?;
+    let mut summaries = Vec::new();
+    for user in accounts.user_listings().await.map_err(text)? {
+        let mut usage_bytes = 0;
+        for ns in accounts.owned_namespaces(user.id).await.map_err(text)? {
+            let mut tx = store.read_namespace(ns).await.map_err(text)?;
+            usage_bytes += tx.usage().await.map_err(text)?;
+        }
+        summaries.push(UserSummary {
+            username: user.username,
+            disabled: user.disabled,
+            usage_bytes,
+            quota_bytes: user.quota_bytes,
+            devices: user.devices,
+        });
+    }
+    Ok(summaries)
 }
 
-pub async fn set_disabled<S: Store>(
+pub async fn set_disabled<S: AccountStore>(
     store: &S,
     username: &str,
     disabled: bool,
 ) -> Result<(), String> {
-    let mut tx = store.begin_write(None).await.map_err(|e| e.to_string())?;
+    let mut tx = store.write_accounts().await.map_err(|e| e.to_string())?;
     if !tx
         .set_disabled(username, disabled)
         .await
@@ -36,12 +65,12 @@ pub async fn set_disabled<S: Store>(
     tx.commit().await.map_err(|e| e.to_string())
 }
 
-pub async fn set_quota<S: Store>(
+pub async fn set_quota<S: AccountStore>(
     store: &S,
     username: &str,
     quota: Option<u64>,
 ) -> Result<(), String> {
-    let mut tx = store.begin_write(None).await.map_err(|e| e.to_string())?;
+    let mut tx = store.write_accounts().await.map_err(|e| e.to_string())?;
     if !tx
         .set_quota(username, quota)
         .await

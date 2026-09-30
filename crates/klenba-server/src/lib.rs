@@ -14,6 +14,7 @@ pub mod datadir;
 pub mod error;
 pub mod http;
 pub mod move_chunks;
+pub mod namespace;
 pub mod notify;
 pub mod store;
 pub mod sync;
@@ -21,11 +22,15 @@ pub mod sync;
 pub mod testing;
 pub mod throttle;
 
+use blob::Blobs;
 use clock::Clock;
 use config::Config;
 use datadir::DataDir;
 use http::AppState;
+use klenba_core::NamespaceId;
+use namespace::Namespace;
 use notify::LocalNotifier;
+use store::SqliteStore;
 use throttle::Throttle;
 
 impl AppState {
@@ -40,6 +45,30 @@ impl AppState {
             throttle: Throttle::default(),
             trusted_proxies: Arc::new(config.trusted_proxies.clone()),
         }
+    }
+
+    /// State over `store` and `blobs` alone, for tests of the rules.
+    #[cfg(test)]
+    pub(crate) fn for_tests(store: SqliteStore, blobs: Blobs) -> AppState {
+        AppState {
+            store,
+            blobs,
+            notifier: LocalNotifier::default(),
+            clock: Clock::manual(0),
+            secret: Arc::new([0; 32]),
+            throttle: Throttle::default(),
+            trusted_proxies: Arc::new(Vec::new()),
+        }
+    }
+
+    /// The namespace `id`, with this server's storage, bucket and waiters.
+    pub fn namespace(&self, id: NamespaceId) -> Namespace<SqliteStore, Blobs, LocalNotifier> {
+        Namespace::new(
+            self.store.clone(),
+            self.blobs.clone(),
+            self.notifier.clone(),
+            id,
+        )
     }
 }
 
@@ -63,13 +92,13 @@ pub async fn serve(
             let mut cleanups: u32 = 0;
             loop {
                 tick.tick().await;
-                match chunks::cleanup(&state.store, &state.blobs, state.clock.now()).await {
+                match chunks::cleanup(&state, state.clock.now()).await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!("removed {n} uncommitted chunks"),
                     Err(e) => tracing::warn!("chunk cleanup failed: {e}"),
                 }
                 if cleanups.is_multiple_of(SWEEP_EVERY) {
-                    match chunks::sweep(&state.store, &state.blobs, state.clock.now()).await {
+                    match chunks::sweep(&state, state.clock.now()).await {
                         Ok(0) => {}
                         Ok(n) => tracing::info!("removed {n} leftover chunk blobs"),
                         Err(e) => tracing::warn!("sweeping leftover chunk blobs failed: {e}"),

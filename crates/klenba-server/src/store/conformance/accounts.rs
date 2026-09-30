@@ -1,0 +1,218 @@
+//! The accounts suite: invites, users, devices, mounts and who owns each namespace.
+
+use super::*;
+
+fn user(n: u8) -> UserRow {
+    UserRow {
+        id: UserId::from_bytes([n; 16]),
+        username: format!("user{n}"),
+        disabled: false,
+        quota_bytes: None,
+        created_at: 100,
+        password_verifier: [1; 32],
+        recovery_verifier: [2; 32],
+        bundle: vec![9, 9],
+        bundle_rev: 1,
+    }
+}
+
+fn device(n: u8, user: UserId, created_at: i64) -> DeviceRow {
+    DeviceRow {
+        id: DeviceId::from_bytes([n; 16]),
+        user_id: user,
+        name: format!("device{n}"),
+        token_hash: [n; 32],
+        created_at,
+        last_seen_at: created_at,
+    }
+}
+
+async fn reachable<S: AccountStore>(store: S) {
+    store.read_accounts().await.unwrap().ping().await.unwrap();
+}
+
+async fn invites_and_users<S: AccountStore>(store: S) {
+    let mut tx = store.write_accounts().await.unwrap();
+    let invite = InviteRow {
+        code_hash: [3; 32],
+        username: "bob".into(),
+        user_id: UserId::from_bytes([4; 16]),
+        namespace_id: NamespaceId::from_bytes([5; 16]),
+        created_at: 10,
+        expires_at: 20,
+        used_at: None,
+    };
+    tx.insert_invite(&invite).await.unwrap();
+    assert_eq!(tx.invite(&[3; 32]).await.unwrap(), Some(invite.clone()));
+    assert_eq!(tx.invite(&[4; 32]).await.unwrap(), None);
+    assert!(tx.username_reserved("bob", 15).await.unwrap());
+    assert!(
+        !tx.username_reserved("bob", 25).await.unwrap(),
+        "expired invite"
+    );
+    tx.mark_invite_used(&[3; 32], 16).await.unwrap();
+    assert_eq!(
+        tx.invite(&[3; 32]).await.unwrap().unwrap().used_at,
+        Some(16)
+    );
+    assert!(
+        !tx.username_reserved("bob", 17).await.unwrap(),
+        "used invite"
+    );
+
+    let u = user(1);
+    tx.insert_user(&u).await.unwrap();
+    assert!(tx.username_reserved("user1", 0).await.unwrap());
+    assert_eq!(tx.user(u.id).await.unwrap(), Some(u.clone()));
+    assert_eq!(tx.user_by_username("user1").await.unwrap(), Some(u.clone()));
+    assert_eq!(tx.user_by_username("nobody").await.unwrap(), None);
+
+    tx.update_bundle(u.id, &[8], 2, Some([6; 32]), None)
+        .await
+        .unwrap();
+    let updated = tx.user(u.id).await.unwrap().unwrap();
+    assert_eq!((updated.bundle, updated.bundle_rev), (vec![8], 2));
+    assert_eq!(
+        (updated.password_verifier, updated.recovery_verifier),
+        ([6; 32], [2; 32])
+    );
+    tx.update_bundle(u.id, &[7], 3, None, Some([5; 32]))
+        .await
+        .unwrap();
+    let updated = tx.user(u.id).await.unwrap().unwrap();
+    assert_eq!(
+        (updated.password_verifier, updated.recovery_verifier),
+        ([6; 32], [5; 32])
+    );
+
+    assert!(tx.set_disabled("user1", true).await.unwrap());
+    assert!(!tx.set_disabled("nobody", true).await.unwrap());
+    assert!(tx.set_quota("user1", Some(1000)).await.unwrap());
+    assert!(!tx.set_quota("nobody", Some(1000)).await.unwrap());
+    let got = tx.user(u.id).await.unwrap().unwrap();
+    assert!(got.disabled);
+    assert_eq!(got.quota_bytes, Some(1000));
+    tx.set_quota("user1", None).await.unwrap();
+    assert_eq!(tx.user(u.id).await.unwrap().unwrap().quota_bytes, None);
+    tx.commit().await.unwrap();
+}
+
+async fn devices<S: AccountStore>(store: S) {
+    let u = user(1);
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.insert_user(&u).await.unwrap();
+    let (laptop, desktop) = (device(9, u.id, 50), device(8, u.id, 60));
+    tx.insert_device(&desktop).await.unwrap();
+    tx.insert_device(&laptop).await.unwrap();
+    assert_eq!(
+        tx.device_by_token(&[9; 32]).await.unwrap(),
+        Some(laptop.clone())
+    );
+    assert_eq!(tx.device_by_token(&[1; 32]).await.unwrap(), None);
+    assert_eq!(
+        tx.devices(u.id).await.unwrap(),
+        vec![laptop.clone(), desktop.clone()],
+        "oldest first"
+    );
+    tx.touch_device(laptop.id, 70).await.unwrap();
+    assert_eq!(tx.devices(u.id).await.unwrap()[0].last_seen_at, 70);
+    assert!(
+        !tx.delete_device(UserId::from_bytes([2; 16]), laptop.id)
+            .await
+            .unwrap(),
+        "only the owner's"
+    );
+    assert!(tx.delete_device(u.id, laptop.id).await.unwrap());
+    assert!(!tx.delete_device(u.id, laptop.id).await.unwrap());
+    assert_eq!(tx.device_by_token(&[9; 32]).await.unwrap(), None);
+    assert_eq!(tx.devices(u.id).await.unwrap(), vec![desktop]);
+    tx.commit().await.unwrap();
+}
+
+async fn namespaces_and_mounts<S: AccountStore>(store: S) {
+    let (alice, home) = user_with_namespace(&store, 1).await;
+    let (bob, _) = user_with_namespace(&store, 2).await;
+    let extra = NamespaceId::from_bytes([50; 16]);
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.insert_namespace(extra, alice).await.unwrap();
+    tx.insert_mount(alice, extra, "/extra").await.unwrap();
+    tx.insert_device(&device(3, alice, 10)).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = store.read_accounts().await.unwrap();
+    assert_eq!(
+        tx.mounts(alice).await.unwrap(),
+        vec![(home, "/".to_string()), (extra, "/extra".to_string())]
+    );
+    assert_eq!(tx.namespace_owner(extra).await.unwrap(), Some(alice));
+    assert_eq!(
+        tx.namespace_owner(NamespaceId::from_bytes([0; 16]))
+            .await
+            .unwrap(),
+        None
+    );
+    let mut owned = vec![home, extra];
+    owned.sort();
+    assert_eq!(tx.owned_namespaces(alice).await.unwrap(), owned);
+    assert_eq!(tx.owned_namespaces(bob).await.unwrap().len(), 1);
+    assert_eq!(
+        tx.owned_namespaces(UserId::from_bytes([9; 16]))
+            .await
+            .unwrap(),
+        vec![]
+    );
+    let mut all = tx.namespaces().await.unwrap();
+    all.sort();
+    assert_eq!(all.len(), 3);
+    assert!(owned.iter().all(|ns| all.contains(ns)));
+
+    let listings = tx.user_listings().await.unwrap();
+    assert_eq!(
+        listings
+            .iter()
+            .map(|l| (l.id, l.username.as_str(), l.devices))
+            .collect::<Vec<_>>(),
+        vec![(alice, "user1", 1), (bob, "user2", 0)]
+    );
+}
+
+async fn writes_are_serialized<S: AccountStore>(store: S) {
+    let (user, _) = user_with_namespace(&store, 1).await;
+    // Many writers each read a value, then store one more. Serialized writers never
+    // lose an increment.
+    let mut tasks = Vec::new();
+    for _ in 0..20 {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut tx = store.write_accounts().await.unwrap();
+            let before = tx.user(user).await.unwrap().unwrap().quota_bytes;
+            tokio::task::yield_now().await;
+            let after = before.unwrap_or(0) + 1;
+            tx.set_quota("user1", Some(after)).await.unwrap();
+            tx.commit().await.unwrap();
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let mut tx = store.read_accounts().await.unwrap();
+    assert_eq!(tx.user(user).await.unwrap().unwrap().quota_bytes, Some(20));
+}
+
+async fn uncommitted_writes_roll_back<S: AccountStore>(store: S) {
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.insert_user(&user(1)).await.unwrap();
+    drop(tx);
+    let mut read = store.read_accounts().await.unwrap();
+    assert_eq!(read.user_by_username("user1").await.unwrap(), None);
+}
+
+conformance!(
+    reachable,
+    invites_and_users,
+    devices,
+    namespaces_and_mounts,
+    writes_are_serialized,
+    uncommitted_writes_roll_back,
+);

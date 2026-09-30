@@ -14,7 +14,7 @@ use klenba_core::{ChunkId, NamespaceId};
 use crate::blob::{BlobName, BlobStore, Blobs, S3BlobStore};
 use crate::config::{ChunkStore, S3Settings};
 use crate::datadir::{self, DataDirError};
-use crate::store::{Store, StoreError, StoreTx};
+use crate::store::StoreError;
 
 /// The name every moved chunk has in the bucket.
 pub const MOVED: &str = "moved";
@@ -147,7 +147,7 @@ pub(crate) async fn move_until(
     }
 
     // Everything is in the bucket: switch in one step.
-    let mut tx = data.store.begin_write(None).await?;
+    let mut tx = data.store.begin_write().await?;
     tx.set_every_chunk_name(&moved).await?;
     tx.set_server_meta("chunk_store", &ChunkStore::S3(bucket.clone()).identity())
         .await?;
@@ -165,8 +165,9 @@ mod tests {
     use crate::blob::DiskBlobStore;
     use crate::chunks::{download, upload};
     use crate::datadir::{CHUNKS_DIR, DataDir};
-    use crate::store::UserRow;
+    use crate::http::AppState;
     use crate::store::conformance::user_with_namespace;
+    use crate::store::{NamespaceStore, NamespaceTx};
     use crate::testing::TestBucket;
 
     fn body(n: u8) -> Vec<u8> {
@@ -180,24 +181,14 @@ mod tests {
     }
 
     /// A data directory on disk with `count` chunks, one of them stored before names.
-    async fn server_with_chunks(count: u8) -> (tempfile::TempDir, UserRow, NamespaceId) {
+    async fn server_with_chunks(count: u8) -> (tempfile::TempDir, NamespaceId) {
         let dir = tempfile::tempdir().unwrap();
         datadir::init(dir.path()).await.unwrap();
         let data = datadir::open(dir.path(), &ChunkStore::Disk).await.unwrap();
-        let (user_id, ns) = user_with_namespace(&data.store, 1).await;
-        let user = data
-            .store
-            .begin_read()
-            .await
-            .unwrap()
-            .user(user_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let (_, ns) = user_with_namespace(&data.store, 1).await;
+        let state = AppState::for_tests(data.store.clone(), data.blobs.clone());
         for n in 1..count {
-            upload(&data.store, &data.blobs, &user, ns, chunk(n), body(n), 0)
-                .await
-                .unwrap();
+            upload(&state, ns, chunk(n), body(n), 0).await.unwrap();
         }
         // One from before names: its file at the old path, its row with no name.
         let old = dir
@@ -208,34 +199,27 @@ mod tests {
             .join(chunk(count).to_hex());
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         std::fs::write(&old, body(count)).unwrap();
-        let mut tx = data.store.begin_write(Some(ns)).await.unwrap();
-        tx.insert_chunk(
-            ns,
-            chunk(count),
-            body(count).len() as u64,
-            0,
-            &BlobName::Old,
-        )
-        .await
-        .unwrap();
+        let mut tx = data.store.write_namespace(ns).await.unwrap();
+        tx.insert_chunk(chunk(count), body(count).len() as u64, 0, &BlobName::Old)
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
         data.store.close().await;
-        (dir, user, ns)
+        (dir, ns)
     }
 
-    async fn serves_everything(data: &DataDir, user: &UserRow, ns: NamespaceId, count: u8) {
+    async fn serves_everything(data: &DataDir, ns: NamespaceId, count: u8) {
+        let state = AppState::for_tests(data.store.clone(), data.blobs.clone());
         for n in 1..=count {
-            let back = download(&data.store, &data.blobs, user, ns, chunk(n))
-                .await
-                .unwrap();
+            let back = download(&state, ns, chunk(n)).await.unwrap();
             assert_eq!(back, body(n), "chunk {n}");
         }
     }
 
     #[tokio::test]
     async fn a_move() {
-        let (dir, user, ns) = server_with_chunks(5).await;
+        let (dir, ns) = server_with_chunks(5).await;
         let bucket = TestBucket::start().await;
         let moved = move_chunks(dir.path(), &bucket.settings(), &mut |_| {})
             .await
@@ -247,9 +231,13 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(data.blobs, Blobs::S3(_)));
-        serves_everything(&data, &user, ns, 5).await;
+        serves_everything(&data, ns, 5).await;
         let local = DiskBlobStore::new(dir.path().join(CHUNKS_DIR));
-        assert_eq!(local.list().await.unwrap().len(), 5, "the chunk files stay");
+        assert_eq!(
+            local.list(ns).await.unwrap().len(),
+            5,
+            "the chunk files stay"
+        );
         data.store.close().await;
 
         let again = move_chunks(dir.path(), &bucket.settings(), &mut |_| {}).await;
@@ -261,7 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_interrupted_move() {
-        let (dir, user, ns) = server_with_chunks(5).await;
+        let (dir, ns) = server_with_chunks(5).await;
         let bucket = TestBucket::start().await;
         let stopped = move_until(dir.path(), &bucket.settings(), &mut |_| {}, Some(2)).await;
         assert!(matches!(stopped, Err(MoveError::Stopped)));
@@ -269,7 +257,7 @@ mod tests {
 
         // Still on disk, as before the move.
         let data = datadir::open(dir.path(), &ChunkStore::Disk).await.unwrap();
-        serves_everything(&data, &user, ns, 5).await;
+        serves_everything(&data, ns, 5).await;
         data.store.close().await;
 
         // Running it again completes it, with no extra copies.
@@ -283,12 +271,12 @@ mod tests {
         let data = datadir::open(dir.path(), &ChunkStore::S3(bucket.settings()))
             .await
             .unwrap();
-        serves_everything(&data, &user, ns, 5).await;
+        serves_everything(&data, ns, 5).await;
     }
 
     #[tokio::test]
     async fn not_while_the_server_runs() {
-        let (dir, _, _) = server_with_chunks(2).await;
+        let (dir, _) = server_with_chunks(2).await;
         let bucket = TestBucket::start().await;
         let serving = datadir::lock(dir.path()).unwrap();
         let err = move_chunks(dir.path(), &bucket.settings(), &mut |_| {})
@@ -301,7 +289,7 @@ mod tests {
 
     #[tokio::test]
     async fn progress_every_hundred() {
-        let (dir, _, _) = server_with_chunks(250).await;
+        let (dir, _) = server_with_chunks(250).await;
         let bucket = TestBucket::start().await;
         let mut heard = Vec::new();
         move_chunks(dir.path(), &bucket.settings(), &mut |n| heard.push(n))

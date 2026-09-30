@@ -107,8 +107,11 @@ pub trait BlobStore: Clone + Send + Sync + 'static {
         id: ChunkId,
         name: &BlobName,
     ) -> impl Future<Output = io::Result<()>> + Send;
-    /// Every chunk blob stored, with when, for sweeping leftovers.
-    fn list(&self) -> impl Future<Output = io::Result<Vec<StoredBlob>>> + Send;
+    /// Every chunk blob stored for `namespace`, with when, for sweeping leftovers.
+    fn list(
+        &self,
+        namespace: NamespaceId,
+    ) -> impl Future<Output = io::Result<Vec<StoredBlob>>> + Send;
     /// Removes the remains of writes a crash interrupted, from before `before` (Unix
     /// seconds). Returns how many.
     fn remove_interrupted(&self, before: i64) -> impl Future<Output = io::Result<usize>> + Send;
@@ -166,10 +169,10 @@ impl BlobStore for Blobs {
         }
     }
 
-    async fn list(&self) -> io::Result<Vec<StoredBlob>> {
+    async fn list(&self, namespace: NamespaceId) -> io::Result<Vec<StoredBlob>> {
         match self {
-            Blobs::Disk(s) => s.list().await,
-            Blobs::S3(s) => s.list().await,
+            Blobs::Disk(s) => s.list(namespace).await,
+            Blobs::S3(s) => s.list(namespace).await,
         }
     }
 

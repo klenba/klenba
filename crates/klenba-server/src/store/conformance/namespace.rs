@@ -1,54 +1,161 @@
-//! The conformance suite: behaviour every storage backend must show, written once
-//! against the [`Store`] and [`StoreTx`] traits.
-//!
-//! Each case is a generic `async fn case<S: Store>(store: S)`. The `conformance!` list at
-//! the bottom runs every case against every backend; a new backend adds itself to
-//! `backends!` and is done when the whole suite passes.
+//! The namespace suite: one namespace's entries, revisions, chunk records, sequence
+//! counter and usage, and the sync and cleanup rules over them.
 
 use super::*;
 
-/// A user with a root namespace mounted at `/`, as signup creates.
-pub(crate) async fn user_with_namespace<S: Store>(store: &S, n: u8) -> (UserId, NamespaceId) {
-    let user = UserRow {
-        id: UserId::from_bytes([n; 16]),
-        username: format!("user{n}"),
-        disabled: false,
-        quota_bytes: None,
-        created_at: 0,
-        password_verifier: [0; 32],
-        recovery_verifier: [0; 32],
-        bundle: Vec::new(),
-        bundle_rev: 1,
+fn entry(id: u8, parent: EntryId, kind: EntryKind, tag: u8, seq: u64) -> EntryRow {
+    EntryRow {
+        entry_id: EntryId::from_bytes([id; 16]),
+        parent_id: parent,
+        kind,
+        name_tag: NameTag::from_bytes([tag; 32]),
+        rev: 1,
+        deleted: false,
+        seq,
+    }
+}
+
+async fn an_empty_namespace_reads_empty<S: FreshNamespace>(store: S) {
+    let ns = store.fresh_namespace(1).await;
+    let mut tx = store.read_namespace(ns).await.unwrap();
+    assert_eq!(tx.seq().await.unwrap(), 0);
+    assert_eq!(tx.usage().await.unwrap(), 0);
+    assert!(tx.changed_entries(0, 10).await.unwrap().is_empty());
+    assert!(tx.revisions_since(0, 10).await.unwrap().is_empty());
+    assert!(
+        tx.chunk_sizes(&[ChunkId::from_bytes([1; 32])])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(tx.entry(EntryId::from_bytes([1; 16])).await.unwrap(), None);
+}
+
+async fn entries_revisions_and_chunks<S: FreshNamespace>(store: S) {
+    let ns = store.fresh_namespace(1).await;
+    let mut tx = store.write_namespace(ns).await.unwrap();
+    assert_eq!(tx.next_seq().await.unwrap(), 1);
+    assert_eq!(tx.next_seq().await.unwrap(), 2);
+    assert_eq!(tx.seq().await.unwrap(), 2);
+
+    let chunk = ChunkId::from_bytes([4; 32]);
+    let name = BlobName::Suffix("a1".into());
+    assert_eq!(tx.chunk_name(chunk).await.unwrap(), None);
+    tx.insert_chunk(chunk, 100, 10, &name).await.unwrap();
+    assert_eq!(tx.chunk_name(chunk).await.unwrap(), Some(name.clone()));
+    tx.add_usage(100).await.unwrap();
+    assert_eq!(tx.usage().await.unwrap(), 100);
+    let sizes = tx
+        .chunk_sizes(&[chunk, ChunkId::from_bytes([5; 32]), chunk])
+        .await
+        .unwrap();
+    assert_eq!(sizes, HashMap::from([(chunk, 100)]));
+    assert_eq!(
+        tx.unreferenced_chunks(11).await.unwrap(),
+        vec![(chunk, 100, name)]
+    );
+    assert!(tx.unreferenced_chunks(10).await.unwrap().is_empty());
+
+    let folder = entry(1, EntryId::ROOT, EntryKind::Dir, 1, 1);
+    let file = entry(2, folder.entry_id, EntryKind::File, 2, 2);
+    tx.put_entry(&folder).await.unwrap();
+    tx.put_entry(&file).await.unwrap();
+    assert_eq!(tx.entry(file.entry_id).await.unwrap(), Some(file.clone()));
+    assert!(tx.live_child_exists(folder.entry_id).await.unwrap());
+    assert!(!tx.live_child_exists(file.entry_id).await.unwrap());
+    assert!(
+        tx.name_tag_taken(folder.entry_id, file.name_tag, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tx.name_tag_taken(folder.entry_id, file.name_tag, Some(file.entry_id))
+            .await
+            .unwrap()
+    );
+
+    let revision = RevisionRow {
+        entry_id: file.entry_id,
+        rev: 1,
+        seq: file.seq,
+        parent_id: folder.entry_id,
+        kind: EntryKind::File,
+        name_tag: file.name_tag,
+        deleted: false,
+        encrypted_metadata: vec![1, 2, 3],
+        device_id: Some(DeviceId::from_bytes([3; 16])),
+        created_at: 20,
+        chunks: vec![ChunkRef {
+            id: chunk,
+            encrypted_len: 100,
+        }],
     };
-    let ns = NamespaceId::from_bytes([n.wrapping_add(100); 16]);
-    let mut tx = store.begin_write(None).await.unwrap();
-    tx.insert_user(&user).await.unwrap();
-    tx.insert_namespace(ns, user.id).await.unwrap();
-    tx.insert_mount(user.id, ns, "/").await.unwrap();
+    tx.insert_revision(&revision).await.unwrap();
+    assert_eq!(
+        tx.revision(file.entry_id, 1).await.unwrap(),
+        Some(revision.clone())
+    );
+    assert_eq!(tx.revision(file.entry_id, 2).await.unwrap(), None);
+    assert!(
+        tx.unreferenced_chunks(1000).await.unwrap().is_empty(),
+        "now referenced"
+    );
+    assert_eq!(tx.revisions_since(1, 10).await.unwrap(), vec![revision]);
+
+    let changed = tx.changed_entries(1, 10).await.unwrap();
+    assert_eq!(changed, vec![file.clone()]);
+    assert_eq!(tx.changed_entries(0, 1).await.unwrap(), vec![folder]);
+
+    tx.delete_chunk(chunk).await.unwrap();
+    tx.add_usage(-100).await.unwrap();
+    assert!(tx.chunk_sizes(&[chunk]).await.unwrap().is_empty());
+    assert_eq!(tx.usage().await.unwrap(), 0);
+    tx.add_usage(-5).await.unwrap();
+    assert_eq!(tx.usage().await.unwrap(), 0, "never below zero");
     tx.commit().await.unwrap();
-    (user.id, ns)
 }
 
-async fn smoke<S: Store>(store: S) {
-    let (user, ns) = user_with_namespace(&store, 1).await;
-    let mut tx = store.begin_read().await.unwrap();
-    tx.ping().await.unwrap();
-    assert_eq!(tx.mounts(user).await.unwrap(), vec![(ns, "/".to_string())]);
-    assert_eq!(tx.seq(ns).await.unwrap(), Some(0));
+async fn namespaces_are_separate<S: FreshNamespace>(store: S) {
+    let (a, b) = (
+        store.fresh_namespace(1).await,
+        store.fresh_namespace(2).await,
+    );
+    let chunk = ChunkId::from_bytes([4; 32]);
+    let mut tx = store.write_namespace(a).await.unwrap();
+    let seq = tx.next_seq().await.unwrap();
+    tx.put_entry(&entry(1, EntryId::ROOT, EntryKind::Dir, 1, seq))
+        .await
+        .unwrap();
+    tx.insert_chunk(chunk, 10, 0, &BlobName::Old).await.unwrap();
+    tx.add_usage(10).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = store.read_namespace(b).await.unwrap();
+    assert_eq!(tx.seq().await.unwrap(), 0);
+    assert_eq!(tx.usage().await.unwrap(), 0);
+    assert_eq!(tx.entry(EntryId::from_bytes([1; 16])).await.unwrap(), None);
+    assert!(tx.chunk_sizes(&[chunk]).await.unwrap().is_empty());
+    assert_eq!(tx.chunk_name(chunk).await.unwrap(), None);
+    assert!(
+        !tx.name_tag_taken(EntryId::ROOT, NameTag::from_bytes([1; 32]), None)
+            .await
+            .unwrap()
+    );
 }
 
-async fn writes_are_serialized<S: Store>(store: S) {
-    let (_, ns) = user_with_namespace(&store, 1).await;
+async fn writes_are_serialized<S: FreshNamespace>(store: S) {
+    let ns = store.fresh_namespace(1).await;
     // Many writers each read the counter, then increment it. Serialized writers
     // never lose an increment.
     let mut tasks = Vec::new();
     for _ in 0..20 {
         let store = store.clone();
         tasks.push(tokio::spawn(async move {
-            let mut tx = store.begin_write(Some(ns)).await.unwrap();
-            let before = tx.seq(ns).await.unwrap().unwrap();
+            let mut tx = store.write_namespace(ns).await.unwrap();
+            let before = tx.seq().await.unwrap();
             tokio::task::yield_now().await;
-            let after = tx.next_seq(ns).await.unwrap();
+            let after = tx.next_seq().await.unwrap();
             assert_eq!(after, before + 1);
             tx.commit().await.unwrap();
         }));
@@ -57,79 +164,99 @@ async fn writes_are_serialized<S: Store>(store: S) {
         task.await.unwrap();
     }
     assert_eq!(
-        store.begin_read().await.unwrap().seq(ns).await.unwrap(),
-        Some(20)
+        store.read_namespace(ns).await.unwrap().seq().await.unwrap(),
+        20
     );
 }
 
-// ---- Sync rules (namespace-sync spec) --------------------------------------------------
+async fn reads_see_one_snapshot<S: FreshNamespace>(store: S) {
+    let ns = store.fresh_namespace(1).await;
+    let mut read = store.read_namespace(ns).await.unwrap();
+    assert_eq!(read.seq().await.unwrap(), 0);
+    let mut tx = store.write_namespace(ns).await.unwrap();
+    tx.next_seq().await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    assert_eq!(
+        read.seq().await.unwrap(),
+        0,
+        "still the snapshot it began with"
+    );
+    drop(read);
+    let mut read = store.read_namespace(ns).await.unwrap();
+    assert_eq!(read.seq().await.unwrap(), 1);
+}
 
-use klenba_core::metadata::EntryKind;
+async fn uncommitted_writes_roll_back<S: FreshNamespace>(store: S) {
+    let ns = store.fresh_namespace(1).await;
+    let mut tx = store.write_namespace(ns).await.unwrap();
+    tx.next_seq().await.unwrap();
+    tx.add_usage(10).await.unwrap();
+    drop(tx);
+    let mut read = store.read_namespace(ns).await.unwrap();
+    assert_eq!(
+        (read.seq().await.unwrap(), read.usage().await.unwrap()),
+        (0, 0)
+    );
+}
+
+// ---- The namespace service: sync rules (namespace-sync spec) ---------------------------
+
 use klenba_protocol::{ChunkRef as WireChunk, ConflictCode, Op, OpResult};
 
-use crate::blob::BlobName;
+use crate::blob::{BlobStore, DiskBlobStore};
+use crate::namespace::{Namespace, QuotaLimit, RecordOutcome, UNCOMMITTED_TTL_SECS};
 use crate::notify::LocalNotifier;
-use crate::sync;
 
 const DEVICE: DeviceId = DeviceId::from_bytes([0xdd; 16]);
 
-struct Fixture<S: Store> {
+/// A namespace behind the service, with its bytes in a temporary directory.
+struct Fixture<S: FreshNamespace> {
     store: S,
-    notifier: LocalNotifier,
-    user: UserRow,
     ns: NamespaceId,
+    blobs: DiskBlobStore,
+    notifier: LocalNotifier,
+    namespace: Namespace<S, DiskBlobStore, LocalNotifier>,
+    _dir: tempfile::TempDir,
 }
 
-impl<S: Store> Fixture<S> {
+impl<S: FreshNamespace> Fixture<S> {
     async fn new(store: S) -> Fixture<S> {
-        let (user_id, ns) = user_with_namespace(&store, 1).await;
-        let user = store
-            .begin_read()
-            .await
-            .unwrap()
-            .user(user_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let ns = store.fresh_namespace(1).await;
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = DiskBlobStore::new(dir.path());
+        let notifier = LocalNotifier::default();
         Fixture {
+            namespace: Namespace::new(store.clone(), blobs.clone(), notifier.clone(), ns),
             store,
-            notifier: LocalNotifier::default(),
-            user,
             ns,
+            blobs,
+            notifier,
+            _dir: dir,
         }
     }
 
     async fn commit(&self, ops: Vec<Op>) -> Vec<OpResult> {
-        sync::commit(
-            &self.store,
-            &self.notifier,
-            &self.user,
-            DEVICE,
-            self.ns,
-            &ops,
-            1000,
-        )
-        .await
-        .unwrap()
+        self.namespace.commit(DEVICE, &ops, 1000).await.unwrap()
     }
 
     async fn one(&self, op: Op) -> OpResult {
         self.commit(vec![op]).await.remove(0)
     }
 
-    /// A chunk row with no bytes behind it: enough for the sync rules.
+    /// A chunk record with no bytes behind it: enough for the sync rules.
     async fn store_chunk(&self, id: ChunkId, size: u64, created_at: i64) {
         self.store_chunk_named(id, size, created_at, &BlobName::Old)
             .await;
     }
 
     async fn store_chunk_named(&self, id: ChunkId, size: u64, created_at: i64, name: &BlobName) {
-        let mut tx = self.store.begin_write(Some(self.ns)).await.unwrap();
-        tx.insert_chunk(self.ns, id, size, created_at, name)
+        let outcome = self
+            .namespace
+            .record_chunk(id, size, name, created_at, None)
             .await
             .unwrap();
-        tx.add_usage(self.ns, size as i64).await.unwrap();
-        tx.commit().await.unwrap();
+        assert_eq!(outcome, RecordOutcome::Recorded);
     }
 }
 
@@ -202,7 +329,7 @@ fn ok(result: &OpResult) -> (u64, u64) {
     }
 }
 
-async fn operations_and_revisions<S: Store>(store: S) {
+async fn operations_and_revisions<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let results = f
         .commit(vec![
@@ -225,8 +352,8 @@ async fn operations_and_revisions<S: Store>(store: S) {
     );
     assert_eq!(ok(&f.one(delete(2, 3)).await), (4, 6));
 
-    let mut tx = f.store.begin_read().await.unwrap();
-    let state = sync::entry_state(&mut tx, f.ns, id(2))
+    let mut tx = f.store.read_namespace(f.ns).await.unwrap();
+    let state = crate::namespace::entry_state(&mut tx, id(2))
         .await
         .unwrap()
         .unwrap();
@@ -239,12 +366,12 @@ async fn operations_and_revisions<S: Store>(store: S) {
     // Every revision is kept.
     for rev in 1..=4 {
         assert!(
-            tx.revision(f.ns, id(2), rev).await.unwrap().is_some(),
+            tx.revision(id(2), rev).await.unwrap().is_some(),
             "rev {rev}"
         );
     }
     assert_eq!(
-        tx.revision(f.ns, id(2), 2)
+        tx.revision(id(2), 2)
             .await
             .unwrap()
             .unwrap()
@@ -253,7 +380,7 @@ async fn operations_and_revisions<S: Store>(store: S) {
     );
 }
 
-async fn revision_conflicts<S: Store>(store: S) {
+async fn revision_conflicts<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     ok(&f.one(file(1, EntryId::ROOT, 1)).await);
     assert_eq!(
@@ -285,7 +412,7 @@ async fn revision_conflicts<S: Store>(store: S) {
     );
 }
 
-async fn tree_rules<S: Store>(store: S) {
+async fn tree_rules<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     ok(&f.one(dir(1, EntryId::ROOT, 1)).await);
     ok(&f.one(dir(2, id(1), 2)).await);
@@ -334,7 +461,7 @@ async fn tree_rules<S: Store>(store: S) {
     );
 }
 
-async fn chunk_references<S: Store>(store: S) {
+async fn chunk_references<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let stored = ChunkId::from_bytes([1; 32]);
     f.store_chunk(stored, 100, 0).await;
@@ -375,19 +502,14 @@ async fn chunk_references<S: Store>(store: S) {
     );
     // A move keeps the file's content.
     ok(&f.one(mv(1, 2, EntryKind::File, EntryId::ROOT, 5)).await);
-    let mut tx = f.store.begin_read().await.unwrap();
+    let mut tx = f.store.read_namespace(f.ns).await.unwrap();
     assert_eq!(
-        tx.revision(f.ns, id(1), 3)
-            .await
-            .unwrap()
-            .unwrap()
-            .chunks
-            .len(),
+        tx.revision(id(1), 3).await.unwrap().unwrap().chunks.len(),
         2
     );
 }
 
-async fn one_conflict_does_not_sink_the_batch<S: Store>(store: S) {
+async fn one_conflict_does_not_sink_the_batch<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let creates: Vec<Op> = (1..=100).map(|n| file(n, EntryId::ROOT, n)).collect();
     f.commit(creates).await.iter().for_each(|r| {
@@ -407,7 +529,7 @@ async fn one_conflict_does_not_sink_the_batch<S: Store>(store: S) {
     assert_eq!(conflict(&results[49]), ConflictCode::Stale);
 }
 
-async fn edit_beats_delete<S: Store>(store: S) {
+async fn edit_beats_delete<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     f.commit(vec![
         dir(1, EntryId::ROOT, 1),
@@ -424,12 +546,12 @@ async fn edit_beats_delete<S: Store>(store: S) {
     ok(&results[0]);
     ok(&results[1]);
     assert_eq!(conflict(&results[2]), ConflictCode::NotEmpty);
-    let mut tx = f.store.begin_read().await.unwrap();
-    assert!(!tx.entry(f.ns, id(1)).await.unwrap().unwrap().deleted);
-    assert!(!tx.entry(f.ns, id(4)).await.unwrap().unwrap().deleted);
+    let mut tx = f.store.read_namespace(f.ns).await.unwrap();
+    assert!(!tx.entry(id(1)).await.unwrap().unwrap().deleted);
+    assert!(!tx.entry(id(4)).await.unwrap().unwrap().deleted);
 }
 
-async fn racing_commits<S: Store>(store: S) {
+async fn racing_commits<S: FreshNamespace>(store: S) {
     let f = std::sync::Arc::new(Fixture::new(store).await);
     let mut tasks = Vec::new();
     for n in 1..=20u8 {
@@ -474,7 +596,7 @@ async fn racing_commits<S: Store>(store: S) {
     assert_eq!(oks, 1, "exactly one of two devices editing one file wins");
 }
 
-async fn changes_feed<S: Store>(store: S) {
+async fn changes_feed<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     for batch in 0..3u32 {
         let ops: Vec<Op> = (0..if batch < 2 { 1000 } else { 500 })
@@ -500,9 +622,7 @@ async fn changes_feed<S: Store>(store: S) {
     let mut pages = Vec::new();
     let mut cursor = 0;
     loop {
-        let page = sync::changes(&f.store, &f.user, f.ns, cursor, None)
-            .await
-            .unwrap();
+        let page = f.namespace.changes(cursor, None).await.unwrap();
         pages.push((page.entries.len(), page.more));
         cursor = page.cursor;
         if !page.more {
@@ -513,11 +633,7 @@ async fn changes_feed<S: Store>(store: S) {
     assert_eq!(cursor, 2500);
 
     // An entry changed five times while a client was away comes back once, current.
-    let target = sync::changes(&f.store, &f.user, f.ns, 0, Some(1))
-        .await
-        .unwrap()
-        .entries[0]
-        .entry_id;
+    let target = f.namespace.changes(0, Some(1)).await.unwrap().entries[0].entry_id;
     let mut rev = 1;
     for _ in 0..4 {
         let op = Op::Update {
@@ -535,23 +651,19 @@ async fn changes_feed<S: Store>(store: S) {
             base_rev: rev,
         })
         .await);
-    let page = sync::changes(&f.store, &f.user, f.ns, cursor, None)
-        .await
-        .unwrap();
+    let page = f.namespace.changes(cursor, None).await.unwrap();
     assert_eq!(page.entries.len(), 1);
     assert_eq!((page.entries[0].rev, page.entries[0].deleted), (6, true));
 
     // Nothing new: nothing back, same cursor.
-    let unchanged = sync::changes(&f.store, &f.user, f.ns, page.cursor, None)
-        .await
-        .unwrap();
+    let unchanged = f.namespace.changes(page.cursor, None).await.unwrap();
     assert!(unchanged.entries.is_empty() && !unchanged.more);
     assert_eq!(unchanged.cursor, page.cursor);
 }
 
 // ---- Revision feed (namespace-sync spec) -----------------------------------------------
 
-async fn revision_feed<S: Store>(store: S) {
+async fn revision_feed<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let (a, b) = (ChunkId::from_bytes([1; 32]), ChunkId::from_bytes([2; 32]));
     f.store_chunk(a, 100, 0).await;
@@ -567,8 +679,8 @@ async fn revision_feed<S: Store>(store: S) {
     ok(&f.one(update(2, 2, EntryKind::File, both)).await);
     ok(&f.one(delete(2, 3)).await);
 
-    let mut tx = f.store.begin_read().await.unwrap();
-    let all = tx.revisions_since(f.ns, 0, 1000).await.unwrap();
+    let mut tx = f.store.read_namespace(f.ns).await.unwrap();
+    let all = tx.revisions_since(0, 1000).await.unwrap();
     assert_eq!(
         all.iter()
             .map(|r| (r.entry_id, r.rev, r.seq, r.deleted))
@@ -608,24 +720,145 @@ async fn revision_feed<S: Store>(store: S) {
     let mut pages = Vec::new();
     let mut since = 0;
     loop {
-        let page = tx.revisions_since(f.ns, since, 2).await.unwrap();
+        let page = tx.revisions_since(since, 2).await.unwrap();
         let Some(last) = page.last() else { break };
         since = last.seq;
         pages.push(page.iter().map(|r| r.seq).collect::<Vec<_>>());
     }
     assert_eq!(pages, vec![vec![1, 2], vec![3, 4], vec![5]]);
-    assert!(tx.revisions_since(f.ns, 5, 1000).await.unwrap().is_empty());
+    assert!(tx.revisions_since(5, 1000).await.unwrap().is_empty());
+}
+
+// ---- Waiting for changes (namespace-sync spec) -----------------------------------------
+
+async fn waiting_for_changes<S: FreshNamespace>(store: S) {
+    use std::time::{Duration, Instant};
+
+    use crate::notify::Notifier;
+
+    let f = std::sync::Arc::new(Fixture::new(store).await);
+    let long = Duration::from_secs(30);
+    let prompt = Duration::from_secs(5);
+
+    // Already past the cursor: at once.
+    ok(&f.one(dir(1, EntryId::ROOT, 1)).await);
+    assert_eq!(f.namespace.seq().await.unwrap(), 1);
+    let started = Instant::now();
+    assert!(f.namespace.wait(0, long).await.unwrap());
+    assert!(started.elapsed() < prompt);
+
+    // Woken by a commit.
+    let waiter = {
+        let f = f.clone();
+        tokio::spawn(async move { f.namespace.wait(1, long).await.unwrap() })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!waiter.is_finished(), "nothing to report yet");
+    let started = Instant::now();
+    ok(&f.one(dir(2, EntryId::ROOT, 2)).await);
+    assert!(tokio::time::timeout(prompt, waiter).await.unwrap().unwrap());
+    assert!(started.elapsed() < prompt);
+
+    // Nothing happens: false once the time is up.
+    let started = Instant::now();
+    assert!(
+        !f.namespace
+            .wait(2, Duration::from_millis(200))
+            .await
+            .unwrap()
+    );
+    assert!(started.elapsed() >= Duration::from_millis(200));
+
+    // A commit announced before the wait began, but after the value it was given, is
+    // not missed.
+    f.notifier.publish(f.ns, 3);
+    assert!(
+        tokio::time::timeout(prompt, f.namespace.wait(2, long))
+            .await
+            .unwrap()
+            .unwrap()
+    );
+}
+
+// ---- Recording chunks (chunk-storage spec) ---------------------------------------------
+
+async fn recording_chunks<S: FreshNamespace>(store: S) {
+    let f = Fixture::new(store).await;
+    let ns = &f.namespace;
+    let chunk = |n: u8| ChunkId::from_bytes([n; 32]);
+    let name = |n: &str| BlobName::Suffix(n.into());
+    let limit = |quota, used_elsewhere| {
+        Some(QuotaLimit {
+            quota,
+            used_elsewhere,
+        })
+    };
+
+    assert_eq!(
+        ns.record_chunk(chunk(1), 100, &name("a1"), 5, None)
+            .await
+            .unwrap(),
+        RecordOutcome::Recorded
+    );
+    assert_eq!(ns.chunk_name(chunk(1)).await.unwrap(), Some(name("a1")));
+    assert_eq!(ns.usage().await.unwrap(), 100);
+    // Another upload of the same chunk: the first stays, and counts once.
+    assert_eq!(
+        ns.record_chunk(chunk(1), 100, &name("b2"), 6, None)
+            .await
+            .unwrap(),
+        RecordOutcome::AlreadyStored
+    );
+    assert_eq!(ns.chunk_name(chunk(1)).await.unwrap(), Some(name("a1")));
+    assert_eq!(ns.usage().await.unwrap(), 100);
+
+    // Up to the quota exactly, and not a byte over.
+    assert_eq!(
+        ns.record_chunk(chunk(2), 50, &name("c3"), 7, limit(150, 0))
+            .await
+            .unwrap(),
+        RecordOutcome::Recorded
+    );
+    assert_eq!(
+        ns.record_chunk(chunk(3), 1, &name("d4"), 8, limit(150, 0))
+            .await
+            .unwrap(),
+        RecordOutcome::OverQuota
+    );
+    assert_eq!(
+        ns.chunk_name(chunk(3)).await.unwrap(),
+        None,
+        "nothing recorded"
+    );
+    // The owner's other namespaces count too.
+    assert_eq!(
+        ns.record_chunk(chunk(3), 10, &name("d4"), 8, limit(200, 45))
+            .await
+            .unwrap(),
+        RecordOutcome::OverQuota
+    );
+    assert_eq!(
+        ns.record_chunk(chunk(3), 10, &name("d4"), 8, limit(200, 40))
+            .await
+            .unwrap(),
+        RecordOutcome::Recorded
+    );
+    assert_eq!(ns.usage().await.unwrap(), 160);
+
+    assert_eq!(
+        ns.missing(&[chunk(1), chunk(9), chunk(9), chunk(3)])
+            .await
+            .unwrap(),
+        vec![chunk(9)],
+        "each missing chunk once"
+    );
 }
 
 // ---- Chunk cleanup (chunk-storage spec) ------------------------------------------------
 
-async fn cleanup_of_uncommitted_chunks<S: Store>(store: S) {
-    use crate::blob::{BlobStore, DiskBlobStore};
-    use crate::chunks::{UNCOMMITTED_TTL_SECS, cleanup};
-
-    let dir = tempfile::tempdir().unwrap();
-    let blobs = DiskBlobStore::new(dir.path());
+async fn cleanup_of_uncommitted_chunks<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
+    let blobs = &f.blobs;
     let abandoned = ChunkId::from_bytes([1; 32]);
     let committed = ChunkId::from_bytes([2; 32]);
     let mut names = Vec::new();
@@ -651,22 +884,18 @@ async fn cleanup_of_uncommitted_chunks<S: Store>(store: S) {
     ok(&f.one(delete(1, 3)).await);
 
     assert_eq!(
-        cleanup(&f.store, &blobs, UNCOMMITTED_TTL_SECS - 1)
-            .await
-            .unwrap(),
+        f.namespace.cleanup(UNCOMMITTED_TTL_SECS - 1).await.unwrap(),
         0,
         "too recent"
     );
     assert_eq!(
-        cleanup(&f.store, &blobs, UNCOMMITTED_TTL_SECS + 1)
-            .await
-            .unwrap(),
+        f.namespace.cleanup(UNCOMMITTED_TTL_SECS + 1).await.unwrap(),
         1
     );
-    let mut tx = f.store.begin_read().await.unwrap();
-    let left = tx.chunk_sizes(f.ns, &[abandoned, committed]).await.unwrap();
+    let mut tx = f.store.read_namespace(f.ns).await.unwrap();
+    let left = tx.chunk_sizes(&[abandoned, committed]).await.unwrap();
     assert_eq!(left.keys().collect::<Vec<_>>(), vec![&committed]);
-    assert_eq!(tx.user_usage(f.user.id).await.unwrap(), 10);
+    assert_eq!(tx.usage().await.unwrap(), 10);
     assert!(
         blobs
             .get(f.ns, abandoned, &names[0])
@@ -683,13 +912,9 @@ async fn cleanup_of_uncommitted_chunks<S: Store>(store: S) {
     );
 }
 
-async fn cleanup_racing_a_commit<S: Store>(store: S) {
-    use crate::blob::{BlobStore, DiskBlobStore};
-    use crate::chunks::{UNCOMMITTED_TTL_SECS, cleanup};
-
-    let dir = tempfile::tempdir().unwrap();
-    let blobs = DiskBlobStore::new(dir.path());
+async fn cleanup_racing_a_commit<S: FreshNamespace>(store: S) {
     let f = std::sync::Arc::new(Fixture::new(store).await);
+    let blobs = &f.blobs;
     for n in 1..=30u8 {
         let chunk = ChunkId::from_bytes([n; 32]);
         let name = blobs.put(f.ns, chunk, vec![n; 10]).await.unwrap();
@@ -709,20 +934,16 @@ async fn cleanup_racing_a_commit<S: Store>(store: S) {
             })
         };
         let cleaner = {
-            let (store, blobs) = (f.store.clone(), blobs.clone());
-            tokio::spawn(async move {
-                cleanup(&store, &blobs, UNCOMMITTED_TTL_SECS + 1)
-                    .await
-                    .unwrap()
-            })
+            let namespace = f.namespace.clone();
+            tokio::spawn(async move { namespace.cleanup(UNCOMMITTED_TTL_SECS + 1).await.unwrap() })
         };
         let result = committer.await.unwrap();
         cleaner.await.unwrap();
         match result {
             OpResult::Ok { .. } => {
-                let mut tx = f.store.begin_read().await.unwrap();
+                let mut tx = f.store.read_namespace(f.ns).await.unwrap();
                 assert_eq!(
-                    tx.chunk_sizes(f.ns, &[chunk]).await.unwrap().len(),
+                    tx.chunk_sizes(&[chunk]).await.unwrap().len(),
                     1,
                     "committed chunk kept"
                 );
@@ -736,24 +957,47 @@ async fn cleanup_racing_a_commit<S: Store>(store: S) {
     }
 }
 
-/// Runs each case against every backend.
-macro_rules! conformance {
-    ($($case:ident),* $(,)?) => {
-        mod sqlite {
-            $(
-                #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-                async fn $case() {
-                    let (store, _dir) = crate::store::sqlite::tests::temp_store().await;
-                    super::$case(store).await;
-                }
-            )*
-        }
-    };
+async fn sweeping_leftovers<S: FreshNamespace>(store: S) {
+    use crate::namespace::LEFTOVER_AGE_SECS;
+
+    let f = Fixture::new(store).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let elsewhere = NamespaceId::from_bytes([0xee; 16]);
+    let (recorded, leftover) = (ChunkId::from_bytes([1; 32]), ChunkId::from_bytes([2; 32]));
+    let kept = f.blobs.put(f.ns, recorded, vec![1; 10]).await.unwrap();
+    f.store_chunk_named(recorded, 10, now, &kept).await;
+    // An upload interrupted after storing its bytes, and one in another namespace.
+    let left = f.blobs.put(f.ns, leftover, vec![2; 10]).await.unwrap();
+    let theirs = f.blobs.put(elsewhere, leftover, vec![3; 10]).await.unwrap();
+
+    assert_eq!(f.namespace.sweep(now).await.unwrap(), 0, "too young");
+    let later = now + LEFTOVER_AGE_SECS + 60;
+    assert_eq!(f.namespace.sweep(later).await.unwrap(), 1);
+    assert!(f.blobs.get(f.ns, leftover, &left).await.unwrap().is_none());
+    assert!(
+        f.blobs.get(f.ns, recorded, &kept).await.unwrap().is_some(),
+        "recorded bytes are never swept"
+    );
+    assert!(
+        f.blobs
+            .get(elsewhere, leftover, &theirs)
+            .await
+            .unwrap()
+            .is_some(),
+        "only this namespace's bytes"
+    );
 }
 
 conformance!(
-    smoke,
+    an_empty_namespace_reads_empty,
+    entries_revisions_and_chunks,
+    namespaces_are_separate,
     writes_are_serialized,
+    reads_see_one_snapshot,
+    uncommitted_writes_roll_back,
     operations_and_revisions,
     revision_conflicts,
     tree_rules,
@@ -763,6 +1007,9 @@ conformance!(
     racing_commits,
     changes_feed,
     revision_feed,
+    waiting_for_changes,
+    recording_chunks,
     cleanup_of_uncommitted_chunks,
     cleanup_racing_a_commit,
+    sweeping_leftovers,
 );

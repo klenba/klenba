@@ -1,28 +1,35 @@
-//! Storage behind a trait, so the sync rules are written once and backends can change.
+//! Storage behind traits, split by what owns the data, so the rules are written once and
+//! backends can change.
 //!
-//! The rules in [`crate::sync`], [`crate::chunks`] and [`crate::accounts`] only ever talk
-//! to a [`StoreTx`]. A backend answers small, dialect-neutral questions and never
-//! decides anything itself. Adding a backend (Postgres, say) means implementing these
-//! two traits and passing the conformance suite in `store::conformance`.
+//! Accounts ([`AccountStore`], [`AccountTx`]) own users, invites, devices, mounts and
+//! which user owns each namespace. A namespace ([`NamespaceStore`], [`NamespaceTx`]) owns
+//! its entries, revisions, chunk records, sequence counter and usage. Neither pair reads
+//! or writes the other's data, so each can live on its own: one Durable Object for the
+//! accounts and one per namespace, say. A backend answers small, dialect-neutral
+//! questions and never decides anything itself, and is done when it passes the
+//! conformance suites in `store::conformance`.
 //!
-//! # Contract
+//! # Contracts
 //!
-//! Every backend must guarantee:
+//! A namespace backend must guarantee:
 //!
-//! 1. **Writes are serialized.** Write transactions that name the same namespace (and
-//!    all write transactions that name none) never interleave: each one observes the
-//!    complete effects of those committed before it, from its first read to its commit.
-//!    Checks made inside a write transaction therefore still hold when it commits.
-//! 2. **The write lock outlives the commit.** A write transaction keeps its lock after
-//!    [`StoreTx::commit`] until the transaction value is dropped, so work that must follow
-//!    the database commit (such as deleting chunk files) happens before anyone else writes.
-//! 3. **Reads are consistent.** A read transaction sees one snapshot for its whole life,
-//!    so a paged changes feed never mixes states.
-//! 4. **Sequence values become visible in order.** Because of (1), a reader never sees a
-//!    namespace's `seq` value N+1 committed while N is not.
+//! 1. **Writes are serialized.** Write transactions on the same namespace never
+//!    interleave: each observes the complete effects of those committed before it, from
+//!    its first read to its commit. Checks made inside a write transaction therefore still
+//!    hold when it commits.
+//! 2. **Reads are consistent.** A read transaction sees one snapshot for its whole life,
+//!    so a paged feed never mixes states.
+//! 3. **Sequence values become visible in order.** Because of (1), a reader never sees
+//!    the value N+1 committed while N is not.
+//! 4. **A namespace with nothing in it yet reads as empty,** with sequence value and
+//!    usage 0.
 //!
-//! SQLite meets these with one writer and `BEGIN IMMEDIATE`. A Postgres backend must take
-//! a per-namespace advisory lock (`pg_advisory_xact_lock`) when a write transaction begins.
+//! An accounts backend must serialize its write transactions with each other and give
+//! each read transaction one snapshot.
+//!
+//! SQLite meets both with one writer for everything and `BEGIN IMMEDIATE`; a Durable
+//! Object meets the namespace contract by running each transaction to completion before
+//! the next.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -40,7 +47,7 @@ pub mod sqlite;
 #[cfg(test)]
 pub(crate) mod conformance;
 
-pub use sqlite::SqliteStore;
+pub use sqlite::{SqliteStore, SqliteTx};
 
 /// A storage failure. Always an internal error to clients.
 #[derive(Debug)]
@@ -96,12 +103,12 @@ pub struct DeviceRow {
     pub last_seen_at: i64,
 }
 
-/// What `admin users` shows.
+/// A user as `admin users` lists them, before their usage is added.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserSummary {
+pub struct UserListing {
+    pub id: UserId,
     pub username: String,
     pub disabled: bool,
-    pub usage_bytes: u64,
     pub quota_bytes: Option<u64>,
     pub devices: u64,
 }
@@ -135,32 +142,27 @@ pub struct RevisionRow {
     pub chunks: Vec<ChunkRef>,
 }
 
-/// Opens transactions. See the module docs for the contract every backend must meet.
-pub trait Store: Clone + Send + Sync + 'static {
-    type Tx: StoreTx;
+/// Opens accounts transactions. See the module docs for the contract.
+pub trait AccountStore: Clone + Send + Sync + 'static {
+    type Tx: AccountTx;
 
     /// A read-only transaction with a consistent snapshot.
-    fn begin_read(&self) -> impl Future<Output = StoreResult<Self::Tx>> + Send;
+    fn read_accounts(&self) -> impl Future<Output = StoreResult<Self::Tx>> + Send;
 
-    /// A write transaction, serialized with every other write transaction on `namespace`
-    /// (or, with `None`, with every other un-namespaced write).
-    fn begin_write(
-        &self,
-        namespace: Option<NamespaceId>,
-    ) -> impl Future<Output = StoreResult<Self::Tx>> + Send;
+    /// A write transaction, serialized with every other accounts write.
+    fn write_accounts(&self) -> impl Future<Output = StoreResult<Self::Tx>> + Send;
 }
 
-/// The questions and changes the rules need, inside one transaction.
+/// The questions and changes the account rules need, inside one transaction.
 ///
-/// Dropping a transaction without calling [`StoreTx::commit`] rolls it back.
-pub trait StoreTx: Send {
-    /// Commits. The write lock is held until the transaction is dropped (contract 2).
+/// Dropping a transaction without calling [`AccountTx::commit`] rolls it back.
+pub trait AccountTx: Send {
     fn commit(&mut self) -> impl Future<Output = StoreResult<()>> + Send;
 
     /// Fails if the database is unreachable.
     fn ping(&mut self) -> impl Future<Output = StoreResult<()>> + Send;
 
-    // Invites, users, namespaces and devices.
+    // Invites and users.
 
     fn insert_invite(&mut self, invite: &InviteRow)
     -> impl Future<Output = StoreResult<()>> + Send;
@@ -207,13 +209,26 @@ pub trait StoreTx: Send {
         username: &str,
         quota_bytes: Option<u64>,
     ) -> impl Future<Output = StoreResult<bool>> + Send;
-    fn user_summaries(&mut self) -> impl Future<Output = StoreResult<Vec<UserSummary>>> + Send;
+    /// Every user, by username.
+    fn user_listings(&mut self) -> impl Future<Output = StoreResult<Vec<UserListing>>> + Send;
+
+    // Namespaces: which exist, who owns them, who has them mounted.
 
     fn insert_namespace(
         &mut self,
         namespace: NamespaceId,
         owner: UserId,
     ) -> impl Future<Output = StoreResult<()>> + Send;
+    fn namespace_owner(
+        &mut self,
+        namespace: NamespaceId,
+    ) -> impl Future<Output = StoreResult<Option<UserId>>> + Send;
+    /// The namespaces `user` owns.
+    fn owned_namespaces(
+        &mut self,
+        user: UserId,
+    ) -> impl Future<Output = StoreResult<Vec<NamespaceId>>> + Send;
+    fn namespaces(&mut self) -> impl Future<Output = StoreResult<Vec<NamespaceId>>> + Send;
     fn insert_mount(
         &mut self,
         user: UserId,
@@ -224,7 +239,8 @@ pub trait StoreTx: Send {
         &mut self,
         user: UserId,
     ) -> impl Future<Output = StoreResult<Vec<(NamespaceId, String)>>> + Send;
-    fn namespaces(&mut self) -> impl Future<Output = StoreResult<Vec<NamespaceId>>> + Send;
+
+    // Devices.
 
     fn insert_device(&mut self, device: &DeviceRow)
     -> impl Future<Output = StoreResult<()>> + Send;
@@ -245,58 +261,69 @@ pub trait StoreTx: Send {
         device: DeviceId,
         at: i64,
     ) -> impl Future<Output = StoreResult<()>> + Send;
+}
+
+/// Opens transactions on one namespace. See the module docs for the contract.
+pub trait NamespaceStore: Clone + Send + Sync + 'static {
+    type Tx: NamespaceTx;
+
+    /// A read-only transaction on `namespace`, with a consistent snapshot.
+    fn read_namespace(
+        &self,
+        namespace: NamespaceId,
+    ) -> impl Future<Output = StoreResult<Self::Tx>> + Send;
+
+    /// A write transaction on `namespace`, serialized with every other one on it.
+    fn write_namespace(
+        &self,
+        namespace: NamespaceId,
+    ) -> impl Future<Output = StoreResult<Self::Tx>> + Send;
+}
+
+/// The questions and changes the sync and chunk rules need, inside one transaction on
+/// the namespace it was opened on.
+///
+/// Dropping a transaction without calling [`NamespaceTx::commit`] rolls it back.
+pub trait NamespaceTx: Send {
+    fn commit(&mut self) -> impl Future<Output = StoreResult<()>> + Send;
 
     // Entries and revisions.
 
     /// The entry's current state, deleted or not.
     fn entry(
         &mut self,
-        namespace: NamespaceId,
         entry: EntryId,
     ) -> impl Future<Output = StoreResult<Option<EntryRow>>> + Send;
     fn revision(
         &mut self,
-        namespace: NamespaceId,
         entry: EntryId,
         rev: u64,
     ) -> impl Future<Output = StoreResult<Option<RevisionRow>>> + Send;
     fn live_child_exists(
         &mut self,
-        namespace: NamespaceId,
         parent: EntryId,
     ) -> impl Future<Output = StoreResult<bool>> + Send;
     /// Whether a live entry other than `except` in `parent` has this name tag.
     fn name_tag_taken(
         &mut self,
-        namespace: NamespaceId,
         parent: EntryId,
         name_tag: NameTag,
         except: Option<EntryId>,
     ) -> impl Future<Output = StoreResult<bool>> + Send;
-    /// Increments and returns the namespace's sequence counter.
-    fn next_seq(&mut self, namespace: NamespaceId)
-    -> impl Future<Output = StoreResult<u64>> + Send;
-    /// The namespace's current sequence value, or None if it does not exist.
-    fn seq(
-        &mut self,
-        namespace: NamespaceId,
-    ) -> impl Future<Output = StoreResult<Option<u64>>> + Send;
+    /// Increments and returns the sequence counter.
+    fn next_seq(&mut self) -> impl Future<Output = StoreResult<u64>> + Send;
+    /// The current sequence value: 0 before anything was committed.
+    fn seq(&mut self) -> impl Future<Output = StoreResult<u64>> + Send;
     /// Inserts or replaces the entry's current state.
-    fn put_entry(
-        &mut self,
-        namespace: NamespaceId,
-        entry: &EntryRow,
-    ) -> impl Future<Output = StoreResult<()>> + Send;
+    fn put_entry(&mut self, entry: &EntryRow) -> impl Future<Output = StoreResult<()>> + Send;
     /// Stores a revision and its chunk list, and marks those chunks referenced.
     fn insert_revision(
         &mut self,
-        namespace: NamespaceId,
         revision: &RevisionRow,
     ) -> impl Future<Output = StoreResult<()>> + Send;
     /// Entries with `seq > since`, in `seq` order, at most `limit` of them.
     fn changed_entries(
         &mut self,
-        namespace: NamespaceId,
         since: u64,
         limit: u32,
     ) -> impl Future<Output = StoreResult<Vec<EntryRow>>> + Send;
@@ -304,78 +331,37 @@ pub trait StoreTx: Send {
     /// its chunks: superseded revisions and those of deleted entries included.
     fn revisions_since(
         &mut self,
-        namespace: NamespaceId,
         since: u64,
         limit: u32,
     ) -> impl Future<Output = StoreResult<Vec<RevisionRow>>> + Send;
 
     // Chunks and usage.
 
-    /// The stored sizes of those of `ids` that are stored in the namespace.
+    /// The stored sizes of those of `ids` that are stored.
     fn chunk_sizes(
         &mut self,
-        namespace: NamespaceId,
         ids: &[ChunkId],
     ) -> impl Future<Output = StoreResult<HashMap<ChunkId, u64>>> + Send;
     /// The name a stored chunk's bytes are under, if the chunk is stored.
     fn chunk_name(
         &mut self,
-        namespace: NamespaceId,
         id: ChunkId,
     ) -> impl Future<Output = StoreResult<Option<BlobName>>> + Send;
     fn insert_chunk(
         &mut self,
-        namespace: NamespaceId,
         id: ChunkId,
         size: u64,
         created_at: i64,
         name: &BlobName,
     ) -> impl Future<Output = StoreResult<()>> + Send;
-    fn delete_chunk(
-        &mut self,
-        namespace: NamespaceId,
-        id: ChunkId,
-    ) -> impl Future<Output = StoreResult<()>> + Send;
+    fn delete_chunk(&mut self, id: ChunkId) -> impl Future<Output = StoreResult<()>> + Send;
     /// Chunks no committed revision references, stored before `created_before`, with
     /// their sizes and names.
     fn unreferenced_chunks(
         &mut self,
-        namespace: NamespaceId,
         created_before: i64,
     ) -> impl Future<Output = StoreResult<Vec<(ChunkId, u64, BlobName)>>> + Send;
-    /// Whether any chunk is stored, in any namespace.
-    fn has_chunks(&mut self) -> impl Future<Output = StoreResult<bool>> + Send;
-    /// Every chunk after `after`, in order of namespace and ID, at most `limit` of them:
-    /// namespace, ID, size and name.
-    fn chunks_after(
-        &mut self,
-        after: Option<(NamespaceId, ChunkId)>,
-        limit: u32,
-    ) -> impl Future<Output = StoreResult<Vec<(NamespaceId, ChunkId, u64, BlobName)>>> + Send;
-    /// Records `name` as every chunk's name, as moving them to another store does.
-    fn set_every_chunk_name(
-        &mut self,
-        name: &BlobName,
-    ) -> impl Future<Output = StoreResult<()>> + Send;
-    /// A fact about the server itself, such as `chunk_store`.
-    fn server_meta(
-        &mut self,
-        key: &str,
-    ) -> impl Future<Output = StoreResult<Option<String>>> + Send;
-    fn set_server_meta(
-        &mut self,
-        key: &str,
-        value: &str,
-    ) -> impl Future<Output = StoreResult<()>> + Send;
-    fn add_usage(
-        &mut self,
-        namespace: NamespaceId,
-        delta: i64,
-    ) -> impl Future<Output = StoreResult<()>> + Send;
-    /// The total stored bytes of the namespaces the user owns.
-    fn user_usage(&mut self, user: UserId) -> impl Future<Output = StoreResult<u64>> + Send;
-    fn namespace_owner(
-        &mut self,
-        namespace: NamespaceId,
-    ) -> impl Future<Output = StoreResult<Option<UserId>>> + Send;
+    fn add_usage(&mut self, delta: i64) -> impl Future<Output = StoreResult<()>> + Send;
+    /// The total size of the chunks stored: 0 before anything was stored.
+    fn usage(&mut self) -> impl Future<Output = StoreResult<u64>> + Send;
 }

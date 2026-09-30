@@ -23,11 +23,13 @@ use crate::blob::Blobs;
 use crate::clock::Clock;
 use crate::error::{ApiError, ApiResult};
 use crate::notify::LocalNotifier;
-use crate::store::{SqliteStore, Store, StoreTx};
+use crate::store::{AccountStore, AccountTx, SqliteStore};
 use crate::throttle::Throttle;
 
-/// Everything a request handler can reach. The rules underneath are generic over the
-/// storage traits; the HTTP layer wires in the concrete backends.
+/// Everything a request handler can reach. Handlers sign the device in through the
+/// accounts, check the namespace is mounted, then call the namespace
+/// ([`AppState::namespace`]); the rules underneath are generic over the storage traits,
+/// and this wires in the concrete backends.
 #[derive(Clone)]
 pub struct AppState {
     pub store: SqliteStore,
@@ -74,7 +76,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn health(State(state): State<AppState>) -> ApiResult<Json<HealthResponse>> {
-    state.store.begin_read().await?.ping().await?;
+    state.store.read_accounts().await?.ping().await?;
     Ok(Json(HealthResponse {
         status: "ok".into(),
     }))

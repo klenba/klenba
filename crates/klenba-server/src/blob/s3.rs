@@ -218,7 +218,8 @@ impl BlobStore for S3BlobStore {
         }
     }
 
-    async fn list(&self) -> io::Result<Vec<StoredBlob>> {
+    async fn list(&self, namespace: NamespaceId) -> io::Result<Vec<StoredBlob>> {
+        let prefix = format!("{PREFIX}{}/", namespace.to_hex());
         let mut found = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -227,7 +228,7 @@ impl BlobStore for S3BlobStore {
                     .inner
                     .bucket
                     .list_objects_v2(Some(&self.inner.credentials));
-                action.with_prefix(PREFIX);
+                action.with_prefix(prefix.clone());
                 if let Some(token) = &token {
                     action.with_continuation_token(token.clone());
                 }
@@ -330,7 +331,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert_eq!(store.list().await.unwrap().len(), 1005);
+        assert_eq!(store.list(ns).await.unwrap().len(), 1005);
     }
 
     #[tokio::test]

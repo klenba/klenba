@@ -1,0 +1,131 @@
+//! One namespace behind coarse calls: commits with conflict detection and the tree
+//! rules, the changes and revision feeds, which chunks are stored, recording uploads
+//! against a quota, cleanup, and waiting for changes.
+//!
+//! Every call is at most one transaction on the namespace, never touches accounts, and
+//! takes and returns plain data. The caller has already checked that the user may use the
+//! namespace. That is what lets a namespace live on its own, as one Durable Object with
+//! its own storage, bucket binding and waiters.
+
+mod chunks;
+mod commit;
+
+use std::time::Duration;
+
+use klenba_core::NamespaceId;
+use klenba_protocol::limits::MAX_CHANGES_PAGE;
+use klenba_protocol::{ChangesResponse, RevisionState, RevisionsResponse};
+
+pub(crate) use chunks::discard;
+pub use chunks::{LEFTOVER_AGE_SECS, QuotaLimit, RecordOutcome, UNCOMMITTED_TTL_SECS};
+#[cfg(test)]
+pub(crate) use commit::entry_state;
+
+use crate::blob::BlobStore;
+use crate::error::ApiResult;
+use crate::notify::Notifier;
+use crate::store::{NamespaceStore, NamespaceTx};
+
+/// A namespace: its storage, the bucket its chunk bytes are in, and whoever waits on it.
+#[derive(Clone)]
+pub struct Namespace<S, B, N> {
+    store: S,
+    blobs: B,
+    notifier: N,
+    id: NamespaceId,
+}
+
+impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
+    pub fn new(store: S, blobs: B, notifier: N, id: NamespaceId) -> Self {
+        Namespace {
+            store,
+            blobs,
+            notifier,
+            id,
+        }
+    }
+
+    pub fn id(&self) -> NamespaceId {
+        self.id
+    }
+
+    /// The current state of every entry changed after `since`, in sequence order.
+    pub async fn changes(&self, since: u64, limit: Option<u32>) -> ApiResult<ChangesResponse> {
+        let limit = page_limit(limit);
+        let mut tx = self.store.read_namespace(self.id).await?;
+        // One extra row tells us whether another page is waiting.
+        let mut rows = tx.changed_entries(since, limit + 1).await?;
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let cursor = rows.last().map_or(since, |r| r.seq);
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let revision = tx.revision(row.entry_id, row.rev).await?;
+            entries.push(commit::to_state(row, revision));
+        }
+        Ok(ChangesResponse {
+            entries,
+            cursor,
+            more,
+        })
+    }
+
+    /// Every revision saved after `since`, in sequence order.
+    pub async fn revisions(&self, since: u64, limit: Option<u32>) -> ApiResult<RevisionsResponse> {
+        let limit = page_limit(limit);
+        let mut tx = self.store.read_namespace(self.id).await?;
+        // One extra row tells us whether another page is waiting.
+        let mut rows = tx.revisions_since(since, limit + 1).await?;
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let cursor = rows.last().map_or(since, |r| r.seq);
+        let revisions = rows
+            .into_iter()
+            .map(|r| RevisionState {
+                entry_id: r.entry_id,
+                rev: r.rev,
+                seq: r.seq,
+                parent_id: r.parent_id,
+                kind: r.kind,
+                name_tag: r.name_tag,
+                deleted: r.deleted,
+                encrypted_metadata: r.encrypted_metadata,
+                chunks: r.chunks.into_iter().map(Into::into).collect(),
+                created_at: r.created_at,
+                device_id: r.device_id,
+            })
+            .collect();
+        Ok(RevisionsResponse {
+            revisions,
+            cursor,
+            more,
+        })
+    }
+
+    /// The current sequence value: 0 before anything was committed.
+    pub async fn seq(&self) -> ApiResult<u64> {
+        Ok(self.store.read_namespace(self.id).await?.seq().await?)
+    }
+
+    /// The total size of the chunks stored.
+    pub async fn usage(&self) -> ApiResult<u64> {
+        Ok(self.store.read_namespace(self.id).await?.usage().await?)
+    }
+
+    /// Waits until a commit takes the sequence value past `cursor`, for at most
+    /// `timeout`. True when it has, at once if it already had; false when the time ran
+    /// out.
+    pub async fn wait(&self, cursor: u64, timeout: Duration) -> ApiResult<bool> {
+        // Subscribe before reading, so a commit in between is not missed.
+        let mut commits = self.notifier.subscribe(self.id);
+        if self.seq().await? > cursor {
+            return Ok(true);
+        }
+        let passed = tokio::time::timeout(timeout, commits.wait_for(|seq| *seq > cursor)).await;
+        Ok(matches!(passed, Ok(Ok(_))))
+    }
+}
+
+fn page_limit(asked: Option<u32>) -> u32 {
+    asked.unwrap_or(MAX_CHANGES_PAGE).clamp(1, MAX_CHANGES_PAGE)
+}

@@ -122,29 +122,23 @@ impl BlobStore for DiskBlobStore {
         .await
     }
 
-    async fn list(&self) -> io::Result<Vec<StoredBlob>> {
-        let root = self.root.clone();
+    async fn list(&self, namespace: NamespaceId) -> io::Result<Vec<StoredBlob>> {
+        let ns_dir = self.root.join(namespace.to_hex());
         blocking(move || {
             let mut found = Vec::new();
-            for ns_dir in subdirectories(&root)? {
-                let Some(namespace) = ns_dir.file_name().to_str().and_then(NamespaceId::from_hex)
-                else {
-                    continue; // the temp folder, or something else
-                };
-                for prefix in subdirectories(&ns_dir.path())? {
-                    for file in std::fs::read_dir(prefix.path())? {
-                        let file = file?;
-                        let Some((id, name)) = file.file_name().to_str().and_then(BlobName::parse)
-                        else {
-                            continue;
-                        };
-                        found.push(StoredBlob {
-                            namespace,
-                            id,
-                            name,
-                            stored_at: modified_secs(&file.metadata()?),
-                        });
-                    }
+            for prefix in subdirectories(&ns_dir)? {
+                for file in std::fs::read_dir(prefix.path())? {
+                    let file = file?;
+                    let Some((id, name)) = file.file_name().to_str().and_then(BlobName::parse)
+                    else {
+                        continue;
+                    };
+                    found.push(StoredBlob {
+                        namespace,
+                        id,
+                        name,
+                        stored_at: modified_secs(&file.metadata()?),
+                    });
                 }
             }
             Ok(found)
@@ -236,7 +230,7 @@ mod tests {
             s.get(ns, id, &BlobName::Old).await.unwrap(),
             Some(b"from before".to_vec())
         );
-        let listed = s.list().await.unwrap();
+        let listed = s.list(ns).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!((listed[0].id, &listed[0].name), (id, &BlobName::Old));
         s.delete(ns, id, &BlobName::Old).await.unwrap();

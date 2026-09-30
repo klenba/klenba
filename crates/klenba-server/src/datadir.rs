@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::blob::Blobs;
 use crate::config::ChunkStore;
-use crate::store::{SqliteStore, Store, StoreError, StoreTx};
+use crate::store::{SqliteStore, StoreError};
 
 pub const DATABASE_FILE: &str = "klenba.db";
 pub const SECRET_FILE: &str = "server.key";
@@ -180,7 +180,7 @@ pub async fn open(dir: &Path, chunk_store: &ChunkStore) -> Result<DataDir, DataD
 
 async fn check_store(store: &SqliteStore, chunk_store: &ChunkStore) -> Result<(), DataDirError> {
     let configured = chunk_store.identity();
-    let mut tx = store.begin_write(None).await?;
+    let mut tx = store.begin_write().await?;
     let recorded = tx
         .server_meta("chunk_store")
         .await?
@@ -202,6 +202,7 @@ async fn check_store(store: &SqliteStore, chunk_store: &ChunkStore) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{NamespaceStore, NamespaceTx};
 
     #[tokio::test]
     async fn fresh_init_creates_everything() {
@@ -230,10 +231,10 @@ mod tests {
         init(dir.path()).await.unwrap();
         let secret = std::fs::read(dir.path().join(SECRET_FILE)).unwrap();
         let opened = open(dir.path(), &ChunkStore::Disk).await.unwrap();
-        let mut tx = crate::store::Store::begin_write(&opened.store, None)
+        let mut tx = crate::store::AccountStore::write_accounts(&opened.store)
             .await
             .unwrap();
-        crate::store::StoreTx::insert_namespace(
+        crate::store::AccountTx::insert_namespace(
             &mut tx,
             klenba_core::NamespaceId::from_bytes([1; 16]),
             klenba_core::UserId::from_bytes([1; 16]),
@@ -273,9 +274,8 @@ mod tests {
 
     async fn store_a_chunk(data: &DataDir) {
         let (_, ns) = crate::store::conformance::user_with_namespace(&data.store, 1).await;
-        let mut tx = data.store.begin_write(Some(ns)).await.unwrap();
+        let mut tx = data.store.write_namespace(ns).await.unwrap();
         tx.insert_chunk(
-            ns,
             klenba_core::ChunkId::from_bytes([1; 32]),
             10,
             0,

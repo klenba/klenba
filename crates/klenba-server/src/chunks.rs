@@ -1,43 +1,23 @@
-//! Chunk upload, download and cleanup. Which chunks exist, and under which names, is
-//! decided in the database; the blob store only holds bytes. Every write has its own
-//! name, so bytes are stored and removed without the namespace write lock, and a chunk
-//! row never points at bytes another write could replace.
+//! Moving chunk bytes in and out, and keeping every namespace tidy. An upload stores the
+//! bytes, then has the namespace record them against the owner's quota; a download asks
+//! the namespace where the bytes are. Bytes are stored and read here, outside every lock,
+//! under names no other write uses; the namespace decides which chunks exist.
 
 use klenba_core::envelope;
 use klenba_core::{ChunkId, NamespaceId};
 use klenba_protocol::ErrorCode;
 use klenba_protocol::limits::MAX_CHUNK_BODY;
 
-use crate::blob::{BlobName, BlobStore};
+use crate::accounts;
+use crate::blob::BlobStore;
 use crate::error::{ApiError, ApiResult};
-use crate::store::{Store, StoreTx, UserRow};
-use crate::sync::require_mounted;
+use crate::http::AppState;
+use crate::namespace::{QuotaLimit, RecordOutcome, discard};
 
-/// Chunks nothing references are removed this long after upload.
-pub const UNCOMMITTED_TTL_SECS: i64 = 24 * 60 * 60;
-
-pub async fn missing<S: Store>(
-    store: &S,
-    user: &UserRow,
-    namespace: NamespaceId,
-    ids: &[ChunkId],
-) -> ApiResult<Vec<ChunkId>> {
-    let mut tx = store.begin_read().await?;
-    require_mounted(&mut tx, user, namespace).await?;
-    let stored = tx.chunk_sizes(namespace, ids).await?;
-    let mut missing: Vec<ChunkId> = ids
-        .iter()
-        .filter(|id| !stored.contains_key(id))
-        .copied()
-        .collect();
-    missing.dedup();
-    Ok(missing)
-}
-
-pub async fn upload<S: Store, B: BlobStore>(
-    store: &S,
-    blobs: &B,
-    user: &UserRow,
+/// Stores a chunk's bytes and records them in `namespace`. Storing a chunk that is
+/// already stored changes nothing.
+pub async fn upload(
+    state: &AppState,
     namespace: NamespaceId,
     id: ChunkId,
     body: Vec<u8>,
@@ -48,137 +28,89 @@ pub async fn upload<S: Store, B: BlobStore>(
     }
     envelope::parse_header(&body)
         .map_err(|e| ApiError::malformed(format!("not a chunk envelope: {e}")))?;
-    {
-        let mut tx = store.begin_read().await?;
-        require_mounted(&mut tx, user, namespace).await?;
-        if !tx.chunk_sizes(namespace, &[id]).await?.is_empty() {
-            return Ok(()); // Write-once: already stored.
-        }
+    let ns = state.namespace(namespace);
+    if ns.missing(&[id]).await?.is_empty() {
+        return Ok(()); // Write-once: already stored.
     }
 
     // The slow part, with no lock held: the name is this write's alone.
     let size = body.len() as u64;
-    let name = blobs.put(namespace, id, body).await?;
+    let name = state.blobs.put(namespace, id, body).await?;
 
     let recorded = async {
-        let mut tx = store.begin_write(Some(namespace)).await?;
-        if !tx.chunk_sizes(namespace, &[id]).await?.is_empty() {
-            return Ok(false); // Another upload of the same chunk won the race.
-        }
-        let owner = tx
-            .namespace_owner(namespace)
-            .await?
-            .ok_or_else(ApiError::not_found)?;
-        let quota = tx.user(owner).await?.and_then(|u| u.quota_bytes);
-        if let Some(quota) = quota
-            && tx.user_usage(owner).await? + size > quota
-        {
-            return Err(ApiError::new(
-                ErrorCode::OverQuota,
-                "this upload would exceed the storage quota",
-            ));
-        }
-        tx.insert_chunk(namespace, id, size, now, &name).await?;
-        tx.add_usage(namespace, size as i64).await?;
-        tx.commit().await?;
-        Ok(true)
+        let quota = quota_for(state, namespace).await?;
+        ns.record_chunk(id, size, &name, now, quota).await
     }
     .await;
     match recorded {
-        Ok(true) => Ok(()),
-        Ok(false) => {
-            discard(blobs, namespace, id, &name).await;
+        Ok(RecordOutcome::Recorded) => Ok(()),
+        Ok(RecordOutcome::AlreadyStored) => {
+            // Another upload of the same chunk won the race.
+            discard(&state.blobs, namespace, id, &name).await;
             Ok(())
         }
+        Ok(RecordOutcome::OverQuota) => {
+            discard(&state.blobs, namespace, id, &name).await;
+            Err(ApiError::new(
+                ErrorCode::OverQuota,
+                "this upload would exceed the storage quota",
+            ))
+        }
         Err(e) => {
-            discard(blobs, namespace, id, &name).await;
+            discard(&state.blobs, namespace, id, &name).await;
             Err(e)
         }
     }
 }
 
-/// Deletes bytes nothing records. A failure is only logged: the daily sweep removes them.
-async fn discard<B: BlobStore>(blobs: &B, namespace: NamespaceId, id: ChunkId, name: &BlobName) {
-    if let Err(e) = blobs.delete(namespace, id, name).await {
-        tracing::warn!("could not remove chunk {id}'s unrecorded bytes ({e}); the sweep will");
+/// The quota an upload to `namespace` counts against: its owner's, with the usage of the
+/// owner's other namespaces. None when the owner has no quota.
+async fn quota_for(state: &AppState, namespace: NamespaceId) -> ApiResult<Option<QuotaLimit>> {
+    let Some(owner) = accounts::namespace_quota(&state.store, namespace).await? else {
+        return Ok(None);
+    };
+    let mut used_elsewhere = 0;
+    for other in owner.other_namespaces {
+        used_elsewhere += state.namespace(other).usage().await?;
     }
+    Ok(Some(QuotaLimit {
+        quota: owner.quota,
+        used_elsewhere,
+    }))
 }
 
-pub async fn download<S: Store, B: BlobStore>(
-    store: &S,
-    blobs: &B,
-    user: &UserRow,
-    namespace: NamespaceId,
-    id: ChunkId,
-) -> ApiResult<Vec<u8>> {
-    let name = {
-        let mut tx = store.begin_read().await?;
-        require_mounted(&mut tx, user, namespace).await?;
-        tx.chunk_name(namespace, id)
-            .await?
-            .ok_or_else(ApiError::not_found)?
-    };
-    blobs.get(namespace, id, &name).await?.ok_or_else(|| {
+/// A stored chunk's bytes.
+pub async fn download(state: &AppState, namespace: NamespaceId, id: ChunkId) -> ApiResult<Vec<u8>> {
+    let name = state
+        .namespace(namespace)
+        .chunk_name(id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    state.blobs.get(namespace, id, &name).await?.ok_or_else(|| {
         tracing::error!("chunk {id} in namespace {namespace} has a row but no bytes");
         ApiError::internal()
     })
 }
 
-/// Removes chunks that no committed revision references and that were stored more than
-/// a day before `now`. Returns how many were removed.
-pub async fn cleanup<S: Store, B: BlobStore>(store: &S, blobs: &B, now: i64) -> ApiResult<usize> {
-    let namespaces = store.begin_read().await?.namespaces().await?;
+/// Removes, in every namespace, the chunks no committed revision references that were
+/// stored more than a day before `now`. Returns how many.
+pub async fn cleanup(state: &AppState, now: i64) -> ApiResult<usize> {
     let mut removed = 0;
-    for namespace in namespaces {
-        let stale = {
-            let mut tx = store.begin_write(Some(namespace)).await?;
-            let stale = tx
-                .unreferenced_chunks(namespace, now - UNCOMMITTED_TTL_SECS)
-                .await?;
-            if stale.is_empty() {
-                continue;
-            }
-            let mut freed = 0i64;
-            for (id, size, _) in &stale {
-                tx.delete_chunk(namespace, *id).await?;
-                freed += *size as i64;
-            }
-            tx.add_usage(namespace, -freed).await?;
-            tx.commit().await?;
-            stale
-        };
-        // Without the lock: a new upload of the same chunk writes under a new name, so
-        // these bytes can never be the ones a row points at again.
-        for (id, _, name) in &stale {
-            discard(blobs, namespace, *id, name).await;
-        }
-        removed += stale.len();
+    for namespace in accounts::namespaces(&state.store).await? {
+        removed += state.namespace(namespace).cleanup(now).await?;
     }
     Ok(removed)
 }
 
-/// Bytes are leftovers when no chunk records them and they are this old.
-pub const LEFTOVER_AGE_SECS: i64 = 24 * 60 * 60;
-
-/// Removes bytes that no chunk records and that were stored more than a day before `now`
-/// (an upload interrupted between storing and recording, or a removal that failed), and
-/// the remains of interrupted writes. Returns how many.
-pub async fn sweep<S: Store, B: BlobStore>(store: &S, blobs: &B, now: i64) -> ApiResult<usize> {
-    let cutoff = now - LEFTOVER_AGE_SECS;
-    let mut removed = blobs.remove_interrupted(cutoff).await?;
-    for blob in blobs.list().await? {
-        if blob.stored_at >= cutoff {
-            continue;
-        }
-        let recorded = store
-            .begin_read()
-            .await?
-            .chunk_name(blob.namespace, blob.id)
-            .await?;
-        if recorded.as_ref() != Some(&blob.name) {
-            blobs.delete(blob.namespace, blob.id, &blob.name).await?;
-            removed += 1;
-        }
+/// Removes, in every namespace, the bytes no chunk records that were stored more than a
+/// day before `now`, and the remains of interrupted writes. Returns how many.
+pub async fn sweep(state: &AppState, now: i64) -> ApiResult<usize> {
+    let mut removed = state
+        .blobs
+        .remove_interrupted(now - crate::namespace::LEFTOVER_AGE_SECS)
+        .await?;
+    for namespace in accounts::namespaces(&state.store).await? {
+        removed += state.namespace(namespace).sweep(now).await?;
     }
     Ok(removed)
 }
@@ -194,8 +126,7 @@ mod tests {
 
     use super::*;
     use crate::blob::{Blobs, DiskBlobStore, S3BlobStore};
-    use crate::notify::LocalNotifier;
-    use crate::store::SqliteStore;
+    use crate::namespace::{LEFTOVER_AGE_SECS, UNCOMMITTED_TTL_SECS};
     use crate::store::conformance::user_with_namespace;
     use crate::store::sqlite::tests::temp_store;
     use crate::testing::TestBucket;
@@ -219,9 +150,8 @@ mod tests {
     }
 
     struct World {
-        store: SqliteStore,
-        blobs: Blobs,
-        user: UserRow,
+        state: AppState,
+        username: String,
         ns: NamespaceId,
         _dir: tempfile::TempDir,
         bucket: Option<TestBucket>,
@@ -229,15 +159,7 @@ mod tests {
 
     async fn world(on_bucket: bool) -> World {
         let (store, dir) = temp_store().await;
-        let (user_id, ns) = user_with_namespace(&store, 1).await;
-        let user = store
-            .begin_read()
-            .await
-            .unwrap()
-            .user(user_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let (_, ns) = user_with_namespace(&store, 1).await;
         let (blobs, bucket) = if on_bucket {
             let bucket = TestBucket::start().await;
             let s3 = S3BlobStore::new(&bucket.settings()).unwrap();
@@ -249,9 +171,8 @@ mod tests {
             )
         };
         World {
-            store,
-            blobs,
-            user,
+            state: AppState::for_tests(store, blobs),
+            username: "user1".into(),
             ns,
             _dir: dir,
             bucket,
@@ -260,22 +181,26 @@ mod tests {
 
     impl World {
         async fn upload(&self, n: u8) -> ApiResult<()> {
-            upload(
-                &self.store,
-                &self.blobs,
-                &self.user,
-                self.ns,
-                chunk(n),
-                body(n),
-                now(),
-            )
-            .await
+            upload(&self.state, self.ns, chunk(n), body(n), now()).await
+        }
+
+        async fn download(&self, n: u8) -> ApiResult<Vec<u8>> {
+            download(&self.state, self.ns, chunk(n)).await
+        }
+
+        async fn missing(&self, n: u8) -> Vec<ChunkId> {
+            self.state
+                .namespace(self.ns)
+                .missing(&[chunk(n)])
+                .await
+                .unwrap()
         }
 
         async fn stored(&self) -> Vec<ChunkId> {
             let mut ids: Vec<ChunkId> = self
+                .state
                 .blobs
-                .list()
+                .list(self.ns)
                 .await
                 .unwrap()
                 .iter()
@@ -312,22 +237,9 @@ mod tests {
 
     async fn upload_and_download(w: World) {
         w.upload(1).await.unwrap();
-        assert!(
-            missing(&w.store, &w.user, w.ns, &[chunk(1)])
-                .await
-                .unwrap()
-                .is_empty(),
-            "not reported missing"
-        );
-        let back = download(&w.store, &w.blobs, &w.user, w.ns, chunk(1))
-            .await
-            .unwrap();
-        assert_eq!(back, body(1), "byte for byte");
-        assert!(
-            download(&w.store, &w.blobs, &w.user, w.ns, chunk(2))
-                .await
-                .is_err()
-        );
+        assert!(w.missing(1).await.is_empty(), "not reported missing");
+        assert_eq!(w.download(1).await.unwrap(), body(1), "byte for byte");
+        assert!(w.download(2).await.is_err());
     }
 
     async fn two_uploads_of_one_chunk(w: World) {
@@ -342,69 +254,110 @@ mod tests {
             racer.await.unwrap().unwrap();
         }
         assert_eq!(w.stored().await, vec![chunk(3)], "one copy of the bytes");
+        assert_eq!(w.download(3).await.unwrap(), body(3));
         assert_eq!(
-            download(&w.store, &w.blobs, &w.user, w.ns, chunk(3))
-                .await
-                .unwrap(),
-            body(3)
+            w.state.namespace(w.ns).usage().await.unwrap(),
+            body(3).len() as u64,
+            "counted once"
         );
     }
 
     async fn over_quota_leaves_nothing(w: World) {
-        let mut tx = w.store.begin_write(None).await.unwrap();
-        tx.set_quota(&w.user.username, Some(5)).await.unwrap();
-        tx.commit().await.unwrap();
-        drop(tx);
-        assert!(w.upload(4).await.is_err());
+        crate::admin::set_quota(&w.state.store, &w.username, Some(5))
+            .await
+            .unwrap();
+        let err = w.upload(4).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::OverQuota);
         assert!(w.stored().await.is_empty(), "its bytes removed");
-        assert_eq!(
-            missing(&w.store, &w.user, w.ns, &[chunk(4)]).await.unwrap(),
-            vec![chunk(4)]
-        );
+        assert_eq!(w.missing(4).await, vec![chunk(4)]);
     }
 
     async fn cleanup_removes_the_bytes(w: World) {
         w.upload(5).await.unwrap();
-        assert_eq!(
-            cleanup(&w.store, &w.blobs, now()).await.unwrap(),
-            0,
-            "too recent"
-        );
+        assert_eq!(cleanup(&w.state, now()).await.unwrap(), 0, "too recent");
         let later = now() + UNCOMMITTED_TTL_SECS + 60;
-        assert_eq!(cleanup(&w.store, &w.blobs, later).await.unwrap(), 1);
+        assert_eq!(cleanup(&w.state, later).await.unwrap(), 1);
         assert!(w.stored().await.is_empty());
     }
 
     async fn leftovers_are_swept_and_recorded_bytes_never(w: World) {
         // A recorded chunk, and bytes an interrupted upload stored but never recorded.
         w.upload(6).await.unwrap();
-        let leftover = w.blobs.put(w.ns, chunk(7), body(7)).await.unwrap();
-        assert_eq!(
-            sweep(&w.store, &w.blobs, now()).await.unwrap(),
-            0,
-            "too young"
-        );
+        let leftover = w.state.blobs.put(w.ns, chunk(7), body(7)).await.unwrap();
+        assert_eq!(sweep(&w.state, now()).await.unwrap(), 0, "too young");
         assert_eq!(w.stored().await, vec![chunk(6), chunk(7)]);
         let later = now() + LEFTOVER_AGE_SECS + 60;
-        assert_eq!(sweep(&w.store, &w.blobs, later).await.unwrap(), 1);
+        assert_eq!(sweep(&w.state, later).await.unwrap(), 1);
         assert_eq!(
             w.stored().await,
             vec![chunk(6)],
             "the recorded chunk's bytes stay"
         );
         assert!(
-            w.blobs
+            w.state
+                .blobs
                 .get(w.ns, chunk(7), &leftover)
                 .await
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(
-            download(&w.store, &w.blobs, &w.user, w.ns, chunk(6))
+        assert_eq!(w.download(6).await.unwrap(), body(6));
+    }
+
+    #[tokio::test]
+    async fn housekeeping_covers_every_namespace() {
+        let (store, dir) = temp_store().await;
+        let (_, a) = user_with_namespace(&store, 1).await;
+        let (_, b) = user_with_namespace(&store, 2).await;
+        let blobs = Blobs::Disk(DiskBlobStore::new(dir.path().join("chunks")));
+        let state = AppState::for_tests(store, blobs);
+        for ns in [a, b] {
+            // One chunk committed, one never, and bytes an interrupted upload left.
+            upload(&state, ns, chunk(1), body(1), now()).await.unwrap();
+            upload(&state, ns, chunk(2), body(2), now()).await.unwrap();
+            state.blobs.put(ns, chunk(3), body(3)).await.unwrap();
+            let op = Op::Create {
+                entry_id: EntryId::random(),
+                parent_id: EntryId::ROOT,
+                kind: EntryKind::File,
+                name_tag: NameTag::from_bytes([1; 32]),
+                encrypted_metadata: vec![1],
+                chunks: vec![ChunkRef {
+                    id: chunk(1),
+                    len: body(1).len() as u32,
+                }],
+            };
+            let results = state
+                .namespace(ns)
+                .commit(DeviceId::from_bytes([1; 16]), &[op], now())
                 .await
-                .unwrap(),
-            body(6)
-        );
+                .unwrap();
+            assert!(matches!(results[0], OpResult::Ok { .. }), "{results:?}");
+        }
+
+        let later = now() + UNCOMMITTED_TTL_SECS.max(LEFTOVER_AGE_SECS) + 60;
+        assert_eq!(cleanup(&state, later).await.unwrap(), 2, "one in each");
+        assert_eq!(sweep(&state, later).await.unwrap(), 2, "one in each");
+        for ns in [a, b] {
+            let listed: Vec<ChunkId> = state
+                .blobs
+                .list(ns)
+                .await
+                .unwrap()
+                .iter()
+                .map(|b| b.id)
+                .collect();
+            assert_eq!(listed, vec![chunk(1)], "only the committed chunk's bytes");
+            assert_eq!(
+                state
+                    .namespace(ns)
+                    .missing(&[chunk(1), chunk(2)])
+                    .await
+                    .unwrap(),
+                vec![chunk(2)]
+            );
+            assert_eq!(download(&state, ns, chunk(1)).await.unwrap(), body(1));
+        }
     }
 
     #[tokio::test]
@@ -413,11 +366,7 @@ mod tests {
         w.upload(8).await.unwrap();
         w.bucket.as_mut().unwrap().stop();
         assert!(w.upload(9).await.is_err());
-        assert_eq!(
-            missing(&w.store, &w.user, w.ns, &[chunk(9)]).await.unwrap(),
-            vec![chunk(9)],
-            "nothing recorded"
-        );
+        assert_eq!(w.missing(9).await, vec![chunk(9)], "nothing recorded");
         // A commit referencing a chunk already stored never touches the bucket.
         let op = Op::Create {
             entry_id: EntryId::random(),
@@ -430,17 +379,12 @@ mod tests {
                 len: body(8).len() as u32,
             }],
         };
-        let results = crate::sync::commit(
-            &w.store,
-            &LocalNotifier::default(),
-            &w.user,
-            DeviceId::from_bytes([1; 16]),
-            w.ns,
-            &[op],
-            now(),
-        )
-        .await
-        .unwrap();
+        let results = w
+            .state
+            .namespace(w.ns)
+            .commit(DeviceId::from_bytes([1; 16]), &[op], now())
+            .await
+            .unwrap();
         assert!(matches!(results[0], OpResult::Ok { .. }), "{results:?}");
     }
 }
