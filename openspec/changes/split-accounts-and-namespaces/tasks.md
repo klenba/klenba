@@ -59,9 +59,15 @@
 ## 6. End to end
 
 - [x] 6.1 Verify the whole workspace passes on all three CI jobs (check, image, macOS). Confirm no file under `migrations/` changed and no protocol type changed.
-- [ ] 6.2 On the owner's server: deploy the new image over the existing data and check:
+- [x] 6.2 On the owner's server: deploy the new image over the existing data and check:
   - `klenba status` on Omarchy is idle;
   - a new file syncs to a second computer, and a deleted one comes back with restore;
   - `admin users` shows the same usage as before the upgrade.
 
   Record the results here.
+  - 2026-10-01: the server on 192.168.1.116 rebuilt from `8d4a993` and started over its existing data volume, with the old image kept as `klenba-server:before-split`. It started and listened as before.
+  - `admin users` before and after: `yuritomanek  active  1.2 GiB of unlimited, 1 device`, identical.
+  - On Omarchy, `klenba status` was idle and showed 1.2 GiB, now summed over the namespaces the account owns.
+  - A new 2.9 MiB file uploaded from Omarchy. A temporary second computer (`KLENBA_HOME=~/klenba-check`) then synced the whole folder: 149 files in 25.4 s (23.8 s before this change), all identical to Omarchy's by SHA-256.
+  - The file was deleted on Omarchy and was then deleted on the second computer. `klenba restore` brought it back on Omarchy, and it arrived on the second computer identical by SHA-256.
+  - Afterwards, the temporary computer was signed out and its folder removed, and the test file was deleted.
