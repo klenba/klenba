@@ -94,6 +94,20 @@ mod tests {
         }
     }
 
+    /// Whether the daemon lock is free within a few seconds. The kernel releases it as
+    /// soon as its holder closes it, but on the macOS runner it has once still looked held
+    /// on the very next check, while other tests ran: allow a moment.
+    fn freed_soon(paths: &Paths) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while daemon_running(paths) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
     #[test]
     fn one_daemon_at_a_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -106,7 +120,7 @@ mod tests {
             "a second daemon is refused"
         );
         drop(first);
-        assert!(!daemon_running(&paths));
+        assert!(freed_soon(&paths), "free once the daemon is gone");
         assert!(take_daemon_lock(&paths).unwrap().is_some());
     }
 
