@@ -2,6 +2,10 @@
 //! at every login. A systemd user unit on Linux, a launch agent on macOS. `start` records
 //! what it installed in the data directory, so `stop` (and `logout`) remove exactly that
 //! and never a service some other account on this computer set up.
+//!
+//! On macOS the launch agent runs a copy of klenba inside a small app bundle: macOS
+//! silently keeps a plain program started by launchd off the local network, and only asks
+//! (and lists it in System Settings) for one in a bundle.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +17,9 @@ use crate::sync::folder::folder_of;
 
 pub const UNIT: &str = "klenba.service";
 pub const LABEL: &str = "klenba.daemon";
+/// The app bundle's identifier: the launch agent's label.
+pub const BUNDLE_ID: &str = LABEL;
+const APP: &str = "klenba.app";
 const RECORD: &str = "service.toml";
 
 /// Runs service-manager commands (`systemctl`, `launchctl`, `id`): the real ones, or a
@@ -110,6 +117,13 @@ impl Setup {
     pub fn log_dir(&self) -> PathBuf {
         self.home.join("Library/Logs/klenba")
     }
+
+    /// Where the app bundle goes (macOS).
+    pub fn app_dir(&self) -> PathBuf {
+        self.home
+            .join("Library/Application Support/klenba")
+            .join(APP)
+    }
 }
 
 /// What `klenba start` installed, recorded in the data directory.
@@ -117,6 +131,9 @@ impl Setup {
 pub struct Installed {
     pub platform: Platform,
     pub file: PathBuf,
+    /// The app bundle (macOS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<PathBuf>,
 }
 
 fn record_path(paths: &Paths) -> PathBuf {
@@ -155,6 +172,10 @@ pub fn systemd_unit(setup: &Setup) -> String {
     unit
 }
 
+const PLIST_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+     <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+     <plist version=\"1.0\">\n<dict>\n";
+
 fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -168,11 +189,7 @@ pub fn launch_agent(setup: &Setup, program: &Path, bundle: Option<&str>) -> Stri
     let string = |s: &str| format!("<string>{}</string>", xml(s));
     let log = setup.log_dir().join("daemon.log");
     let err = setup.log_dir().join("daemon.err");
-    let mut plist = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-         <plist version=\"1.0\">\n<dict>\n",
-    );
+    let mut plist = String::from(PLIST_HEADER);
     plist.push_str(&format!("  <key>Label</key>{}\n", string(LABEL)));
     plist.push_str("  <key>ProgramArguments</key>\n  <array>\n");
     for arg in [
@@ -207,6 +224,63 @@ pub fn launch_agent(setup: &Setup, program: &Path, bundle: Option<&str>) -> Stri
     plist
 }
 
+/// The app bundle's `Info.plist`: an identifier for System Settings to list klenba under,
+/// no Dock icon, and the reason macOS shows when it asks for local network access.
+pub fn info_plist() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let mut plist = String::from(PLIST_HEADER);
+    for (key, value) in [
+        ("CFBundleIdentifier", BUNDLE_ID),
+        ("CFBundleName", "klenba"),
+        ("CFBundleExecutable", "klenba"),
+        ("CFBundlePackageType", "APPL"),
+        ("CFBundleInfoDictionaryVersion", "6.0"),
+        ("CFBundleVersion", version),
+        ("CFBundleShortVersionString", version),
+        (
+            "NSLocalNetworkUsageDescription",
+            "klenba keeps your folder in sync with your klenba server, which may be on your local network.",
+        ),
+    ] {
+        plist.push_str(&format!(
+            "  <key>{key}</key><string>{}</string>\n",
+            xml(value)
+        ));
+    }
+    plist.push_str("  <key>LSUIElement</key><true/>\n</dict>\n</plist>\n");
+    plist
+}
+
+/// Builds the app bundle, replacing one already there: a copy of the klenba executable,
+/// its `Info.plist` and an ad-hoc signature. Returns the executable inside it.
+pub fn build_app(setup: &Setup, runner: &mut dyn Runner) -> Result<PathBuf> {
+    let app = setup.app_dir();
+    // Built beside the old one, which is replaced only once the new one is complete.
+    let building = app.with_file_name(format!("{APP}.new"));
+    remove_dir(&building)?;
+    write_file(&building.join("Contents/Info.plist"), &info_plist())?;
+    let exe = building.join("Contents/MacOS/klenba");
+    std::fs::create_dir_all(building.join("Contents/MacOS"))
+        .and_then(|()| std::fs::copy(&setup.exe, &exe))
+        .map_err(|e| {
+            Error::other(format!(
+                "cannot copy {} into {}: {e}",
+                setup.exe.display(),
+                building.display()
+            ))
+        })?;
+    runner
+        .run(
+            "codesign",
+            &["--force", "--sign", "-", &building.to_string_lossy()],
+        )
+        .map_err(|e| failed("codesign", e))?;
+    remove_dir(&app)?;
+    std::fs::rename(&building, &app)
+        .map_err(|e| Error::other(format!("cannot move {}: {e}", building.display())))?;
+    Ok(app.join("Contents/MacOS/klenba"))
+}
+
 fn write_file(path: &Path, contents: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
@@ -226,6 +300,7 @@ pub fn start(paths: &Paths, setup: &Setup, runner: &mut dyn Runner) -> Result<St
     let config = config::require(paths)?;
     let folder = folder_of(&config)?;
     let file = setup.service_file();
+    let mut app = None;
     match setup.platform {
         Platform::Linux => {
             runner.run("systemctl", &["--user", "show-environment"]).map_err(|_| {
@@ -251,10 +326,12 @@ pub fn start(paths: &Paths, setup: &Setup, runner: &mut dyn Runner) -> Result<St
             std::fs::create_dir_all(setup.log_dir()).map_err(|e| {
                 Error::other(format!("cannot create {}: {e}", setup.log_dir().display()))
             })?;
-            write_file(&file, &launch_agent(setup, &setup.exe, None))?;
             let domain = format!("gui/{uid}");
-            // Replacing: a service already loaded is taken out first.
+            // Replacing: a service already loaded is taken out first, before its program is.
             let _ = runner.run("launchctl", &["bootout", &format!("{domain}/{LABEL}")]);
+            let program = build_app(setup, runner)?;
+            write_file(&file, &launch_agent(setup, &program, Some(BUNDLE_ID)))?;
+            app = Some(setup.app_dir());
             runner
                 .run(
                     "launchctl",
@@ -266,6 +343,7 @@ pub fn start(paths: &Paths, setup: &Setup, runner: &mut dyn Runner) -> Result<St
     let record = Installed {
         platform: setup.platform,
         file,
+        app,
     };
     write_file(
         &record_path(paths),
@@ -294,6 +372,9 @@ pub fn stop(paths: &Paths, runner: &mut dyn Runner) -> Result<String> {
                 let _ = runner.run("launchctl", &["bootout", &format!("gui/{uid}/{LABEL}")]);
             }
             remove(&installed.file)?;
+            if let Some(app) = installed.app.as_deref().filter(|a| a.ends_with(APP)) {
+                remove_dir(app)?;
+            }
         }
     }
     remove(&record_path(paths))?;
@@ -302,6 +383,16 @@ pub fn stop(paths: &Paths, runner: &mut dyn Runner) -> Result<String> {
 
 fn remove(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::other(format!(
+            "cannot remove {}: {e}",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn remove_dir(path: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Error::other(format!(
             "cannot remove {}: {e}",
             path.display()

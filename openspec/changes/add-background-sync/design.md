@@ -107,18 +107,24 @@ A stale file from a daemon that died is ignored, because the lock tells whether 
 
 Alternative considered: documenting unit files for people to install by hand. It is easy to get the paths, the environment or the bundle subtly wrong (D7), so klenba does it.
 
-### D7. macOS local network access: test first, bundle if needed
+### D7. macOS local network access: an app bundle
 
-The first task is a test on the project owner's Mac: a daemon started by a plain launch agent, pointed at a server on the LAN. The question is whether macOS asks for local network access, or lists klenba under Privacy & Security → Local Network.
+Tested first (task 1.1), on the project owner's Mac, with a server address on the LAN:
 
-- **If it does**, nothing more is needed beyond documenting the prompt.
-- **If it doesn't** (the CI runner's experience), `klenba start` builds a minimal bundle at `~/Library/Application Support/klenba/klenba.app`:
-  - `Contents/MacOS/klenba`: a copy of the current executable;
-  - `Contents/Info.plist`: a bundle identifier, `LSUIElement` (no Dock icon) and `NSLocalNetworkUsageDescription`, which macOS shows when it asks;
-  - an ad-hoc signature (`codesign -s -`);
-  - the launch agent runs the executable inside the bundle, with `AssociatedBundleIdentifiers` set so System Settings attributes it correctly.
+- **From Terminal**, the `klenba` binary reached the server.
+- **Run by a plain launch agent** in the `gui/<uid>` domain, the same binary failed every minute with "cannot reach the server".
+- **No prompt appeared**, and klenba never showed up under Privacy & Security → Local Network.
 
-Either way, the daemon recognises the symptom and says what to do: "no route to host" to a private address while the Mac otherwise has network. The status becomes "macOS is blocking local network access: allow klenba in System Settings → Privacy & Security → Local Network".
+macOS silently keeps an unbundled program started by launchd off the local network, and gives the user no way to allow it. So on macOS, `klenba start` builds a minimal bundle at `~/Library/Application Support/klenba/klenba.app`:
+
+- `Contents/MacOS/klenba`: a copy of the current executable;
+- `Contents/Info.plist`: a bundle identifier (`klenba.daemon`, the launch agent's label), `LSUIElement` (no Dock icon) and `NSLocalNetworkUsageDescription`, which macOS shows when it asks;
+- an ad-hoc signature (`codesign --force --sign -`);
+- the launch agent runs the executable inside the bundle, with `AssociatedBundleIdentifiers` set so System Settings attributes it correctly.
+
+The bundle is built beside the old one and swapped in only when complete, after the running agent is taken out. `klenba stop` removes it with the launch agent. Because the bundle holds a copy, `klenba start` has to run again after klenba is updated, and a new ad-hoc signature may make macOS ask again; the documentation says both.
+
+The daemon also recognises the symptom and says what to do: "no route to host" to a private address while the Mac otherwise has network. The status becomes "macOS is blocking local network access: allow klenba in System Settings → Privacy & Security → Local Network". The manual check in task 4.3 confirms both the prompt and this status on the Mac.
 
 ### D8. Logs
 

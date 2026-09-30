@@ -2,7 +2,7 @@
 
 ## 1. macOS local network test
 
-- [ ] 1.1 On the project owner's Mac, load a plain launch agent (`~/Library/LaunchAgents`, `gui/<uid>` domain) that runs `klenba sync` every minute against the server over the LAN, and record whether macOS prompts, lists klenba under Privacy & Security → Local Network, or fails with "no route to host"; verify the outcome, and whether the `klenba.app` bundle (task 4.3) is needed, is written into design D7
+- [x] 1.1 On the project owner's Mac, load a plain launch agent (`~/Library/LaunchAgents`, `gui/<uid>` domain) that runs `klenba sync` every minute against the server over the LAN, and record whether macOS prompts, lists klenba under Privacy & Security → Local Network, or fails with "no route to host"; verify the outcome, and whether the `klenba.app` bundle (task 4.3) is needed, is written into design D7
 
 ## 2. Foundations
 
@@ -29,5 +29,5 @@
 ## 5. Documentation and end to end
 
 - [x] 5.1 Add running in the background to `docs/client.md`: `klenba start` and `klenba stop`, what `klenba status` shows and how to clear each pause, where the logs are, macOS local network access, `loginctl enable-linger` for headless Linux, and running `klenba start` again after the klenba binary moves; verify the documentation test finds every command in `klenba --help`
-- [ ] 5.2 Add binary tests: `klenba daemon` on one `KLENBA_HOME` picks up a change synced by `klenba sync` from another, and a second `klenba daemon` refuses to start; verify they pass under `cargo test --workspace` on both CI jobs
+- [x] 5.2 Add binary tests: `klenba daemon` on one `KLENBA_HOME` picks up a change synced by `klenba sync` from another, and a second `klenba daemon` refuses to start; verify they pass under `cargo test --workspace` on both CI jobs
 - [ ] 5.3 Check on real machines, with results recorded in the change: on Linux, `klenba start`, changes both ways, surviving a log out and back in, `klenba stop`; on the Mac, the same plus local network access, sleep and wake, and moving between networks; verify each item is observed working

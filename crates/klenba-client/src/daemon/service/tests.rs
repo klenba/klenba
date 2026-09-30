@@ -201,11 +201,23 @@ fn not_signed_in() {
     assert!(!setup(&w, Platform::Linux).service_file().exists());
 }
 
+/// A macOS setup whose executable is a real file, for the bundle to copy.
+fn mac_setup(w: &World, contents: &str) -> Setup {
+    let exe = w.home.join("bin/klenba");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, contents).unwrap();
+    Setup {
+        exe,
+        ..setup(w, Platform::MacOs)
+    }
+}
+
 #[test]
 fn start_and_stop_on_macos() {
     let w = world(true);
-    let s = setup(&w, Platform::MacOs);
+    let s = mac_setup(&w, "klenba 1.0");
     let plist = w.home.join("Library/LaunchAgents/klenba.daemon.plist");
+    let app = w.home.join("Library/Application Support/klenba/klenba.app");
     // Nothing loaded yet: taking it out first fails, which is fine.
     let mut fake = Fake {
         failing: vec!["launchctl bootout"],
@@ -217,14 +229,32 @@ fn start_and_stop_on_macos() {
         vec![
             "id -u".to_owned(),
             "launchctl bootout gui/501/klenba.daemon".to_owned(),
+            format!(
+                "codesign --force --sign - {}",
+                app.with_file_name("klenba.app.new").display()
+            ),
             format!("launchctl bootstrap gui/501 {}", plist.display()),
         ]
     );
+    let program = app.join("Contents/MacOS/klenba");
     assert_eq!(
         std::fs::read_to_string(&plist).unwrap(),
-        launch_agent(&s, &s.exe, None)
+        launch_agent(&s, &program, Some("klenba.daemon")),
+        "the launch agent runs the copy inside the bundle"
+    );
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "klenba 1.0");
+    assert_eq!(
+        std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap(),
+        info_plist()
     );
     assert!(w.home.join("Library/Logs/klenba").is_dir());
+    assert_eq!(installed(&w.paths).unwrap().app, Some(app.clone()));
+
+    // Again, after klenba was updated: the bundle is rebuilt with the new program.
+    let s = mac_setup(&w, "klenba 1.1");
+    start(&w.paths, &s, &mut Fake::default()).unwrap();
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "klenba 1.1");
+    assert!(!app.with_file_name("klenba.app.new").exists());
 
     let mut fake = Fake::default();
     stop(&w.paths, &mut fake).unwrap();
@@ -232,5 +262,86 @@ fn start_and_stop_on_macos() {
         fake.ran,
         vec!["id -u", "launchctl bootout gui/501/klenba.daemon"]
     );
-    assert!(!plist.exists());
+    assert!(!plist.exists() && !app.exists());
+    assert!(
+        app.parent().unwrap().is_dir(),
+        "only the bundle is removed from its folder"
+    );
+}
+
+#[test]
+fn a_failed_signature_leaves_nothing_loaded() {
+    let w = world(true);
+    let s = mac_setup(&w, "klenba 1.0");
+    let mut fake = Fake {
+        failing: vec!["codesign"],
+        ..Fake::default()
+    };
+    let err = start(&w.paths, &s, &mut fake).unwrap_err();
+    assert!(err.to_string().contains("codesign failed"), "{err}");
+    assert!(
+        !fake
+            .ran
+            .iter()
+            .any(|c| c.starts_with("launchctl bootstrap"))
+    );
+    assert!(installed(&w.paths).is_none());
+    assert!(!s.app_dir().exists());
+}
+
+#[test]
+fn the_bundle_info() {
+    let info = info_plist();
+    for part in [
+        "<key>CFBundleIdentifier</key><string>klenba.daemon</string>",
+        "<key>CFBundleExecutable</key><string>klenba</string>",
+        "<key>CFBundlePackageType</key><string>APPL</string>",
+        "<key>LSUIElement</key><true/>",
+        "<key>NSLocalNetworkUsageDescription</key><string>klenba keeps your folder in sync",
+    ] {
+        assert!(info.contains(part), "{part} missing from\n{info}");
+    }
+    assert!(info.contains(&format!(
+        "<key>CFBundleVersion</key><string>{}</string>",
+        env!("CARGO_PKG_VERSION")
+    )));
+}
+
+/// The bundle as macOS sees it: a valid property list, a signature that verifies and
+/// names the bundle, and an executable that still runs.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_bundle_is_signed() {
+    use std::process::Command;
+
+    let w = world(true);
+    let s = Setup {
+        exe: PathBuf::from("/usr/bin/true"),
+        ..setup(&w, Platform::MacOs)
+    };
+    let program = build_app(&s, &mut System).unwrap();
+    let app = s.app_dir();
+    let lint = Command::new("plutil")
+        .arg("-lint")
+        .arg(app.join("Contents/Info.plist"))
+        .output()
+        .unwrap();
+    assert!(lint.status.success(), "{lint:?}");
+    let verify = Command::new("codesign")
+        .args(["--verify", "--strict", "--verbose"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{verify:?}");
+    let shown = Command::new("codesign")
+        .arg("-dv")
+        .arg(&app)
+        .output()
+        .unwrap();
+    let details = String::from_utf8_lossy(&shown.stderr);
+    assert!(
+        details.contains("Identifier=klenba.daemon") && details.contains("Info.plist entries="),
+        "{details}"
+    );
+    assert!(Command::new(&program).status().unwrap().success());
 }

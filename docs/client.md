@@ -216,10 +216,13 @@ are in the journal (`journalctl --user -u klenba`); on macOS, in
 
 ### macOS: local network access
 
+macOS keeps programs running in the background off your local network until you allow
+them, and it only asks apps. So on macOS, `klenba start` puts a copy of klenba in a small
+app, `~/Library/Application Support/klenba/klenba.app`, and the background sync runs that.
+
 If your server is on your home network, macOS asks whether klenba may find devices on
 your local network. Allow it; you can change it later in System Settings, Privacy &
-Security, Local Network. While it isn't allowed, `klenba status` says so. macOS may ask
-again after klenba is updated.
+Security, Local Network. While it isn't allowed, `klenba status` says so.
 
 ### A server with nobody logged in
 
@@ -235,6 +238,9 @@ loginctl enable-linger
 The background service runs the klenba program from where it was when you ran
 `klenba start`. If you move it, or your package manager installs it somewhere else, run
 `klenba start` again.
+
+On macOS it runs its own copy, so run `klenba start` again after every update too. macOS
+may then ask for local network access again.
 
 ## Status and signing out
 
