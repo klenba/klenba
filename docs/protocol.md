@@ -175,6 +175,24 @@ changed after `cursor`, in the order it changed, including deleted entries:
 entries. Start with `since=0`; pass the returned `cursor` next time; keep going while
 `more` is true. `limit` defaults to, and is capped at, 1000.
 
+### `GET /v1/namespaces/{ns}/revisions?since={cursor}&limit={n}`
+
+Returns `{"revisions", "cursor", "more"}`: every revision saved after `cursor`, in the
+order it was saved. Unlike the changes feed, this includes superseded revisions and the
+revisions of deleted entries, so a client can show earlier versions and put them back:
+
+```json
+{"entry_id", "rev", "seq", "parent_id", "kind", "name_tag", "deleted",
+ "encrypted_metadata", "chunks": [{"id", "len"}], "created_at", "device_id"}
+```
+
+`seq` is the sequence value of the operation that saved the revision. `created_at` is
+when, in Unix seconds, and `device_id` is the device that saved it, or null when the
+server does not know. `encrypted_metadata` and `chunks` are empty for the revision that
+deleted an entry; the revision before it still has them. Paging works as for the changes
+feed: start with `since=0`, pass the returned `cursor` next time, keep going while `more`
+is true. `limit` defaults to, and is capped at, 1000.
+
 ### Commit
 
 `POST /v1/namespaces/{ns}/commit` with `{"ops": [...]}` applies up to 1000 operations,

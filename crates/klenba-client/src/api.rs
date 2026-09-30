@@ -278,6 +278,19 @@ impl Client {
         Self::json(self.request(Method::GET, &path)).await
     }
 
+    pub async fn revisions(
+        &self,
+        namespace: NamespaceId,
+        since: u64,
+        limit: Option<u32>,
+    ) -> ApiResult<RevisionsResponse> {
+        let mut path = Self::ns_path(namespace, &format!("/revisions?since={since}"));
+        if let Some(limit) = limit {
+            path.push_str(&format!("&limit={limit}"));
+        }
+        Self::json(self.request(Method::GET, &path)).await
+    }
+
     pub async fn commit(&self, namespace: NamespaceId, ops: Vec<Op>) -> ApiResult<Vec<OpResult>> {
         let path = Self::ns_path(namespace, "/commit");
         Self::json::<CommitResponse>(self.post(&path, &CommitRequest { ops }))

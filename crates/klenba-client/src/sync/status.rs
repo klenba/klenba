@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::account::format_time;
 use crate::config::Paths;
 use crate::error::{Error, Result};
+use crate::time::format_time;
 
 pub const STATUS_FILE: &str = "status.json";
 

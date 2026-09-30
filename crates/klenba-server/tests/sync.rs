@@ -258,6 +258,10 @@ async fn chunks_are_per_namespace_and_other_namespaces_are_forbidden() {
         403
     );
     assert_eq!(
+        status(&alice.client.revisions(bob_ns, 0, None).await.unwrap_err()),
+        403
+    );
+    assert_eq!(
         status(&alice.client.commit(bob_ns, vec![]).await.unwrap_err()),
         403
     );
@@ -266,6 +270,116 @@ async fn chunks_are_per_namespace_and_other_namespaces_are_forbidden() {
         status(&alice.client.wait(cursors, Some(1)).await.unwrap_err()),
         403
     );
+}
+
+// ---- The revision feed over HTTP ------------------------------------------------------------
+
+#[tokio::test]
+async fn every_revision_over_http() {
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    let ns = bob.namespace_id;
+    let v1 = bob.encrypt_file(&pseudo_random(1_000_000, 6));
+    for (id, e) in &v1 {
+        bob.client.upload_chunk(ns, *id, e.clone()).await.unwrap();
+    }
+    let entry = EntryId::random();
+    bob.client
+        .commit(ns, vec![file_op(entry, 1, &v1)])
+        .await
+        .unwrap();
+    let update = Op::Update {
+        entry_id: entry,
+        base_rev: 1,
+        kind: EntryKind::File,
+        encrypted_metadata: vec![4],
+        chunks: vec![],
+    };
+    let delete = Op::Delete {
+        entry_id: entry,
+        base_rev: 2,
+    };
+    bob.client.commit(ns, vec![update, delete]).await.unwrap();
+
+    // Another device sees every version, the deleted file's first one whole.
+    let desktop = server.login(&bob, "desktop").await;
+    let feed = desktop.revisions(ns, 0, None).await.unwrap();
+    assert_eq!((feed.cursor, feed.more), (3, false));
+    assert_eq!(
+        feed.revisions
+            .iter()
+            .map(|r| (r.entry_id, r.rev, r.seq, r.deleted))
+            .collect::<Vec<_>>(),
+        vec![
+            (entry, 1, 1, false),
+            (entry, 2, 2, false),
+            (entry, 3, 3, true)
+        ]
+    );
+    let first = &feed.revisions[0];
+    assert_eq!(
+        first.chunks.iter().map(|c| c.id).collect::<Vec<_>>(),
+        v1.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    assert!(!first.encrypted_metadata.is_empty());
+    assert_eq!(feed.revisions[1].encrypted_metadata, vec![4]);
+    assert!(feed.revisions[2].encrypted_metadata.is_empty());
+    assert!(
+        feed.revisions
+            .iter()
+            .all(|r| r.device_id == Some(bob.session.device_id) && r.created_at > 0)
+    );
+
+    // One at a time, then nothing new.
+    let mut seqs = Vec::new();
+    let mut since = 0;
+    loop {
+        let page = desktop.revisions(ns, since, Some(1)).await.unwrap();
+        seqs.extend(page.revisions.iter().map(|r| r.seq));
+        since = page.cursor;
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(seqs, vec![1, 2, 3]);
+    let nothing = desktop.revisions(ns, 3, None).await.unwrap();
+    assert!(nothing.revisions.is_empty() && !nothing.more);
+    assert_eq!(nothing.cursor, 3);
+}
+
+#[tokio::test]
+async fn revisions_come_in_pages_of_a_thousand() {
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    let ns = bob.namespace_id;
+    for batch in 0..3u32 {
+        let ops = (0..if batch < 2 { 1000 } else { 500 })
+            .map(|i: u32| {
+                let mut name = [0u8; 32];
+                name[..4].copy_from_slice(&(batch * 1000 + i).to_be_bytes());
+                Op::Create {
+                    entry_id: EntryId::random(),
+                    parent_id: EntryId::ROOT,
+                    kind: EntryKind::Dir,
+                    name_tag: NameTag::from_bytes(name),
+                    encrypted_metadata: vec![1],
+                    chunks: vec![],
+                }
+            })
+            .collect();
+        bob.client.commit(ns, ops).await.unwrap();
+    }
+    let mut pages = Vec::new();
+    let mut since = 0;
+    loop {
+        let page = bob.client.revisions(ns, since, None).await.unwrap();
+        pages.push((page.revisions.len(), page.more));
+        since = page.cursor;
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(pages, vec![(1000, true), (1000, true), (500, false)]);
 }
 
 // ---- 8.4 Commit and changes over HTTP -------------------------------------------------------

@@ -192,18 +192,41 @@ impl Syncer {
         &self.folder
     }
 
+    pub fn keys(&self) -> &NamespaceKeys {
+        &self.keys
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
     /// Where the changes feed was last read up to.
     pub async fn cursor(&self) -> Result<u64> {
         self.state.cursor().await
     }
 
-    /// One run: recover, pull, scan, plan, guard, apply, report. Waits first for any other
-    /// run on this computer (the daemon's, or another `klenba sync`) to finish.
-    pub async fn run(&self, options: &Options, prompt: &mut (dyn Prompt + Send)) -> Result<Report> {
-        let _turn = lock::take_sync_lock(&self.paths, &mut || {
+    /// Waits for any other run on this computer (the daemon's, or another `klenba sync`)
+    /// to finish, and keeps others out until the turn is dropped.
+    pub async fn turn(&self, prompt: &mut (dyn Prompt + Send)) -> Result<lock::Held> {
+        lock::take_sync_lock(&self.paths, &mut || {
             prompt.say("Waiting for the background sync to finish...");
         })
-        .await?;
+        .await
+    }
+
+    /// One run: recover, pull, scan, plan, guard, apply, report, in its own turn.
+    pub async fn run(&self, options: &Options, prompt: &mut (dyn Prompt + Send)) -> Result<Report> {
+        let turn = self.turn(prompt).await?;
+        self.run_in_turn(&turn, options, prompt).await
+    }
+
+    /// One run, in a turn already taken, so several runs and other work can share it.
+    pub async fn run_in_turn(
+        &self,
+        _turn: &lock::Held,
+        options: &Options,
+        prompt: &mut (dyn Prompt + Send),
+    ) -> Result<Report> {
         let device = &self.session.config.device_name;
         let mut report = run(
             &self.session,

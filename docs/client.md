@@ -161,6 +161,64 @@ Names are compared the way macOS compares them: `Report.pdf` and `report.pdf` ar
 name. Two files whose names differ only in case, which Linux allows, sync as one file and
 a conflicted copy.
 
+## Getting files back
+
+The server keeps every version of every file, including files you deleted, and klenba can
+show them and put them back. Give it a path inside your klenba folder, absolute or relative
+to where you are; it doesn't need to exist any more.
+
+```sh
+klenba history ~/Klenba/docs/report.pdf
+```
+
+lists a file's versions, newest first: its number, when it was saved in your local time,
+which computer saved it, and its size. Renames and the deletion show between them. For a
+folder, it lists what changed inside it, and when:
+
+```sh
+klenba history ~/Klenba/Photos
+```
+
+```text
+Changes in Photos, newest first:
+  2026-09-30 13:34  omarchy  deleted 212 files
+  2026-09-29 18:40  macbook  added 12 files, changed 3 files
+```
+
+Without a path it shows your whole folder. It shows the latest 20 lines; add `--all` for
+everything.
+
+To put something back:
+
+```sh
+klenba restore ~/Klenba/docs/report.pdf --version 2
+klenba restore ~/Klenba/docs/old-notes.txt
+klenba restore ~/Klenba/Photos --at "2026-09-30 13:34"
+```
+
+- `--version N` puts a file back to version N from `klenba history`.
+- With nothing else, a file that was deleted comes back as its last version.
+- `--at` puts a file, or a folder with everything in it, back as it was just before that
+  time. A time copied from `klenba history` gives you the folder just before that change:
+  the example above brings the 212 photos back.
+
+A restore never deletes or moves anything. Where a file is now, the old content goes back
+in its place, and what it replaces stays in the history, so you can restore that too.
+What is missing comes back, and anything added since is left alone. A file moved elsewhere
+since comes back as a copy at its old place.
+
+A restore always shows what it will do and asks first. In a script, add `--yes`:
+
+```sh
+klenba restore ~/Klenba/Photos --at "2026-09-30 13:34" --yes
+```
+
+It syncs before and after, so changes not yet synced are saved as versions first, and your
+folder shows the result when it finishes. Your other computers get it with their next sync.
+Nothing is uploaded again: the old content is still on the server. klenba never removes old
+versions, so history goes back to the start. A server from before history existed says it
+needs updating.
+
 ## Running in the background
 
 `klenba sync` syncs once. To keep your folder in sync all the time, let klenba run in the

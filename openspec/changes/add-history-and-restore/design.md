@@ -46,7 +46,7 @@ The server hands over revisions; the client decrypts them and answers every ques
 
 ### D3. The local copy of the history
 
-- **Where:** a state database migration adds `history` (one row per revision: entry, revision, sequence value, parent, kind, deleted, decrypted name, size, modification time, executable bit, time saved, device) and `history_chunks`. `meta` gains `history_cursor`.
+- **Where:** a state database migration adds `history`, one row per revision: entry, revision, sequence value, parent, kind, whether it is live, deleted or unreadable, the decrypted name, size, modification time and executable bit, the chunk list (stored with the row, as the `remote` and `synced` tables store theirs), time saved and device. `meta` gains `history_cursor`.
 - **When:** `history` and `restore` fetch everything past the cursor, then answer from the database. The first fetch downloads every revision's metadata once; later ones only what is new.
 - **Unreadable metadata:** a revision whose metadata cannot be opened (another key, damage) is kept and marked unreadable, like `remote.unreadable`. It appears in listings as unreadable and is never restored.
 - **Logout** deletes it with the rest of the state database.
@@ -82,7 +82,7 @@ The restore target is the state of the path at the chosen point: the file's chos
 | a folder | a file, or the reverse | left alone and reported |
 
 - **Paths only in the current state are never touched.** A file moved away since then is not at its old path now, so it is created there again as a copy, and the moved one stays put.
-- **Old metadata is kept:** the restored file has the name as it was written then, its size, modification time and executable bit.
+- **Old metadata is kept:** the restored file has its size, modification time and executable bit from then, and the name as it was written then. A version from before a rename keeps the name at its path instead: the name in the metadata must match the name tag the server files the entry under.
 - **New entries get derived IDs,** in the same way as the sync engine's `derived_id`: from the old entry, its revision, the purpose "restored" and the namespace cursor the plan was made at. A batch retried after a lost response is recognized by `exists`, while a later restore of the same file gets a fresh ID.
 - **Commits go in batches of at most 1000 operations,** parents before children. A conflict (someone changed the path in between) is reported and the path skipped; running the restore again re-plans against the new state.
 - The planner is a pure function of the history copy, the current state and the target, like the sync planner, and is tested the same way.
@@ -133,5 +133,5 @@ The restore target is the state of the path at the chosen point: the file's chos
 
 ## Open Questions
 
-- How many versions and timeline rows to show by default, and the flag for all of them. This does not change the specs' shape.
+- How many lines `klenba history` shows by default. Settled while building: the latest 20, with `--all` for everything; worth revisiting after real use.
 - Whether grouping the folder timeline by minute and computer reads well on real history, or needs a wider window.

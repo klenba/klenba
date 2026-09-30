@@ -2,26 +2,26 @@
 
 ## 1. Server: the revision feed
 
-- [ ] 1.1 Add a migration giving `revisions` a `seq` column, numbering existing revisions by insertion order within each namespace, checking that each entry's latest revision has the entry's current `seq`, and refusing to start with the database unchanged on a mismatch; make every commit write the operation's `seq` to its revision; verify a migration test that builds a database with the old schema, commits through it, migrates and checks the numbering, and another that corrupts one entry's `seq` and sees the refusal
-- [ ] 1.2 Add the revision feed to the store trait (revisions after a sequence value, in order, with chunks, time and device, paged); verify conformance tests for order, paging, superseded revisions, a deleted entry's last revision, and device and time
-- [ ] 1.3 Serve `GET /v1/namespaces/{ns}/revisions?since&limit` with the changes feed's access rules, and document it in `docs/protocol.md`; verify HTTP tests for each namespace-sync "Revision feed" scenario, including another account's namespace
+- [x] 1.1 Add a migration giving `revisions` a `seq` column, numbering existing revisions by insertion order within each namespace, checking that each entry's latest revision has the entry's current `seq`, and refusing to start with the database unchanged on a mismatch; make every commit write the operation's `seq` to its revision; verify a migration test that builds a database with the old schema, commits through it, migrates and checks the numbering, and another that corrupts one entry's `seq` and sees the refusal
+- [x] 1.2 Add the revision feed to the store trait (revisions after a sequence value, in order, with chunks, time and device, paged); verify conformance tests for order, paging, superseded revisions, a deleted entry's last revision, and device and time
+- [x] 1.3 Serve `GET /v1/namespaces/{ns}/revisions?since&limit` with the changes feed's access rules, and document it in `docs/protocol.md`; verify HTTP tests for each namespace-sync "Revision feed" scenario, including another account's namespace
 
 ## 2. Client: the local history
 
-- [ ] 2.1 Add the revision feed to the API client, mapping a missing endpoint to "the server needs updating"; verify tests against the test server, and against a route that answers 404
-- [ ] 2.2 Add a state database migration for `history`, `history_chunks` and `history_cursor`, and fetch the feed past the cursor, decrypting each revision's metadata and marking unreadable ones; verify tests that a second fetch takes only new revisions, that an unreadable revision is kept and marked, and that logout removes it
+- [x] 2.1 Add the revision feed to the API client, mapping a missing endpoint to "the server needs updating"; verify tests against the test server, and against a route that answers 404
+- [x] 2.2 Add a state database migration for `history` (each revision's chunk list stored with it) and `history_cursor`, and fetch the feed past the cursor, decrypting each revision's metadata and marking unreadable ones; verify tests that a second fetch takes only new revisions, that an unreadable revision is kept and marked, and that logout removes it
 
 ## 3. Client: times and questions
 
-- [ ] 3.1 Replace `format_time` with local time using `chrono::Local` (`YYYY-MM-DD HH:MM`, seconds in the log file) in `status`, `devices` and the log, and add parsing of `--at` times (the three forms, the earlier of two repeated times, a skipped time refused); verify unit tests with fixed time zones, including both daylight saving edges, and the client-account "Times in local time" scenarios
-- [ ] 3.2 Compute the state at a sequence value and at a time (strictly before it), and resolve paths by walking parents with the sync's name normalization; verify unit tests, including a path that differs in case and Unicode form
-- [ ] 3.3 Compute a path's versions (every entry at the path over time, content-changing revisions only, numbered from the oldest, renames and moves as notes) and a folder's timeline (grouped by computer and minute, counts of added, changed, deleted and moved); verify unit tests for each client-history "History of a file" and "History of a folder" scenario
+- [x] 3.1 Replace `format_time` with local time using `chrono::Local` (`YYYY-MM-DD HH:MM`, seconds in the log file) in `status`, `devices` and the log, and add parsing of `--at` times (the three forms, the earlier of two repeated times, a skipped time refused); verify unit tests with fixed time zones, including both daylight saving edges, and the client-account "Times in local time" scenarios
+- [x] 3.2 Compute the state at a sequence value and at a time (strictly before it), and resolve paths by walking parents with the sync's name normalization; verify unit tests, including a path that differs in case and Unicode form
+- [x] 3.3 Compute a path's versions (every entry at the path over time, content-changing revisions only, numbered from the oldest, renames and moves as notes) and a folder's timeline (grouped by computer and minute, counts of added, changed, deleted and moved); verify unit tests for each client-history "History of a file" and "History of a folder" scenario
 
 ## 4. Client: restore
 
-- [ ] 4.1 Write the restore planner as a pure function: every row of design D7, parents created first, derived IDs, old metadata kept, moved-away files copied, a file and folder mismatch reported, and nothing ever deleted or moved; verify unit tests for each row and each "What a restore puts back" and "A restore never deletes or moves" scenario
-- [ ] 4.2 Run a restore under the sync lock: sync first (stopping if it pauses), refresh the history, plan, show the summary and ask (`--yes`; `NeedsConfirmation` without a terminal; "nothing to restore"), commit in batches of at most 1000 with parents first, then sync again; verify integration tests for "A restore asks first", "A restore is a sync" and "An interrupted restore"
-- [ ] 4.3 Add `klenba history [path]` and `klenba restore <path> [--version N | --at <time>] [--yes]`, with paths inside the synced folder, and a "Getting files back" section in `docs/client.md`; verify binary tests for the listings, the question, `--yes`, refusing without a terminal, a path outside the folder, and the documentation test finding both commands in `klenba --help`
+- [x] 4.1 Write the restore planner as a pure function: every row of design D7, parents created first, derived IDs, old metadata kept, moved-away files copied, a file and folder mismatch reported, and nothing ever deleted or moved; verify unit tests for each row and each "What a restore puts back" and "A restore never deletes or moves" scenario
+- [x] 4.2 Run a restore under the sync lock: sync first (stopping if it pauses), refresh the history, plan, show the summary and ask (`--yes`; `NeedsConfirmation` without a terminal; "nothing to restore"), commit in batches of at most 1000 with parents first, then sync again; verify integration tests for "A restore asks first", "A restore is a sync" and "An interrupted restore"
+- [x] 4.3 Add `klenba history [path]` and `klenba restore <path> [--version N | --at <time>] [--yes]`, with paths inside the synced folder, and a "Getting files back" section in `docs/client.md`; verify binary tests for the listings, the question, `--yes`, refusing without a terminal, a path outside the folder, and the documentation test finding both commands in `klenba --help`
 
 ## 5. End to end
 

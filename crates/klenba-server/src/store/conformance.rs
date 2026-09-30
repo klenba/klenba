@@ -542,6 +542,74 @@ async fn changes_feed<S: Store>(store: S) {
     assert_eq!(unchanged.cursor, page.cursor);
 }
 
+// ---- Revision feed (namespace-sync spec) -----------------------------------------------
+
+async fn revision_feed<S: Store>(store: S) {
+    let f = Fixture::new(store).await;
+    let (a, b) = (ChunkId::from_bytes([1; 32]), ChunkId::from_bytes([2; 32]));
+    f.store_chunk(a, 100, 0).await;
+    f.store_chunk(b, 200, 0).await;
+    let chunk = |id, len| WireChunk { id, len };
+
+    ok(&f.one(dir(1, EntryId::ROOT, 1)).await);
+    ok(&f.one(file(2, id(1), 2)).await);
+    ok(&f
+        .one(update(2, 1, EntryKind::File, vec![chunk(a, 100)]))
+        .await);
+    let both = vec![chunk(b, 200), chunk(a, 100)];
+    ok(&f.one(update(2, 2, EntryKind::File, both)).await);
+    ok(&f.one(delete(2, 3)).await);
+
+    let mut tx = f.store.begin_read().await.unwrap();
+    let all = tx.revisions_since(f.ns, 0, 1000).await.unwrap();
+    assert_eq!(
+        all.iter()
+            .map(|r| (r.entry_id, r.rev, r.seq, r.deleted))
+            .collect::<Vec<_>>(),
+        vec![
+            (id(1), 1, 1, false),
+            (id(2), 1, 2, false),
+            (id(2), 2, 3, false),
+            (id(2), 3, 4, false),
+            (id(2), 4, 5, true),
+        ]
+    );
+    // A superseded revision keeps its own metadata and chunks.
+    assert_eq!(all[2].encrypted_metadata, vec![2, 1]);
+    assert_eq!(
+        all[2].chunks.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![a]
+    );
+    // The deleted file's last version is whole, chunks in order; the deletion has none.
+    assert_eq!(all[3].encrypted_metadata, vec![2, 2]);
+    assert_eq!(
+        all[3]
+            .chunks
+            .iter()
+            .map(|c| (c.id, c.encrypted_len))
+            .collect::<Vec<_>>(),
+        vec![(b, 200), (a, 100)]
+    );
+    assert!(all[4].encrypted_metadata.is_empty() && all[4].chunks.is_empty());
+    // Which device, and when.
+    assert!(
+        all.iter()
+            .all(|r| r.device_id == Some(DEVICE) && r.created_at == 1000)
+    );
+
+    // Pages follow on from each other; past the end there is nothing.
+    let mut pages = Vec::new();
+    let mut since = 0;
+    loop {
+        let page = tx.revisions_since(f.ns, since, 2).await.unwrap();
+        let Some(last) = page.last() else { break };
+        since = last.seq;
+        pages.push(page.iter().map(|r| r.seq).collect::<Vec<_>>());
+    }
+    assert_eq!(pages, vec![vec![1, 2], vec![3, 4], vec![5]]);
+    assert!(tx.revisions_since(f.ns, 5, 1000).await.unwrap().is_empty());
+}
+
 // ---- Chunk cleanup (chunk-storage spec) ------------------------------------------------
 
 async fn cleanup_of_uncommitted_chunks<S: Store>(store: S) {
@@ -688,6 +756,7 @@ conformance!(
     edit_beats_delete,
     racing_commits,
     changes_feed,
+    revision_feed,
     cleanup_of_uncommitted_chunks,
     cleanup_racing_a_commit,
 );

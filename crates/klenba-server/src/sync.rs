@@ -99,6 +99,46 @@ pub async fn changes<S: Store>(
     })
 }
 
+// ---- The revision feed --------------------------------------------------------------------
+
+pub async fn revisions<S: Store>(
+    store: &S,
+    user: &UserRow,
+    namespace: NamespaceId,
+    since: u64,
+    limit: Option<u32>,
+) -> ApiResult<RevisionsResponse> {
+    let limit = limit.unwrap_or(MAX_CHANGES_PAGE).clamp(1, MAX_CHANGES_PAGE);
+    let mut tx = store.begin_read().await?;
+    require_mounted(&mut tx, user, namespace).await?;
+    // One extra row tells us whether another page is waiting.
+    let mut rows = tx.revisions_since(namespace, since, limit + 1).await?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let cursor = rows.last().map_or(since, |r| r.seq);
+    let revisions = rows
+        .into_iter()
+        .map(|r| RevisionState {
+            entry_id: r.entry_id,
+            rev: r.rev,
+            seq: r.seq,
+            parent_id: r.parent_id,
+            kind: r.kind,
+            name_tag: r.name_tag,
+            deleted: r.deleted,
+            encrypted_metadata: r.encrypted_metadata,
+            chunks: r.chunks.into_iter().map(Into::into).collect(),
+            created_at: r.created_at,
+            device_id: r.device_id,
+        })
+        .collect();
+    Ok(RevisionsResponse {
+        revisions,
+        cursor,
+        more,
+    })
+}
+
 // ---- Commit --------------------------------------------------------------------------------
 
 /// Applies `ops` in order in one write transaction; each succeeds or fails on its own.
@@ -274,6 +314,7 @@ async fn check_and_write<T: StoreTx>(
         &RevisionRow {
             entry_id: row.entry_id,
             rev: row.rev,
+            seq,
             parent_id: row.parent_id,
             kind: row.kind,
             name_tag: row.name_tag,

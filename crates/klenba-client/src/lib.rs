@@ -9,9 +9,11 @@ pub mod api;
 pub mod config;
 pub mod daemon;
 pub mod error;
+pub mod history;
 pub mod keystore;
 pub mod password;
 pub mod prompt;
 pub mod sync;
+pub mod time;
 
 pub use error::{Error, ErrorKind, Result};

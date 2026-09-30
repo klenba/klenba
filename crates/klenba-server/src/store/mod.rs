@@ -121,6 +121,8 @@ pub struct EntryRow {
 pub struct RevisionRow {
     pub entry_id: EntryId,
     pub rev: u64,
+    /// The sequence value of the operation that created this revision.
+    pub seq: u64,
     pub parent_id: EntryId,
     pub kind: EntryKind,
     pub name_tag: NameTag,
@@ -296,6 +298,14 @@ pub trait StoreTx: Send {
         since: u64,
         limit: u32,
     ) -> impl Future<Output = StoreResult<Vec<EntryRow>>> + Send;
+    /// Revisions with `seq > since`, in `seq` order, at most `limit` of them, each with
+    /// its chunks: superseded revisions and those of deleted entries included.
+    fn revisions_since(
+        &mut self,
+        namespace: NamespaceId,
+        since: u64,
+        limit: u32,
+    ) -> impl Future<Output = StoreResult<Vec<RevisionRow>>> + Send;
 
     // Chunks and usage.
 

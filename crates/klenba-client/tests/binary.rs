@@ -8,7 +8,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use klenba_server::testing::TestServer;
+use klenba_server::testing::{START, TestServer};
 
 const STRONG: &str = "plinth marmot cider oboe";
 const STRONGER: &str = "gravel tulip ferment quasar";
@@ -148,6 +148,8 @@ fn help_lists_every_command_and_failures_are_one_line() {
         "start",
         "stop",
         "daemon",
+        "history",
+        "restore",
     ] {
         assert!(
             help.stdout.contains(&format!("  {command} ")),
@@ -590,4 +592,170 @@ async fn the_daemon_through_the_binary() {
     .await
     .unwrap();
     drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_and_restore_through_the_binary() {
+    let server = TestServer::start().await;
+    let code = server.invite("dana").await;
+    let url = server.url.clone();
+    let clock = server.clock.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let (home, files) = (root.join("laptop"), root.join("files"));
+        let signup = klenba(
+            &home,
+            &[
+                "signup",
+                &url,
+                &code,
+                "--key-file",
+                "--device-name",
+                "laptop",
+            ],
+            person(STRONG, None),
+        );
+        assert!(signup.status.success(), "{}", signup.stderr);
+        let chosen = klenba(&home, &["folder", files.to_str().unwrap()], nothing);
+        assert!(chosen.status.success(), "{}", chosen.stderr);
+        let arg = |p: &str| files.join(p).to_str().unwrap().to_owned();
+        let sync = || {
+            let done = klenba(&home, &["sync"], nothing);
+            assert!(done.status.success(), "{}{}", done.stdout, done.stderr);
+        };
+
+        // A file saved twice, a minute apart, and a folder of photos.
+        std::fs::create_dir_all(files.join("docs")).unwrap();
+        std::fs::create_dir_all(files.join("Photos")).unwrap();
+        std::fs::write(files.join("docs/plan.txt"), "first plan").unwrap();
+        for i in 0..3 {
+            std::fs::write(files.join(format!("Photos/p{i}.jpg")), format!("photo {i}")).unwrap();
+        }
+        sync();
+        clock.advance(60);
+        std::fs::write(files.join("docs/plan.txt"), "second plan").unwrap();
+        sync();
+
+        // The file's versions, and the folder's changes.
+        let versions = klenba(&home, &["history", &arg("docs/plan.txt")], nothing);
+        assert!(versions.status.success(), "{}", versions.stderr);
+        let out = &versions.stdout;
+        assert!(
+            out.contains("Versions of docs/plan.txt, newest first:"),
+            "{out}"
+        );
+        let rows: Vec<&str> = out.lines().skip(1).collect();
+        assert_eq!(rows.len(), 2, "{out}");
+        assert!(
+            rows[0].trim_start().starts_with("v2") && rows[0].contains("(current)"),
+            "{out}"
+        );
+        assert!(
+            rows[1].trim_start().starts_with("v1") && rows[1].contains("laptop"),
+            "{out}"
+        );
+        let changes = klenba(&home, &["history", &arg("docs")], nothing);
+        assert!(
+            changes.stdout.contains("Changes in docs, newest first:"),
+            "{}",
+            changes.stdout
+        );
+        assert!(
+            changes.stdout.contains("changed 1 file"),
+            "{}",
+            changes.stdout
+        );
+        let everything = klenba(&home, &["history"], nothing);
+        assert!(
+            everything.stdout.contains("Changes in your klenba folder"),
+            "{}",
+            everything.stdout
+        );
+
+        // Without a terminal, a restore shows what it would do and refuses.
+        let asked = klenba(
+            &home,
+            &["restore", &arg("docs/plan.txt"), "--version", "1"],
+            nothing,
+        );
+        assert!(!asked.status.success());
+        assert!(
+            asked
+                .stdout
+                .contains("Restoring docs/plan.txt to version 1:")
+                && asked
+                    .stdout
+                    .contains("1 file put back to an earlier version"),
+            "{}",
+            asked.stdout
+        );
+        assert!(asked.stderr.contains("--yes"), "{}", asked.stderr);
+        assert_eq!(
+            std::fs::read_to_string(files.join("docs/plan.txt")).unwrap(),
+            "second plan"
+        );
+        let restored = klenba(
+            &home,
+            &["restore", &arg("docs/plan.txt"), "--version", "1", "--yes"],
+            nothing,
+        );
+        assert!(restored.status.success(), "{}", restored.stderr);
+        assert!(restored.stdout.contains("Restored."), "{}", restored.stdout);
+        assert_eq!(
+            std::fs::read_to_string(files.join("docs/plan.txt")).unwrap(),
+            "first plan"
+        );
+
+        // The photos deleted a minute later, then brought back as they were before that.
+        clock.advance(60);
+        for i in 0..3 {
+            std::fs::remove_file(files.join(format!("Photos/p{i}.jpg"))).unwrap();
+        }
+        sync();
+        let at = klenba_client::time::format_time(START + 90);
+        let back = klenba(
+            &home,
+            &["restore", &arg("Photos"), "--at", &at, "--yes"],
+            nothing,
+        );
+        assert!(back.status.success(), "{}{}", back.stdout, back.stderr);
+        assert!(
+            back.stdout.contains("3 files brought back"),
+            "{}",
+            back.stdout
+        );
+        for i in 0..3 {
+            assert_eq!(
+                std::fs::read_to_string(files.join(format!("Photos/p{i}.jpg"))).unwrap(),
+                format!("photo {i}")
+            );
+        }
+
+        // Outside the folder, and a time in another form.
+        let outside = klenba(
+            &home,
+            &["restore", root.join("elsewhere").to_str().unwrap()],
+            nothing,
+        );
+        assert!(!outside.status.success());
+        assert!(
+            outside.stderr.contains("not inside your klenba folder"),
+            "{}",
+            outside.stderr
+        );
+        let bad_time = klenba(
+            &home,
+            &["restore", &arg("Photos"), "--at", "yesterday"],
+            nothing,
+        );
+        assert!(
+            bad_time.stderr.contains("YYYY-MM-DD HH:MM"),
+            "{}",
+            bad_time.stderr
+        );
+    })
+    .await
+    .unwrap();
 }

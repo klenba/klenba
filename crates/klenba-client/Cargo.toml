@@ -36,5 +36,6 @@ zxcvbn = "3"
 workspace = true
 
 [dev-dependencies]
+chrono-tz = "0.10"
 klenba-server = { workspace = true, features = ["test-support"] }
 tempfile = "3"

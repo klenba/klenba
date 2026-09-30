@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub mod codec;
 pub mod limits;
 
-use codec::{b64, b64_array, hex, hex_map, hex_vec, kind};
+use codec::{b64, b64_array, hex, hex_map, hex_opt, hex_vec, kind};
 
 /// Every endpoint lives under this prefix.
 pub const API_PREFIX: &str = "/v1";
@@ -406,6 +406,42 @@ impl From<&Entry> for EntryState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangesResponse {
     pub entries: Vec<EntryState>,
+    /// Pass as `since` next time.
+    pub cursor: u64,
+    /// Whether another page is waiting.
+    pub more: bool,
+}
+
+/// One revision of an entry, as the revision feed reports it: superseded revisions and
+/// those of deleted entries too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionState {
+    #[serde(with = "hex")]
+    pub entry_id: EntryId,
+    pub rev: u64,
+    /// The sequence value of the operation that saved it.
+    pub seq: u64,
+    #[serde(with = "hex")]
+    pub parent_id: EntryId,
+    #[serde(with = "kind")]
+    pub kind: EntryKind,
+    #[serde(with = "hex")]
+    pub name_tag: NameTag,
+    pub deleted: bool,
+    /// Empty for a deletion.
+    #[serde(with = "b64")]
+    pub encrypted_metadata: Vec<u8>,
+    pub chunks: Vec<ChunkRef>,
+    /// When it was saved, in Unix seconds.
+    pub created_at: i64,
+    /// The device that saved it, when the server knows.
+    #[serde(with = "hex_opt")]
+    pub device_id: Option<DeviceId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionsResponse {
+    pub revisions: Vec<RevisionState>,
     /// Pass as `since` next time.
     pub cursor: u64,
     /// Whether another page is waiting.

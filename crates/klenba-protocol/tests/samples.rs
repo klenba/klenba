@@ -238,6 +238,44 @@ fn sync_samples() {
         },
     );
     check(
+        "revisions",
+        RevisionsResponse {
+            revisions: vec![
+                RevisionState {
+                    entry_id: EntryId::from_bytes(seq(0x30)),
+                    rev: 2,
+                    seq: 1042,
+                    parent_id: EntryId::ROOT,
+                    kind: EntryKind::File,
+                    name_tag: NameTag::from_bytes(seq(0x40)),
+                    deleted: false,
+                    encrypted_metadata: vec![1, 2, 3, 4],
+                    chunks: vec![ChunkRef {
+                        id: ChunkId::from_bytes(seq(0x50)),
+                        len: 2_097_210,
+                    }],
+                    created_at: 1_790_738_640,
+                    device_id: Some(DeviceId::from_bytes(seq(0x60))),
+                },
+                RevisionState {
+                    entry_id: EntryId::from_bytes(seq(0x30)),
+                    rev: 3,
+                    seq: 1043,
+                    parent_id: EntryId::ROOT,
+                    kind: EntryKind::File,
+                    name_tag: NameTag::from_bytes(seq(0x40)),
+                    deleted: true,
+                    encrypted_metadata: vec![],
+                    chunks: vec![],
+                    created_at: 1_790_738_700,
+                    device_id: None,
+                },
+            ],
+            cursor: 1043,
+            more: false,
+        },
+    );
+    check(
         "commit_request",
         CommitRequest {
             ops: vec![

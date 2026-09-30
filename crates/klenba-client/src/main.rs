@@ -80,6 +80,29 @@ enum Command {
         #[arg(long)]
         log_file: Option<std::path::PathBuf>,
     },
+    /// Show a file's earlier versions, or what changed in a folder and when.
+    History {
+        /// A file or folder in your klenba folder (default: the whole folder).
+        path: Option<std::path::PathBuf>,
+        /// Show everything, not only the latest 20.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Put a file or folder back as it was: an earlier version, a deleted file, or a
+    /// folder at a point in time. Never deletes or moves anything; asks first.
+    Restore {
+        /// A file or folder in your klenba folder; it need not exist now.
+        path: std::path::PathBuf,
+        /// The version to put back, by its number in `klenba history`.
+        #[arg(long, conflicts_with = "at")]
+        version: Option<usize>,
+        /// Put it back as it was just before this local time: YYYY-MM-DD HH:MM.
+        #[arg(long)]
+        at: Option<String>,
+        /// Go ahead without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Bring the synced folder and the server into agreement, once.
     Sync {
         /// Go ahead even if the sync deletes many files and folders.
@@ -236,6 +259,62 @@ async fn run(command: Command) -> klenba_client::Result<()> {
             // Signed out ends with success too: the status says why, and the service does
             // not restart it.
             daemon::run(&paths, configured_store(&paths)?, options, shutdown).await?;
+        }
+        Command::History { path, all } => {
+            let cwd = std::env::current_dir().map_err(|e| {
+                klenba_client::Error::other(format!("cannot read the current directory: {e}"))
+            })?;
+            let lines = klenba_client::history::run::show(
+                &paths,
+                configured_store(&paths)?,
+                path.as_deref(),
+                &cwd,
+                all,
+                &mut prompt,
+            )
+            .await?;
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        Command::Restore {
+            path,
+            version,
+            at,
+            yes,
+        } => {
+            use klenba_client::history::plan::Target;
+            let config = config::require(&paths)?;
+            let folder = klenba_client::sync::folder::folder_of(&config)?;
+            let cwd = std::env::current_dir().map_err(|e| {
+                klenba_client::Error::other(format!("cannot read the current directory: {e}"))
+            })?;
+            let below = klenba_client::history::show::below_folder(&folder, &cwd, &path)?;
+            let target = match (version, at) {
+                (Some(n), _) => Target::Version(n),
+                (None, Some(at)) => Target::Before(klenba_client::time::parse_time(&at)?),
+                (None, None) => Target::Last,
+            };
+            let done = klenba_client::history::run::restore(
+                &paths,
+                configured_store(&paths)?,
+                &below,
+                target,
+                yes,
+                &mut prompt,
+            )
+            .await?;
+            for refused in &done.refused {
+                println!("{refused}");
+            }
+            if !done.refused.is_empty() {
+                return Err(klenba_client::Error::other(
+                    "some paths were not restored (listed above)",
+                ));
+            }
+            if done.done > 0 {
+                println!("Restored.");
+            }
         }
         Command::Sync { allow_deletes } => {
             let options = klenba_client::sync::run::Options {

@@ -54,6 +54,26 @@ pub mod hex {
     }
 }
 
+/// An optional identifier: lowercase hex, or null.
+pub mod hex_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{HexId, invalid_hex};
+
+    pub fn serialize<T: HexId, S: Serializer>(id: &Option<T>, s: S) -> Result<S::Ok, S::Error> {
+        match id {
+            Some(id) => s.serialize_some(&id.to_hex()),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, T: HexId, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .map(|s| T::from_hex(&s).ok_or_else(|| invalid_hex(&s)))
+            .transpose()
+    }
+}
+
 pub mod hex_vec {
     use serde::ser::SerializeSeq;
     use serde::{Deserialize, Deserializer, Serializer};

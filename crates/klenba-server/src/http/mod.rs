@@ -64,6 +64,7 @@ pub fn router(state: AppState) -> Router {
                 .get(sync::download),
         )
         .route("/v1/namespaces/{ns}/changes", get(sync::changes))
+        .route("/v1/namespaces/{ns}/revisions", get(sync::revisions))
         .route("/v1/namespaces/{ns}/commit", post(sync::commit))
         .route("/v1/wait", post(sync::wait))
         .fallback(|| async { ApiError::not_found() })

@@ -17,6 +17,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::keystore::{DeviceSecrets, KEY_FILE_WARNING, KeyStore};
 use crate::password;
 use crate::prompt::Prompt;
+use crate::time::format_time;
 
 /// Where this device keeps its secrets, as chosen for `signup`, `login` or `recover`.
 #[derive(Clone)]
@@ -660,26 +661,6 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// Unix seconds as `YYYY-MM-DD HH:MM UTC`.
-pub fn format_time(unix: i64) -> String {
-    let days = unix.div_euclid(86_400);
-    let secs = unix.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        secs / 3600,
-        secs % 3600 / 60
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,6 +731,5 @@ mod tests {
     fn formats() {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(1536 << 20), "1.5 GiB");
-        assert_eq!(format_time(1_800_000_000), "2027-01-15 08:00 UTC");
     }
 }

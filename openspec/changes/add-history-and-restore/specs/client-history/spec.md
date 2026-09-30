@@ -63,7 +63,7 @@ Lets people see what was in their folder before and put it back: the earlier ver
 - a file, to the version given with `--version N` or to its state at `--at <time>`;
 - a path where nothing is now, to the last version that was there, when neither `--version` nor `--at` is given;
 - a folder, with everything that was inside it, to its state at `--at <time>`.
-Where a file is now, the old content SHALL be put back in place, and the version it replaces SHALL stay in the history. Where nothing is now, the old file or folder SHALL be brought back, with any missing parent folders. A restored file SHALL have the name, size, modification time and executable bit it had then. `--version` SHALL be refused for a folder, and a restore of a folder without `--at` SHALL be refused.
+Where a file is now, the old content SHALL be put back in place, and the version it replaces SHALL stay in the history. Where nothing is now, the old file or folder SHALL be brought back, with any missing parent folders. A restored file SHALL have the size, modification time and executable bit it had then, and the name it had then; if it was then called something other than the path's name (not just in another case or Unicode form), it SHALL keep the name at the path. `--version` SHALL be refused for a folder, and a restore of a folder without `--at` SHALL be refused.
 
 #### Scenario: An earlier version
 - **WHEN** a user restores `report.pdf --version 2` while version 4 is current
@@ -72,6 +72,10 @@ Where a file is now, the old content SHALL be put back in place, and the version
 #### Scenario: A deleted file
 - **WHEN** a user restores a deleted `docs/report.pdf` whose folder `docs` was deleted too
 - **THEN** `docs` and `report.pdf` are brought back with the file's last version
+
+#### Scenario: Renamed since
+- **WHEN** a user restores `final.pdf --version 1` and version 1 was saved as `draft.pdf`
+- **THEN** `final.pdf` has version 1's content and keeps the name `final.pdf`
 
 #### Scenario: A folder after a confirmed mass deletion
 - **WHEN** 212 files were deleted with `klenba sync --allow-deletes` and the user restores their folder `--at` a time before that

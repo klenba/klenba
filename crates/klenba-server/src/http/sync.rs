@@ -91,6 +91,23 @@ pub async fn changes(
     .map(Json)
 }
 
+pub async fn revisions(
+    State(state): State<AppState>,
+    auth: AuthDevice,
+    Path(ns): Path<String>,
+    Query(query): Query<ChangesQuery>,
+) -> ApiResult<Json<RevisionsResponse>> {
+    sync::revisions(
+        &state.store,
+        &auth.user,
+        namespace(&ns)?,
+        query.since,
+        query.limit,
+    )
+    .await
+    .map(Json)
+}
+
 pub async fn commit(
     State(state): State<AppState>,
     auth: AuthDevice,

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use klenba_core::metadata::EntryKind;
 use klenba_core::types::ChunkRef;
 use klenba_core::{ChunkId, EntryId};
+use klenba_protocol::DeviceId;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
 };
@@ -19,6 +20,7 @@ use super::model::{Content, Fingerprint, Node, RemoteNode, RemoteTree, SyncedNod
 use super::plan::{Record, Release, StashRecord};
 use crate::config::Paths;
 use crate::error::{Error, Result};
+use crate::history::model::{Body, Revision};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
 
@@ -353,6 +355,110 @@ impl State {
         put_remote(&mut tx, row).await?;
         tx.commit().await.map_err(db_error)
     }
+
+    /// Where the next fetch of the revision feed starts.
+    pub async fn history_cursor(&self) -> Result<u64> {
+        Ok(self
+            .meta("history_cursor")
+            .await?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Stores one page of the revision feed and moves the history cursor, together.
+    pub async fn add_history(&self, revisions: &[Revision], cursor: u64) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        for r in revisions {
+            let (body, name, mtime_ns, content) = match &r.body {
+                Body::Live {
+                    name,
+                    mtime_ns,
+                    content,
+                } => (
+                    "live",
+                    Some(name.as_str()),
+                    Some(*mtime_ns),
+                    content.as_ref(),
+                ),
+                Body::Deleted => ("deleted", None, None, None),
+                Body::Unreadable => ("unreadable", None, None, None),
+            };
+            sqlx::query(
+                "INSERT OR REPLACE INTO history (seq, entry_id, rev, parent_id, kind, body, name, \
+                 mtime_ns, size, exec, chunks, saved_at, device_id) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(r.seq as i64)
+            .bind(&r.id.as_bytes()[..])
+            .bind(r.rev as i64)
+            .bind(&r.parent.as_bytes()[..])
+            .bind(kind_str(r.kind))
+            .bind(body)
+            .bind(name)
+            .bind(mtime_ns)
+            .bind(content.map(|c| c.size as i64))
+            .bind(content.map(|c| c.exec))
+            .bind(content.map(|c| chunks_json(&c.chunks)))
+            .bind(r.saved_at)
+            .bind(r.device.map(|d| d.as_bytes().to_vec()))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        }
+        sqlx::query("UPDATE meta SET value = ? WHERE key = 'history_cursor'")
+            .bind(cursor.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    /// Every revision this computer has fetched, in the order they were saved.
+    pub async fn history(&self) -> Result<Vec<Revision>> {
+        let rows = sqlx::query(
+            "SELECT seq, entry_id, rev, parent_id, kind, body, name, mtime_ns, size, exec, \
+             chunks, saved_at, device_id FROM history ORDER BY seq",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        rows.iter().map(revision_of).collect()
+    }
+}
+
+fn revision_of(row: &SqliteRow) -> Result<Revision> {
+    let get_i64 = |column: &str| row.try_get::<i64, _>(column).map_err(db_error);
+    let kind = kind_of(&row.try_get::<String, _>("kind").map_err(db_error)?)?;
+    let body = match row.try_get::<String, _>("body").map_err(db_error)?.as_str() {
+        "live" => Body::Live {
+            name: row.try_get("name").map_err(db_error)?,
+            mtime_ns: get_i64("mtime_ns")?,
+            content: match kind {
+                EntryKind::Dir => None,
+                EntryKind::File => Some(Content {
+                    size: get_i64("size")? as u64,
+                    exec: row.try_get("exec").map_err(db_error)?,
+                    chunks: chunks_of(&row.try_get::<String, _>("chunks").map_err(db_error)?)?,
+                }),
+            },
+        },
+        "deleted" => Body::Deleted,
+        _ => Body::Unreadable,
+    };
+    let device: Option<Vec<u8>> = row.try_get("device_id").map_err(db_error)?;
+    Ok(Revision {
+        seq: get_i64("seq")? as u64,
+        id: id_of(row, "entry_id")?,
+        rev: get_i64("rev")? as u64,
+        parent: id_of(row, "parent_id")?,
+        kind,
+        saved_at: get_i64("saved_at")?,
+        device: device
+            .map(|d| d.try_into().map(DeviceId::from_bytes))
+            .transpose()
+            .map_err(|_| db_error("bad device id"))?,
+        body,
+    })
 }
 
 async fn write_synced(conn: &mut SqliteConnection, synced: &SyncedNode) -> Result<()> {

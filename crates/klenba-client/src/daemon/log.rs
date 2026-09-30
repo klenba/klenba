@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::account::format_time;
+use crate::time::format_time_seconds;
 
 #[derive(Debug, Clone)]
 pub enum Log {
@@ -56,7 +56,7 @@ impl Log {
                     .append(true)
                     .open(path)
                 {
-                    let _ = writeln!(file, "{} {text}", format_time(now));
+                    let _ = writeln!(file, "{} {text}", format_time_seconds(now));
                 }
             }
         }

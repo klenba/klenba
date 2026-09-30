@@ -67,8 +67,17 @@ impl SqliteStore {
     /// Applies any migrations the database does not have yet.
     pub async fn migrate(&self) -> StoreResult<()> {
         let _guard = self.write_lock.lock().await;
-        MIGRATOR.run(&self.pool).await?;
-        Ok(())
+        MIGRATOR.run(&self.pool).await.map_err(|e| {
+            if e.to_string().contains("revision_history_matches_entries") {
+                StoreError::new(
+                    "cannot upgrade the database: its revision history does not match its \
+                     entries, so revisions cannot be numbered in commit order; the database \
+                     is unchanged",
+                )
+            } else {
+                e.into()
+            }
+        })
     }
 
     pub async fn close(&self) {
@@ -208,6 +217,35 @@ fn entry_row(row: &SqliteRow) -> StoreResult<EntryRow> {
 const USER_COLUMNS: &str = "id, username, disabled, quota_bytes, created_at, password_verifier, \
                             recovery_verifier, bundle, bundle_rev";
 const ENTRY_COLUMNS: &str = "entry_id, parent_id, kind, name_tag, rev, deleted, seq";
+
+/// The columns `revision_row` reads. Named, not `*`, so a connection that prepared the
+/// query before a migration added a column still reads the right ones.
+const REVISION_COLUMNS: &str = "entry_id, rev, seq, parent_id, kind, name_tag, deleted, \
+                                encrypted_metadata, device_id, created_at";
+
+fn revision_row(row: &SqliteRow, chunks: Vec<ChunkRef>) -> StoreResult<RevisionRow> {
+    Ok(RevisionRow {
+        entry_id: EntryId::from_bytes(blob(row, "entry_id")?),
+        rev: uint(row, "rev")?,
+        seq: uint(row, "seq")?,
+        parent_id: EntryId::from_bytes(blob(row, "parent_id")?),
+        kind: kind(row)?,
+        name_tag: NameTag::from_bytes(blob(row, "name_tag")?),
+        deleted: row.try_get("deleted")?,
+        encrypted_metadata: row.try_get("encrypted_metadata")?,
+        device_id: opt_blob(row, "device_id")?.map(DeviceId::from_bytes),
+        created_at: row.try_get("created_at")?,
+        chunks,
+    })
+}
+
+fn chunk_ref(row: &SqliteRow) -> StoreResult<ChunkRef> {
+    Ok(ChunkRef {
+        id: ChunkId::from_bytes(blob(row, "chunk_id")?),
+        encrypted_len: u32::try_from(uint(row, "encrypted_len")?)
+            .map_err(|_| StoreError::new("chunk length out of range"))?,
+    })
+}
 
 impl StoreTx for SqliteTx {
     async fn commit(&mut self) -> StoreResult<()> {
@@ -500,9 +538,10 @@ impl StoreTx for SqliteTx {
         entry: EntryId,
         rev: u64,
     ) -> StoreResult<Option<RevisionRow>> {
-        let Some(row) = sqlx::query(
-            "SELECT * FROM revisions WHERE namespace_id = ? AND entry_id = ? AND rev = ?",
-        )
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM revisions \
+             WHERE namespace_id = ? AND entry_id = ? AND rev = ?"
+        )))
         .bind(&namespace.as_bytes()[..])
         .bind(&entry.as_bytes()[..])
         .bind(to_i64(rev)?)
@@ -522,26 +561,9 @@ impl StoreTx for SqliteTx {
         .await?;
         let chunks = chunk_rows
             .iter()
-            .map(|r| {
-                Ok(ChunkRef {
-                    id: ChunkId::from_bytes(blob(r, "chunk_id")?),
-                    encrypted_len: u32::try_from(uint(r, "encrypted_len")?)
-                        .map_err(|_| StoreError::new("chunk length out of range"))?,
-                })
-            })
+            .map(chunk_ref)
             .collect::<StoreResult<Vec<_>>>()?;
-        Ok(Some(RevisionRow {
-            entry_id: entry,
-            rev,
-            parent_id: EntryId::from_bytes(blob(&row, "parent_id")?),
-            kind: kind(&row)?,
-            name_tag: NameTag::from_bytes(blob(&row, "name_tag")?),
-            deleted: row.try_get("deleted")?,
-            encrypted_metadata: row.try_get("encrypted_metadata")?,
-            device_id: opt_blob(&row, "device_id")?.map(DeviceId::from_bytes),
-            created_at: row.try_get("created_at")?,
-            chunks,
-        }))
+        Ok(Some(revision_row(&row, chunks)?))
     }
 
     async fn live_child_exists(
@@ -627,12 +649,14 @@ impl StoreTx for SqliteTx {
         let entry = revision.entry_id.as_bytes().to_vec();
         let rev = to_i64(revision.rev)?;
         sqlx::query(
-            "INSERT INTO revisions (namespace_id, entry_id, rev, parent_id, kind, name_tag, deleted, \
-             encrypted_metadata, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO revisions (namespace_id, entry_id, rev, seq, parent_id, kind, name_tag, \
+             deleted, encrypted_metadata, device_id, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&ns)
         .bind(&entry)
         .bind(rev)
+        .bind(to_i64(revision.seq)?)
         .bind(&revision.parent_id.as_bytes()[..])
         .bind(kind_str(revision.kind))
         .bind(&revision.name_tag.as_bytes()[..])
@@ -680,6 +704,48 @@ impl StoreTx for SqliteTx {
         .fetch_all(self.conn()?)
         .await?;
         rows.iter().map(entry_row).collect()
+    }
+
+    async fn revisions_since(
+        &mut self,
+        namespace: NamespaceId,
+        since: u64,
+        limit: u32,
+    ) -> StoreResult<Vec<RevisionRow>> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {REVISION_COLUMNS} FROM revisions WHERE namespace_id = ? AND seq > ? \
+             ORDER BY seq LIMIT ?"
+        )))
+        .bind(&namespace.as_bytes()[..])
+        .bind(to_i64(since)?)
+        .bind(i64::from(limit))
+        .fetch_all(self.conn()?)
+        .await?;
+        let Some(last) = rows.last() else {
+            return Ok(Vec::new());
+        };
+        // The page's chunks in one query, grouped by the revision's sequence value.
+        let chunk_rows = sqlx::query(
+            "SELECT r.seq, c.chunk_id, c.encrypted_len FROM revision_chunks c \
+             JOIN revisions r ON r.namespace_id = c.namespace_id AND r.entry_id = c.entry_id \
+             AND r.rev = c.rev \
+             WHERE r.namespace_id = ? AND r.seq > ? AND r.seq <= ? ORDER BY r.seq, c.position",
+        )
+        .bind(&namespace.as_bytes()[..])
+        .bind(to_i64(since)?)
+        .bind(to_i64(uint(last, "seq")?)?)
+        .fetch_all(self.conn()?)
+        .await?;
+        let mut chunks: HashMap<u64, Vec<ChunkRef>> = HashMap::new();
+        for row in &chunk_rows {
+            chunks
+                .entry(uint(row, "seq")?)
+                .or_default()
+                .push(chunk_ref(row)?);
+        }
+        rows.iter()
+            .map(|row| revision_row(row, chunks.remove(&uint(row, "seq")?).unwrap_or_default()))
+            .collect()
     }
 
     async fn chunk_sizes(
@@ -834,6 +900,129 @@ pub(crate) mod tests {
             deleted: false,
             seq,
         }
+    }
+
+    /// A database with only the first migration: revisions without sequence values.
+    async fn store_before_revision_seq() -> (SqliteStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("klenba.db"), true)
+            .await
+            .unwrap();
+        MIGRATOR.run_to(1, &store.pool).await.unwrap();
+        (store, dir)
+    }
+
+    /// One operation as the first schema's commit code made it: the next sequence value
+    /// on the entry, and a revision row without one.
+    async fn old_commit(store: &SqliteStore, ns: NamespaceId, id: u8, rev: u64, deleted: bool) {
+        let mut tx = store.begin_write(Some(ns)).await.unwrap();
+        let seq = tx.next_seq(ns).await.unwrap();
+        let row = EntryRow {
+            entry_id: EntryId::from_bytes([id; 16]),
+            parent_id: EntryId::ROOT,
+            kind: EntryKind::File,
+            name_tag: NameTag::from_bytes([id; 32]),
+            rev,
+            deleted,
+            seq,
+        };
+        tx.put_entry(ns, &row).await.unwrap();
+        sqlx::query(
+            "INSERT INTO revisions (namespace_id, entry_id, rev, parent_id, kind, name_tag, \
+             deleted, encrypted_metadata, device_id, created_at) \
+             VALUES (?, ?, ?, ?, 'file', ?, ?, x'01', NULL, 10)",
+        )
+        .bind(&ns.as_bytes()[..])
+        .bind(&[id; 16][..])
+        .bind(rev as i64)
+        .bind(&EntryId::ROOT.as_bytes()[..])
+        .bind(&[id; 32][..])
+        .bind(deleted)
+        .execute(tx.conn().unwrap())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// Two namespaces with interleaved history: creates, an update and a deletion.
+    async fn old_history(store: &SqliteStore) -> (NamespaceId, NamespaceId) {
+        let (_, a) = with_namespace(store).await;
+        let b = NamespaceId::from_bytes([8; 16]);
+        let mut tx = store.begin_write(None).await.unwrap();
+        tx.insert_user(&user(2)).await.unwrap();
+        tx.insert_namespace(b, user(2).id).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        old_commit(store, a, 1, 1, false).await;
+        old_commit(store, b, 3, 1, false).await;
+        old_commit(store, a, 2, 1, false).await;
+        old_commit(store, a, 1, 2, false).await;
+        old_commit(store, b, 3, 2, false).await;
+        old_commit(store, a, 2, 2, true).await;
+        (a, b)
+    }
+
+    #[tokio::test]
+    async fn upgrading_numbers_existing_revisions_in_commit_order() {
+        let (store, _dir) = store_before_revision_seq().await;
+        let (a, b) = old_history(&store).await;
+        store.migrate().await.unwrap();
+
+        let mut tx = store.begin_read().await.unwrap();
+        let seq = |r: Option<RevisionRow>| r.unwrap().seq;
+        for (ns, id, rev, expected) in [
+            (a, 1, 1, 1),
+            (a, 2, 1, 2),
+            (a, 1, 2, 3),
+            (a, 2, 2, 4),
+            (b, 3, 1, 1),
+            (b, 3, 2, 2),
+        ] {
+            let revision = tx.revision(ns, EntryId::from_bytes([id; 16]), rev).await;
+            assert_eq!(seq(revision.unwrap()), expected, "entry {id} rev {rev}");
+        }
+        // The changes feed is as it was.
+        let changed = tx.changed_entries(a, 0, 10).await.unwrap();
+        assert_eq!(
+            changed.iter().map(|e| (e.rev, e.seq)).collect::<Vec<_>>(),
+            vec![(2, 3), (2, 4)]
+        );
+        drop(tx);
+
+        // New commits carry on from the counter.
+        let mut tx = store.begin_write(Some(a)).await.unwrap();
+        assert_eq!(tx.next_seq(a).await.unwrap(), 5);
+    }
+
+    #[tokio::test]
+    async fn an_inconsistent_history_is_not_upgraded() {
+        let (store, _dir) = store_before_revision_seq().await;
+        let (a, _) = old_history(&store).await;
+        sqlx::query("UPDATE entries SET seq = 99 WHERE namespace_id = ? AND entry_id = ?")
+            .bind(&a.as_bytes()[..])
+            .bind(&[1u8; 16][..])
+            .execute(&store.pool)
+            .await
+            .unwrap();
+
+        let err = store.migrate().await.unwrap_err();
+        assert!(
+            err.to_string().contains("revision history does not match"),
+            "{err}"
+        );
+        // Unchanged: still at the first migration, with no sequence column.
+        let applied: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(applied, 1);
+        let columns: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('revisions') WHERE name = 'seq'",
+        )
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(columns, 0);
     }
 
     #[tokio::test]
@@ -1016,6 +1205,7 @@ pub(crate) mod tests {
         let revision = RevisionRow {
             entry_id: file.entry_id,
             rev: 1,
+            seq: file.seq,
             parent_id: folder.entry_id,
             kind: EntryKind::File,
             name_tag: file.name_tag,

@@ -1,0 +1,37 @@
+{
+  "revisions": [
+    {
+      "entry_id": "303132333435363738393a3b3c3d3e3f",
+      "rev": 2,
+      "seq": 1042,
+      "parent_id": "00000000000000000000000000000000",
+      "kind": "file",
+      "name_tag": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "deleted": false,
+      "encrypted_metadata": "AQIDBA==",
+      "chunks": [
+        {
+          "id": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+          "len": 2097210
+        }
+      ],
+      "created_at": 1790738640,
+      "device_id": "606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "entry_id": "303132333435363738393a3b3c3d3e3f",
+      "rev": 3,
+      "seq": 1043,
+      "parent_id": "00000000000000000000000000000000",
+      "kind": "file",
+      "name_tag": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "deleted": true,
+      "encrypted_metadata": "",
+      "chunks": [],
+      "created_at": 1790738700,
+      "device_id": null
+    }
+  ],
+  "cursor": 1043,
+  "more": false
+}
