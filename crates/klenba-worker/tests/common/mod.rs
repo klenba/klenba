@@ -2,6 +2,10 @@
 //! under Miniflare (`tests/miniflare.mjs`) on a free port, started once per test binary
 //! and stopped when it exits. Miniflare serves it inside its own workerd process, so no
 //! proxy sits between the tests and the Worker.
+//!
+//! With `KLENBA_WORKER_URL` set, the tests run against that Worker instead, deployed with
+//! the same feature (`wrangler.toml`'s `cloudtest` environment), and with
+//! `KLENBA_ADMIN_TOKEN` as its admin token.
 
 #![allow(dead_code)]
 
@@ -20,18 +24,26 @@ use tokio::sync::OnceCell;
 
 pub struct Worker {
     pub url: String,
-    /// Where the Worker's objects and bucket keep their files.
-    pub storage: PathBuf,
-    log: PathBuf,
+    /// Where the Worker's objects and bucket keep their files, under Miniflare.
+    pub storage: Option<PathBuf>,
+    /// What the build and Miniflare print.
+    log: Option<PathBuf>,
     /// Its stdin is the wrapper's: kept open for as long as the tests run.
-    _miniflare: Child,
+    _miniflare: Option<Child>,
 }
 
 static WORKER: OnceCell<Worker> = OnceCell::const_new();
 
-/// The Worker under Miniflare, started once for all the tests.
+/// The Worker under Miniflare, started once for all the tests, or the deployed one at
+/// `KLENBA_WORKER_URL`.
 pub async fn worker() -> &'static Worker {
     WORKER.get_or_init(start).await
+}
+
+/// The Worker's admin token: `KLENBA_ADMIN_TOKEN` for a deployed Worker, otherwise the
+/// one `tests/miniflare.mjs` sets.
+pub fn admin_token() -> String {
+    std::env::var("KLENBA_ADMIN_TOKEN").unwrap_or_else(|_| "test-admin-token".into())
 }
 
 fn run(what: &str, command: &mut Command, log: &File) {
@@ -45,6 +57,33 @@ fn run(what: &str, command: &mut Command, log: &File) {
 }
 
 async fn start() -> Worker {
+    let worker = match std::env::var("KLENBA_WORKER_URL") {
+        Ok(url) => Worker {
+            url: url.trim_end_matches('/').to_owned(),
+            storage: None,
+            log: None,
+            _miniflare: None,
+        },
+        Err(_) => start_miniflare(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5 * 60);
+    let probe = format!("{}/ns/{}/seq", worker.url, NamespaceId::random().to_hex());
+    loop {
+        if let Ok(response) = reqwest::get(&probe).await
+            && response.status().is_success()
+        {
+            return worker;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Worker did not start:\n{}",
+            worker.log_tail()
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+fn start_miniflare() -> Worker {
     let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let name = env!("CARGO_CRATE_NAME");
@@ -89,26 +128,11 @@ async fn start() -> Worker {
         .stderr(out)
         .spawn()
         .expect("sh runs");
-    let worker = Worker {
+    Worker {
         url: format!("http://127.0.0.1:{port}"),
-        storage,
-        log,
-        _miniflare: miniflare,
-    };
-    let deadline = Instant::now() + Duration::from_secs(5 * 60);
-    let probe = format!("{}/ns/{}/seq", worker.url, NamespaceId::random().to_hex());
-    loop {
-        if let Ok(response) = reqwest::get(&probe).await
-            && response.status().is_success()
-        {
-            return worker;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the Worker did not start under Miniflare:\n{}",
-            worker.log_tail()
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        storage: Some(storage),
+        log: Some(log),
+        _miniflare: Some(miniflare),
     }
 }
 
@@ -122,13 +146,26 @@ pub fn client() -> reqwest::Client {
 }
 
 impl Worker {
-    /// Everything the build and Miniflare have printed, panic messages included.
+    /// Whether this is a deployed Worker, rather than one under Miniflare.
+    pub fn is_deployed(&self) -> bool {
+        self._miniflare.is_none()
+    }
+
+    /// Everything the build and Miniflare have printed, panic messages included. Empty
+    /// for a deployed Worker: `npx wrangler tail` shows its output.
     pub fn log(&self) -> String {
-        std::fs::read_to_string(&self.log).unwrap_or_default()
+        let Some(log) = &self.log else {
+            return String::new();
+        };
+        std::fs::read_to_string(log).unwrap_or_default()
     }
 
     /// The end of that output, for failure messages.
     pub fn log_tail(&self) -> String {
+        if self.is_deployed() {
+            return "(a deployed Worker: `npx wrangler tail --env cloudtest` shows its output)"
+                .into();
+        }
         let text = self.log();
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(40)..].join("\n")

@@ -14,9 +14,6 @@ use klenba_api_conformance::Backend;
 use klenba_core::{NamespaceId, UserId};
 use serde_json::{Value, json};
 
-/// As `tests/miniflare.mjs` sets it.
-const ADMIN_TOKEN: &str = "test-admin-token";
-
 struct OnWorker {
     worker: &'static Worker,
     instance: String,
@@ -33,7 +30,7 @@ impl OnWorker {
     async fn admin(&self, method: reqwest::Method, path: &str, body: Value) -> (u16, Value) {
         let response = common::client()
             .request(method, format!("{}{path}", self.url()))
-            .bearer_auth(ADMIN_TOKEN)
+            .bearer_auth(common::admin_token())
             .json(&body)
             .send()
             .await
@@ -97,8 +94,9 @@ impl Backend for OnWorker {
         assert_eq!(status, 200, "{answer}");
     }
 
-    /// Every file the Worker's objects keep their storage in.
-    fn stored_files(&self) -> Vec<PathBuf> {
+    /// Every file the Worker's objects keep their storage in, under Miniflare. A deployed
+    /// Worker's cannot be read.
+    fn stored_files(&self) -> Option<Vec<PathBuf>> {
         fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -109,9 +107,10 @@ impl Backend for OnWorker {
                 }
             }
         }
+        let storage = self.worker.storage.as_ref()?;
         let mut files = Vec::new();
-        walk(&self.worker.storage.join("do"), &mut files);
-        files
+        walk(&storage.join("do"), &mut files);
+        Some(files)
     }
 }
 

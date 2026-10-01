@@ -24,7 +24,10 @@ async fn a_failing_case_is_reported() {
         !answer.is_ok_and(|r| r.status() == 200),
         "a failing case must not pass"
     );
-    // Its message reaches Miniflare's output.
+    // Its message reaches Miniflare's output. A deployed Worker's goes to its logs.
+    if w.is_deployed() {
+        return;
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while !w.log().contains("this case always fails") {
         assert!(Instant::now() < deadline, "no message:\n{}", w.log_tail());

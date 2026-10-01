@@ -1,8 +1,12 @@
-# klenba as a Cloudflare Worker: not deployed yet. `wrangler dev` runs it locally. The
-# tests run it under Miniflare instead, with the configuration in tests/miniflare.mjs.
+# klenba as a Cloudflare Worker. Deployed with the wrangler pinned in package.json:
+# `npx wrangler deploy` from this directory (docs/server.md). The tests run it under
+# Miniflare instead, with the configuration in tests/miniflare.mjs.
 name = "klenba"
 main = "build/worker/shim.mjs"
 compatibility_date = "2025-09-01"
+# Reachable at its workers.dev address for the import, until the switch gives it
+# klenba.abeautifulplace.dev as a custom domain and turns this off.
+workers_dev = true
 
 [build]
 command = "worker-build --release"
@@ -15,11 +19,15 @@ class_name = "NamespaceObject"
 name = "ACCOUNTS"
 class_name = "AccountsObject"
 
-# Chunk bytes, under the home server's keys. Change 4 names the home server's bucket here;
-# until then this one does not exist, so nothing can be deployed against it.
+# Chunk bytes, in the home server's bucket and under its keys, so the move copies none.
+# The deploy names that bucket here (docs/server.md); until then this one does not
+# exist, so nothing can be deployed against it.
 [[r2_buckets]]
 binding = "CHUNKS"
 bucket_name = "klenba-chunks-not-yet-chosen"
+
+# The admin token is a secret, never written here: `npx wrangler secret put
+# KLENBA_ADMIN_TOKEN`. Without it, the admin routes are not there.
 
 [[migrations]]
 tag = "v1"
@@ -28,3 +36,25 @@ new_sqlite_classes = ["NamespaceObject"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["AccountsObject"]
+
+# A throwaway deployment for testing on Cloudflare itself, with the test routes:
+# `npx wrangler deploy --env cloudtest`, then the Worker's tests with KLENBA_WORKER_URL
+# and KLENBA_ADMIN_TOKEN set, then `npx wrangler delete --env cloudtest`. A Worker of its
+# own (klenba-cloudtest), so its objects are its own, with a bucket of its own.
+[env.cloudtest]
+workers_dev = true
+
+[env.cloudtest.build]
+command = "worker-build --release --features conformance"
+
+[[env.cloudtest.durable_objects.bindings]]
+name = "NAMESPACE"
+class_name = "NamespaceObject"
+
+[[env.cloudtest.durable_objects.bindings]]
+name = "ACCOUNTS"
+class_name = "AccountsObject"
+
+[[env.cloudtest.r2_buckets]]
+binding = "CHUNKS"
+bucket_name = "klenba-test"

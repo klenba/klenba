@@ -49,12 +49,13 @@ impl Backend for Home {
     }
 
     /// The files at the top of the data directory: the database, and its secret.
-    fn stored_files(&self) -> Vec<PathBuf> {
-        std::fs::read_dir(self.0.dir.path())
+    fn stored_files(&self) -> Option<Vec<PathBuf>> {
+        let files = std::fs::read_dir(self.0.dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.is_file())
-            .collect()
+            .collect();
+        Some(files)
     }
 }
 

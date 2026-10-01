@@ -320,9 +320,6 @@ async fn namespaces_are_kept_apart() {
 
 // ---- The front door -----------------------------------------------------------------------
 
-/// The admin token `tests/miniflare.mjs` sets.
-const ADMIN_TOKEN: &str = "test-admin-token";
-
 /// Requests turned away before their body matters (no token, no such route, too large)
 /// get their answers, and the requests beside them get theirs.
 #[tokio::test]
@@ -399,7 +396,7 @@ async fn the_admin_routes_refuse_a_missing_or_wrong_token() {
     }
     let users = common::client()
         .get(format!("{base}/v1/admin/users"))
-        .bearer_auth(ADMIN_TOKEN)
+        .bearer_auth(common::admin_token())
         .send()
         .await
         .unwrap();
@@ -419,7 +416,7 @@ async fn racing_invites_for_one_username_make_one() {
             tokio::spawn(async move {
                 common::client()
                     .post(url)
-                    .bearer_auth(ADMIN_TOKEN)
+                    .bearer_auth(common::admin_token())
                     .json(&json!({ "username": "dora" }))
                     .send()
                     .await

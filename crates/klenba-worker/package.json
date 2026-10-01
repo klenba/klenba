@@ -1,8 +1,9 @@
 {
   "private": true,
-  "description": "Runs the Worker under Miniflare for its tests: see tests/miniflare.mjs.",
+  "description": "Miniflare runs the Worker for its tests (tests/miniflare.mjs); wrangler deploys it.",
   "type": "module",
   "devDependencies": {
-    "miniflare": "5.20260930.0-alpha"
+    "miniflare": "5.20260930.0-alpha",
+    "wrangler": "4.145.0"
   }
 }

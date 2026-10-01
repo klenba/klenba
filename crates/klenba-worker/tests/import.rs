@@ -20,9 +20,6 @@ use klenba_server::store::{AccountStore, AccountTx};
 use klenba_server::testing::TestServer;
 use serde_json::{Value, json};
 
-/// As `tests/miniflare.mjs` sets it.
-const ADMIN_TOKEN: &str = "test-admin-token";
-
 /// The home server, as the shared suite drives it.
 struct Home(TestServer);
 
@@ -53,8 +50,9 @@ impl Backend for Home {
         self.0.clock.advance(seconds);
     }
 
-    fn stored_files(&self) -> Vec<PathBuf> {
-        Vec::new()
+    /// Not needed: these tests do not run the stored-secrets case.
+    fn stored_files(&self) -> Option<Vec<PathBuf>> {
+        None
     }
 
     async fn add_namespace(&self, namespace: NamespaceId, owner: UserId) {
@@ -74,7 +72,7 @@ impl Backend for Home {
 async fn admin(method: reqwest::Method, url: String, body: Option<Value>) -> (u16, Value) {
     let mut request = common::client()
         .request(method, url)
-        .bearer_auth(ADMIN_TOKEN);
+        .bearer_auth(common::admin_token());
     if let Some(body) = body {
         request = request.json(&body);
     }

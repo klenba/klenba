@@ -39,8 +39,9 @@ pub trait Backend {
     /// Moves the server's clock forward.
     async fn advance_clock(&self, seconds: i64);
 
-    /// Every file the server keeps its data in.
-    fn stored_files(&self) -> Vec<PathBuf>;
+    /// Every file the server keeps its data in, or None where they cannot be read, as on
+    /// Cloudflare.
+    fn stored_files(&self) -> Option<Vec<PathBuf>>;
 
     /// Adds a namespace owned by `owner`, as a shared folder would be.
     async fn add_namespace(&self, namespace: NamespaceId, owner: UserId);

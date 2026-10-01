@@ -187,8 +187,12 @@ pub async fn the_server_stores_only_hashes_of_secrets<B: Backend>(server: B) {
         session.device_token.as_bytes().to_vec(),
         code.as_bytes().to_vec(),
     ];
+    // Where the files cannot be read, the signup above is all this case checks.
+    let Some(files) = server.stored_files() else {
+        return;
+    };
     let mut read = 0;
-    for path in server.stored_files() {
+    for path in files {
         // A database's journal can come and go while other tests write.
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
