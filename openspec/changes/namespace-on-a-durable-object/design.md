@@ -110,6 +110,8 @@ These are native tests over HTTP against the same Worker:
 - **The deliberately failing case runs alone, in its own test binary (`tests/failing_case.rs`) and so its own Worker.** A panic in a Worker kills the future that would answer, so its request never answers, and it leaves the WebAssembly instance unusable until workerd replaces it. Run beside the other tests, it failed them. Cargo runs test binaries one at a time, and each stops its `wrangler` when it exits.
 - **Every request the tests make has a timeout,** and one that never answers counts as a failed case.
 - **The `sh` wrapper around wrangler also stops it on TERM, INT or HUP,** not only when its input closes. A timeout around the tests otherwise left wrangler and workerd running.
+- **A request that `wrangler dev`'s proxy drops is sent again,** up to three times in all. The proxy sits between the tests and the Worker, and drops a request that arrives just as its idle connection to the Worker closes. Wrangler retries only GET and HEAD, so on CI a racing commit failed with "Network connection lost" before it reached the Worker. Sending again cannot make a test pass wrongly: a request that did run would, run twice, leave an extra sequence value or a conflict.
+- **A failed answer shows its text, and wrangler's log,** since errors from the runtime come as plain text, not JSON.
 
 ### D8. CI: a `worker` job
 
@@ -131,6 +133,8 @@ These are native tests over HTTP against the same Worker:
 - **[The routes are unauthenticated]** → They are never deployed. Change 2 puts the accounts object and sign-in in front, before change 4 deploys.
 - **[A panic in a Worker stalls the requests around it]** (found while building the harness) → Its request never answers, and the instance is unusable until workerd replaces it. The Worker's request paths must not panic. That matters most for change 2's front door, and for `expect`s that could fire on bad input.
 - **[Answering without reading a request body disrupts other requests]** (found while building the harness) → workerd raises "Can't read from request stream after response has been sent", resets the Worker, and drops requests in flight with it. Every route here reads its body before answering. Change 2's front door must too, above all when it turns an upload away early (a bad token, over quota): it reads or discards the body first.
+
+- **[`wrangler dev`'s proxy drops a request now and then]** (found on CI) → The tests send such a request again (D7). Change 4's tests against the deployed Worker do not go through the proxy.
 
 ## Migration Plan
 

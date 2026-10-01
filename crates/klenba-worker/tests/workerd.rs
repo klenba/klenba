@@ -10,6 +10,7 @@ mod common;
 use common::{commit, create, namespace, seq, update, worker};
 use klenba_core::ChunkId;
 use klenba_protocol::{ChunkRef, Op};
+use reqwest::Method;
 use serde_json::json;
 
 // ---- The harness itself ------------------------------------------------------------------
@@ -54,11 +55,14 @@ async fn the_namespace_cases_pass_inside_the_worker() {
     let mut failed = Vec::new();
     for case in CASES {
         // A failing case panics, and its request fails or never answers.
-        let answer = common::client()
-            .post(format!("{}/__conformance/namespace/{case}", w.url))
-            .send()
+        let answer = w
+            .send(
+                Method::POST,
+                &format!("/__conformance/namespace/{case}"),
+                None,
+            )
             .await;
-        if !answer.is_ok_and(|r| r.status() == 200) {
+        if !answer.is_ok_and(|(status, _)| status == 200) {
             failed.push(case);
         }
     }

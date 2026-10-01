@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use klenba_core::metadata::EntryKind;
 use klenba_core::{EntryId, NameTag, NamespaceId};
 use klenba_protocol::{ChunkRef, DeviceId, Op};
+use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
@@ -111,22 +112,43 @@ impl Worker {
     }
 
     pub async fn get(&self, path: &str) -> (u16, Value) {
-        let response = client()
-            .get(format!("{}{path}", self.url))
-            .send()
-            .await
-            .unwrap();
-        answer(response).await
+        self.send(Method::GET, path, None).await.unwrap()
     }
 
     pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
-        let response = client()
-            .post(format!("{}{path}", self.url))
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        answer(response).await
+        self.send(Method::POST, path, Some(&body)).await.unwrap()
+    }
+
+    /// Sends a request, and again if `wrangler dev`'s proxy dropped it on the way to the
+    /// Worker, which wrangler itself does only for GET and HEAD. The proxy drops one most
+    /// often when it arrives just as the proxy's idle connection to the Worker closes,
+    /// about five seconds after its last use.
+    ///
+    /// Sending again cannot make a test pass wrongly: a request that did reach the Worker
+    /// would, run twice, leave an extra sequence value or a conflict, and fail its test.
+    ///
+    /// `Err` when there is no answer in time.
+    pub async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> reqwest::Result<(u16, Value)> {
+        const DROPPED: &str = "Error: Network connection lost.";
+        let mut attempt = 1;
+        loop {
+            let mut request = client().request(method.clone(), format!("{}{path}", self.url));
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            let (status, answer) = answer(request.send().await?).await;
+            let dropped = status == 500 && answer.as_str().is_some_and(|t| t.starts_with(DROPPED));
+            if !dropped || attempt == 3 {
+                return Ok((status, answer));
+            }
+            eprintln!("{method} {path}: dropped by wrangler's proxy, sending it again");
+            attempt += 1;
+        }
     }
 }
 
