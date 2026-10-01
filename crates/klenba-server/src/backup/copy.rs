@@ -82,8 +82,17 @@ mod tests {
                 }
             })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        let before = state.namespace(ns).seq().await.unwrap();
+        // Copy once commits are under way: however long the first one takes to land.
+        let started = std::time::Instant::now();
+        let mut before = 0;
+        while before == 0 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "no commit landed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            before = state.namespace(ns).seq().await.unwrap();
+        }
         let bytes = copy_database(&store, dir.path()).await.unwrap();
         committer.await.unwrap();
         for leftover in [TEMP_FILE, "backup.tmp-wal", "backup.tmp-shm"] {
