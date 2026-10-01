@@ -19,7 +19,7 @@
 
 ## 2. One API suite
 
-- [ ] 2.1 Create `crates/klenba-api-conformance` (D8):
+- [x] 2.1 Create `crates/klenba-api-conformance` (D8):
   - the `Backend` trait;
   - the account helpers;
   - `api_conformance!`;

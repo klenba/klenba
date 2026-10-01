@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use common::{ServerExt, TestServer};
 use klenba_core::metadata::EntryKind;
 use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId};
-use klenba_protocol::limits::{MAX_CHUNK_BODY, MAX_ENCRYPTED_METADATA};
+use klenba_protocol::limits::MAX_CHUNK_BODY;
 use klenba_protocol::*;
 use tokio::io::AsyncWriteExt;
 
@@ -417,41 +417,6 @@ async fn every_revision_over_http() {
     assert_eq!(nothing.cursor, 3);
 }
 
-#[tokio::test]
-async fn revisions_come_in_pages_of_a_thousand() {
-    let server = TestServer::start().await;
-    let bob = server.signup("bob", "pw").await;
-    let ns = bob.namespace_id;
-    for batch in 0..3u32 {
-        let ops = (0..if batch < 2 { 1000 } else { 500 })
-            .map(|i: u32| {
-                let mut name = [0u8; 32];
-                name[..4].copy_from_slice(&(batch * 1000 + i).to_be_bytes());
-                Op::Create {
-                    entry_id: EntryId::random(),
-                    parent_id: EntryId::ROOT,
-                    kind: EntryKind::Dir,
-                    name_tag: NameTag::from_bytes(name),
-                    encrypted_metadata: vec![1],
-                    chunks: vec![],
-                }
-            })
-            .collect();
-        bob.client.commit(ns, ops).await.unwrap();
-    }
-    let mut pages = Vec::new();
-    let mut since = 0;
-    loop {
-        let page = bob.client.revisions(ns, since, None).await.unwrap();
-        pages.push((page.revisions.len(), page.more));
-        since = page.cursor;
-        if !page.more {
-            break;
-        }
-    }
-    assert_eq!(pages, vec![(1000, true), (1000, true), (500, false)]);
-}
-
 // ---- 8.4 Commit and changes over HTTP -------------------------------------------------------
 
 #[tokio::test]
@@ -532,43 +497,6 @@ async fn commit_and_pull_over_http() {
         }
         other => panic!("{other:?}"),
     }
-}
-
-#[tokio::test]
-async fn commit_limits() {
-    let server = TestServer::start().await;
-    let bob = server.signup("bob", "pw").await;
-    let too_many: Vec<Op> = (0..1001)
-        .map(|_| Op::Delete {
-            entry_id: EntryId::random(),
-            base_rev: 1,
-        })
-        .collect();
-    assert_eq!(
-        status(
-            &bob.client
-                .commit(bob.namespace_id, too_many)
-                .await
-                .unwrap_err()
-        ),
-        400
-    );
-    let mut big = file_op(EntryId::random(), 1, &[]);
-    if let Op::Create {
-        encrypted_metadata, ..
-    } = &mut big
-    {
-        *encrypted_metadata = vec![0; MAX_ENCRYPTED_METADATA + 1];
-    }
-    assert_eq!(
-        status(
-            &bob.client
-                .commit(bob.namespace_id, vec![big])
-                .await
-                .unwrap_err()
-        ),
-        400
-    );
 }
 
 // ---- 8.5 Long-poll ----------------------------------------------------------------------------

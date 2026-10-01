@@ -1917,6 +1917,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "klenba-api-conformance"
+version = "0.1.0"
+dependencies = [
+ "klenba-client",
+ "klenba-core",
+ "klenba-protocol",
+]
+
+[[package]]
 name = "klenba-client"
 version = "0.1.0"
 dependencies = [
@@ -2000,6 +2009,7 @@ dependencies = [
  "chacha20poly1305",
  "clap",
  "getrandom 0.4.3",
+ "klenba-api-conformance",
  "klenba-client",
  "klenba-core",
  "klenba-protocol",

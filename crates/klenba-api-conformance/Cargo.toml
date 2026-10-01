@@ -1,0 +1,15 @@
+[package]
+name = "klenba-api-conformance"
+description = "The HTTP API's black-box tests, run against every server that serves it: the home server and the Worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+klenba-client.workspace = true
+klenba-core.workspace = true
+klenba-protocol.workspace = true
+
+[lints]
+workspace = true

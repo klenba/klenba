@@ -41,6 +41,7 @@ test-support = ["dep:tempfile", "dep:s3s", "dep:async-trait"]
 [dev-dependencies]
 # This crate's own integration tests use the test server too.
 klenba-server = { path = ".", features = ["test-support"] }
+klenba-api-conformance.workspace = true
 klenba-client.workspace = true
 klenba-rules = { workspace = true, features = ["axum", "conformance"] }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
