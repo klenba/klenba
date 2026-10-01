@@ -56,11 +56,18 @@
 
 ## 5. End to end
 
-- [ ] 5.1 Verify the whole workspace passes on all three CI jobs, checked on the last pushed commit.
-- [ ] 5.2 On the owner's server:
+- [x] 5.1 Verify the whole workspace passes on all three CI jobs, checked on the last pushed commit.
+- [x] 5.2 On the owner's server:
   - deploy the new image;
   - create the backup key, keep it in the password manager and mount it as a secret;
   - restart, and see the first backup logged at startup and listed by `admin restore-backup`;
   - restore it into a scratch volume and compare `admin users` there with the live server's, without ever serving the scratch copy.
 
   Verify each step is observed working. Record the results here, with the database's size and the backup's.
+  - 2026-10-01: CI passed all three jobs on `5bf09b7`, the implementation.
+  - The owner's server on 192.168.1.116 was rebuilt from `5bf09b7`, with the previous image kept as `klenba-server:before-backups`.
+  - A key was made with `admin backup-key` and saved in the owner's password manager. It is mounted read-only as `/run/secrets/backup_key`, owned by the container's user with mode 400, and named by `KLENBA_BACKUP_KEY_FILE`.
+  - On restart the log said `backups on; none taken yet`, then `backed up the database as 20261001T004724Z (413785 bytes)` within a second. `admin restore-backup` listed it as 404.1 KiB.
+  - It was restored into a scratch volume, `klenba-restore-check`, which printed when the backup was taken and the advice to sign out and in again. That copy was never served.
+  - `admin users` on the restored copy and on the live server both said `yuritomanek  active  1.2 GiB of unlimited, 1 device`.
+  - The restored database is 413,696 bytes and the backup 413,785. The 89-byte difference is the format's header, time, secret and authentication tag.
