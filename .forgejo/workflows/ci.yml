@@ -155,6 +155,15 @@ jobs:
       - name: Test the Worker in workerd
         run: cargo test -p klenba-worker -- --ignored
 
+      # What wrangler and workerd said, which the tests only show in part.
+      - name: Show wrangler's errors
+        if: failure()
+        run: |
+          for log in target/tmp/wrangler-*.log; do
+            echo "== $log"
+            grep -E -A2 "ERROR|WARNING" "$log" | sed 's/\x1b\[[0-9;]*m//g' | tail -60 || true
+          done
+
       - name: Trim the cache
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
