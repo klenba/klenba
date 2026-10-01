@@ -161,7 +161,8 @@ async fn cleanup_racing_a_commit_keeps_committed_chunks() {
             })
         };
         let result = committing.await.unwrap();
-        assert_eq!(cleaning.await.unwrap().0, 200);
+        let (status, cleaned) = cleaning.await.unwrap();
+        assert_eq!(status, 200, "{cleaned}\n{}", w.log_tail());
         let (_, missing) = w
             .post(
                 &format!("/ns/{ns}/missing"),

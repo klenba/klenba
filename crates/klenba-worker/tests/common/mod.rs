@@ -116,8 +116,7 @@ impl Worker {
             .send()
             .await
             .unwrap();
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap_or(Value::Null))
+        answer(response).await
     }
 
     pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
@@ -127,9 +126,19 @@ impl Worker {
             .send()
             .await
             .unwrap();
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap_or(Value::Null))
+        answer(response).await
     }
+}
+
+/// The status and the body: JSON, or else the body's text as a JSON string, since an error
+/// from the runtime comes as plain text.
+async fn answer(response: reqwest::Response) -> (u16, Value) {
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
 }
 
 /// A namespace no test has used.
@@ -179,7 +188,7 @@ pub async fn commit(w: &Worker, ns: &str, ops: Vec<Op>) -> Vec<(String, u64)> {
         "ops": ops,
     });
     let (status, answer) = w.post(&format!("/ns/{ns}/commit"), body).await;
-    assert_eq!(status, 200, "{answer}");
+    assert_eq!(status, 200, "{answer}\n{}", w.log_tail());
     answer["results"]
         .as_array()
         .unwrap()
