@@ -42,9 +42,11 @@ async fn two_computers_over_a_bucket() {
         big,
         "byte for byte"
     );
+    // Chunks are at most 8 MiB, so 20 MiB is at least 3, whatever the chunking key; with
+    // the plan, at least 4 objects.
     assert!(
-        bucket.keys().len() >= 8,
-        "a 20 MiB file is many chunks: {:?}",
+        bucket.keys().len() >= 4,
+        "a 20 MiB file is several chunks: {:?}",
         bucket.keys().len()
     );
     let on_disk: Vec<_> = walk(&server.dir.path().join("chunks"));
