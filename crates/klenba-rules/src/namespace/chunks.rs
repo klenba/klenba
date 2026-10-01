@@ -136,7 +136,7 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
 }
 
 /// Deletes bytes nothing records. A failure is only logged: the daily sweep removes them.
-pub(crate) async fn discard<B: BlobStore>(
+pub async fn discard<B: BlobStore>(
     blobs: &B,
     namespace: NamespaceId,
     id: ChunkId,

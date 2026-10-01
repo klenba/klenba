@@ -166,9 +166,9 @@ mod tests {
     use crate::chunks::{download, upload};
     use crate::datadir::{CHUNKS_DIR, DataDir};
     use crate::http::AppState;
-    use crate::store::conformance::user_with_namespace;
     use crate::store::{NamespaceStore, NamespaceTx};
     use crate::testing::TestBucket;
+    use klenba_rules::conformance::user_with_namespace;
 
     fn body(n: u8) -> Vec<u8> {
         let mut bytes = vec![VERSION_1, ALG_XCHACHA20_POLY1305];

@@ -127,9 +127,9 @@ mod tests {
     use super::*;
     use crate::blob::{Blobs, DiskBlobStore, S3BlobStore};
     use crate::namespace::{LEFTOVER_AGE_SECS, UNCOMMITTED_TTL_SECS};
-    use crate::store::conformance::user_with_namespace;
     use crate::store::sqlite::tests::temp_store;
     use crate::testing::TestBucket;
+    use klenba_rules::conformance::user_with_namespace;
 
     fn now() -> i64 {
         SystemTime::now()

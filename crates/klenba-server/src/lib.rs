@@ -4,7 +4,6 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-pub mod accounts;
 pub mod admin;
 pub mod backup;
 pub mod blob;
@@ -12,16 +11,15 @@ pub mod chunks;
 pub mod clock;
 pub mod config;
 pub mod datadir;
-pub mod error;
 pub mod http;
 pub mod move_chunks;
-pub mod namespace;
-pub mod notify;
 pub mod store;
 pub mod sync;
 #[cfg(feature = "test-support")]
 pub mod testing;
-pub mod throttle;
+
+// The rules, from the crate that a Worker runs too, where they always were.
+pub use klenba_rules::{accounts, error, namespace, notify, throttle};
 
 use backup::Backups;
 use blob::Blobs;

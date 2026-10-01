@@ -10,16 +10,13 @@
 mod chunks;
 mod commit;
 
-use std::time::Duration;
-
 use klenba_core::NamespaceId;
 use klenba_protocol::limits::MAX_CHANGES_PAGE;
 use klenba_protocol::{ChangesResponse, RevisionState, RevisionsResponse};
 
-pub(crate) use chunks::discard;
+pub use chunks::discard;
 pub use chunks::{LEFTOVER_AGE_SECS, QuotaLimit, RecordOutcome, UNCOMMITTED_TTL_SECS};
-#[cfg(test)]
-pub(crate) use commit::entry_state;
+pub use commit::entry_state;
 
 use crate::blob::BlobStore;
 use crate::error::ApiResult;
@@ -112,17 +109,11 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
         Ok(self.store.read_namespace(self.id).await?.usage().await?)
     }
 
-    /// Waits until a commit takes the sequence value past `cursor`, for at most
-    /// `timeout`. True when it has, at once if it already had; false when the time ran
-    /// out.
-    pub async fn wait(&self, cursor: u64, timeout: Duration) -> ApiResult<bool> {
-        // Subscribe before reading, so a commit in between is not missed.
-        let mut commits = self.notifier.subscribe(self.id);
-        if self.seq().await? > cursor {
-            return Ok(true);
-        }
-        let passed = tokio::time::timeout(timeout, commits.wait_for(|seq| *seq > cursor)).await;
-        Ok(matches!(passed, Ok(Ok(_))))
+    /// The namespace's latest sequence value as commits publish it, for waiting on
+    /// the next. Subscribe before reading [`Namespace::seq`], so a commit in between is
+    /// not missed.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.notifier.subscribe(self.id)
     }
 }
 

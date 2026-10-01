@@ -56,6 +56,13 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # klenba-rules is what a Cloudflare Worker would run, so it must keep building for
+      # WebAssembly: with its default features, which leave out the server's axum.
+      - name: Build the rules for WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check -p klenba-rules --target wasm32-unknown-unknown
+
       - name: Supply chain (cargo-deny)
         run: |
           name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
@@ -69,7 +76,7 @@ jobs:
       # run anyway, so they are left out of it.
       - name: Trim the cache
         if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo clean -p klenba-core -p klenba-protocol -p klenba-server -p klenba-client
+        run: cargo clean -p klenba-core -p klenba-protocol -p klenba-rules -p klenba-server -p klenba-client
 
       - name: Save the cargo cache
         if: steps.cache.outputs.cache-hit != 'true'
@@ -122,3 +129,10 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+      # klenba-rules is what a Cloudflare Worker would run, so it must keep building for
+      # WebAssembly: with its default features, which leave out the server's axum.
+      - name: Build the rules for WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check -p klenba-rules --target wasm32-unknown-unknown

@@ -284,7 +284,7 @@ mod tests {
     }
 
     async fn store_a_chunk(data: &DataDir) {
-        let (_, ns) = crate::store::conformance::user_with_namespace(&data.store, 1).await;
+        let (_, ns) = klenba_rules::conformance::user_with_namespace(&data.store, 1).await;
         let mut tx = data.store.write_namespace(ns).await.unwrap();
         tx.insert_chunk(
             klenba_core::ChunkId::from_bytes([1; 32]),

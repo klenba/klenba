@@ -27,11 +27,11 @@ fn device(n: u8, user: UserId, created_at: i64) -> DeviceRow {
     }
 }
 
-async fn reachable<S: AccountStore>(store: S) {
+pub async fn reachable<S: AccountStore>(store: S) {
     store.read_accounts().await.unwrap().ping().await.unwrap();
 }
 
-async fn invites_and_users<S: AccountStore>(store: S) {
+pub async fn invites_and_users<S: AccountStore>(store: S) {
     let mut tx = store.write_accounts().await.unwrap();
     let invite = InviteRow {
         code_hash: [3; 32],
@@ -97,7 +97,7 @@ async fn invites_and_users<S: AccountStore>(store: S) {
     tx.commit().await.unwrap();
 }
 
-async fn devices<S: AccountStore>(store: S) {
+pub async fn devices<S: AccountStore>(store: S) {
     let u = user(1);
     let mut tx = store.write_accounts().await.unwrap();
     tx.insert_user(&u).await.unwrap();
@@ -129,7 +129,7 @@ async fn devices<S: AccountStore>(store: S) {
     tx.commit().await.unwrap();
 }
 
-async fn namespaces_and_mounts<S: AccountStore>(store: S) {
+pub async fn namespaces_and_mounts<S: AccountStore>(store: S) {
     let (alice, home) = user_with_namespace(&store, 1).await;
     let (bob, _) = user_with_namespace(&store, 2).await;
     let extra = NamespaceId::from_bytes([50; 16]);
@@ -177,7 +177,7 @@ async fn namespaces_and_mounts<S: AccountStore>(store: S) {
     );
 }
 
-async fn writes_are_serialized<S: AccountStore>(store: S) {
+pub async fn writes_are_serialized<S: AccountStore>(store: S) {
     let (user, _) = user_with_namespace(&store, 1).await;
     // Many writers each read a value, then store one more. Serialized writers never
     // lose an increment.
@@ -200,7 +200,7 @@ async fn writes_are_serialized<S: AccountStore>(store: S) {
     assert_eq!(tx.user(user).await.unwrap().unwrap().quota_bytes, Some(20));
 }
 
-async fn uncommitted_writes_roll_back<S: AccountStore>(store: S) {
+pub async fn uncommitted_writes_roll_back<S: AccountStore>(store: S) {
     let mut tx = store.write_accounts().await.unwrap();
     tx.insert_user(&user(1)).await.unwrap();
     drop(tx);
@@ -208,11 +208,116 @@ async fn uncommitted_writes_roll_back<S: AccountStore>(store: S) {
     assert_eq!(read.user_by_username("user1").await.unwrap(), None);
 }
 
-conformance!(
-    reachable,
-    invites_and_users,
-    devices,
-    namespaces_and_mounts,
-    writes_are_serialized,
-    uncommitted_writes_roll_back,
-);
+// ---- The accounts service over the store --------------------------------------------
+
+use klenba_core::keys::{Argon2Params, create_account};
+use klenba_protocol::{ErrorCode, SignupRequest};
+
+use crate::accounts::{
+    OwnerQuota, authenticate, create_invite, invite_info, namespace_quota, namespaces,
+    owned_namespaces, signup,
+};
+
+/// A signup request for the invite `code`, as a client would make it.
+pub async fn signup_request<S: AccountStore>(
+    store: &S,
+    code: &str,
+) -> (SignupRequest, UserId, NamespaceId) {
+    let invite = invite_info(store, code, 0).await.unwrap();
+    let keys = create_account(
+        invite.user_id,
+        invite.namespace_id,
+        "pw",
+        Argon2Params::MINIMUM,
+    )
+    .unwrap();
+    let request = SignupRequest {
+        invite_code: code.to_owned(),
+        bundle: keys.bundle.encode(),
+        password_auth_key: *keys.password_auth_key.as_bytes(),
+        recovery_auth_key: *keys.recovery_auth_key.as_bytes(),
+        device_name: "laptop".into(),
+    };
+    (request, invite.user_id, invite.namespace_id)
+}
+
+pub async fn owners_and_their_quota<S: AccountStore>(store: S) {
+    let (alice, home) = user_with_namespace(&store, 1).await;
+    let (_, bobs) = user_with_namespace(&store, 2).await;
+    let extra = NamespaceId::from_bytes([50; 16]);
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.insert_namespace(extra, alice).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut all = namespaces(&store).await.unwrap();
+    all.sort();
+    let mut expected = vec![home, bobs, extra];
+    expected.sort();
+    assert_eq!(all, expected);
+    let mut owned = vec![home, extra];
+    owned.sort();
+    assert_eq!(owned_namespaces(&store, alice).await.unwrap(), owned);
+
+    assert_eq!(namespace_quota(&store, home).await.unwrap(), None);
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.set_quota("user1", Some(50)).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    assert_eq!(
+        namespace_quota(&store, home).await.unwrap(),
+        Some(OwnerQuota {
+            quota: 50,
+            other_namespaces: vec![extra],
+        })
+    );
+    assert_eq!(namespace_quota(&store, bobs).await.unwrap(), None);
+    let err = namespace_quota(&store, NamespaceId::from_bytes([0; 16]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+pub async fn a_signed_in_device_brings_its_mounts<S: AccountStore>(store: S) {
+    let (code, _) = create_invite(&store, "dora", 0).await.unwrap();
+    let (request, user, home) = signup_request(&store, &code).await;
+    let session = signup(&store, &request, 0).await.unwrap();
+
+    let signed_in = authenticate(&store, &session.device_token, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        (signed_in.user.id, signed_in.device.id),
+        (user, session.device_id)
+    );
+    assert_eq!(signed_in.mounts, vec![home]);
+    let err = authenticate(&store, "not a token", 10).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthenticated);
+}
+
+pub async fn a_failed_signup_leaves_nothing<S: AccountStore>(store: S) {
+    let (code, _) = create_invite(&store, "carol", 0).await.unwrap();
+    let (request, user, namespace) = signup_request(&store, &code).await;
+    // Someone else already has the namespace the invite reserved, so signup fails after
+    // writing the user.
+    let (someone, _) = user_with_namespace(&store, 1).await;
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.insert_namespace(namespace, someone).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    assert!(signup(&store, &request, 0).await.is_err());
+    let mut read = store.read_accounts().await.unwrap();
+    assert_eq!(read.user_by_username("carol").await.unwrap(), None);
+    assert!(read.devices(user).await.unwrap().is_empty());
+    assert!(read.mounts(user).await.unwrap().is_empty());
+    assert_eq!(
+        read.namespace_owner(namespace).await.unwrap(),
+        Some(someone),
+        "only what was there before"
+    );
+    drop(read);
+    invite_info(&store, &code, 0)
+        .await
+        .expect("the invite is still unused");
+}

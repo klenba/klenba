@@ -15,7 +15,7 @@ fn entry(id: u8, parent: EntryId, kind: EntryKind, tag: u8, seq: u64) -> EntryRo
     }
 }
 
-async fn an_empty_namespace_reads_empty<S: FreshNamespace>(store: S) {
+pub async fn an_empty_namespace_reads_empty<S: FreshNamespace>(store: S) {
     let ns = store.fresh_namespace(1).await;
     let mut tx = store.read_namespace(ns).await.unwrap();
     assert_eq!(tx.seq().await.unwrap(), 0);
@@ -31,7 +31,7 @@ async fn an_empty_namespace_reads_empty<S: FreshNamespace>(store: S) {
     assert_eq!(tx.entry(EntryId::from_bytes([1; 16])).await.unwrap(), None);
 }
 
-async fn entries_revisions_and_chunks<S: FreshNamespace>(store: S) {
+pub async fn entries_revisions_and_chunks<S: FreshNamespace>(store: S) {
     let ns = store.fresh_namespace(1).await;
     let mut tx = store.write_namespace(ns).await.unwrap();
     assert_eq!(tx.next_seq().await.unwrap(), 1);
@@ -115,7 +115,7 @@ async fn entries_revisions_and_chunks<S: FreshNamespace>(store: S) {
     tx.commit().await.unwrap();
 }
 
-async fn namespaces_are_separate<S: FreshNamespace>(store: S) {
+pub async fn namespaces_are_separate<S: FreshNamespace>(store: S) {
     let (a, b) = (
         store.fresh_namespace(1).await,
         store.fresh_namespace(2).await,
@@ -144,7 +144,7 @@ async fn namespaces_are_separate<S: FreshNamespace>(store: S) {
     );
 }
 
-async fn writes_are_serialized<S: FreshNamespace>(store: S) {
+pub async fn writes_are_serialized<S: FreshNamespace>(store: S) {
     let ns = store.fresh_namespace(1).await;
     // Many writers each read the counter, then increment it. Serialized writers
     // never lose an increment.
@@ -169,7 +169,7 @@ async fn writes_are_serialized<S: FreshNamespace>(store: S) {
     );
 }
 
-async fn reads_see_one_snapshot<S: FreshNamespace>(store: S) {
+pub async fn reads_see_one_snapshot<S: FreshNamespace>(store: S) {
     let ns = store.fresh_namespace(1).await;
     let mut read = store.read_namespace(ns).await.unwrap();
     assert_eq!(read.seq().await.unwrap(), 0);
@@ -187,7 +187,7 @@ async fn reads_see_one_snapshot<S: FreshNamespace>(store: S) {
     assert_eq!(read.seq().await.unwrap(), 1);
 }
 
-async fn uncommitted_writes_roll_back<S: FreshNamespace>(store: S) {
+pub async fn uncommitted_writes_roll_back<S: FreshNamespace>(store: S) {
     let ns = store.fresh_namespace(1).await;
     let mut tx = store.write_namespace(ns).await.unwrap();
     tx.next_seq().await.unwrap();
@@ -204,35 +204,30 @@ async fn uncommitted_writes_roll_back<S: FreshNamespace>(store: S) {
 
 use klenba_protocol::{ChunkRef as WireChunk, ConflictCode, Op, OpResult};
 
-use crate::blob::{BlobStore, DiskBlobStore};
+use super::MemoryBlobs;
+use crate::blob::BlobStore;
 use crate::namespace::{Namespace, QuotaLimit, RecordOutcome, UNCOMMITTED_TTL_SECS};
 use crate::notify::LocalNotifier;
 
 const DEVICE: DeviceId = DeviceId::from_bytes([0xdd; 16]);
 
-/// A namespace behind the service, with its bytes in a temporary directory.
+/// A namespace behind the service, with its bytes in memory.
 struct Fixture<S: FreshNamespace> {
     store: S,
     ns: NamespaceId,
-    blobs: DiskBlobStore,
-    notifier: LocalNotifier,
-    namespace: Namespace<S, DiskBlobStore, LocalNotifier>,
-    _dir: tempfile::TempDir,
+    blobs: MemoryBlobs,
+    namespace: Namespace<S, MemoryBlobs, LocalNotifier>,
 }
 
 impl<S: FreshNamespace> Fixture<S> {
     async fn new(store: S) -> Fixture<S> {
         let ns = store.fresh_namespace(1).await;
-        let dir = tempfile::tempdir().unwrap();
-        let blobs = DiskBlobStore::new(dir.path());
-        let notifier = LocalNotifier::default();
+        let blobs = MemoryBlobs::default();
         Fixture {
-            namespace: Namespace::new(store.clone(), blobs.clone(), notifier.clone(), ns),
+            namespace: Namespace::new(store.clone(), blobs.clone(), LocalNotifier::default(), ns),
             store,
             ns,
             blobs,
-            notifier,
-            _dir: dir,
         }
     }
 
@@ -329,7 +324,7 @@ fn ok(result: &OpResult) -> (u64, u64) {
     }
 }
 
-async fn operations_and_revisions<S: FreshNamespace>(store: S) {
+pub async fn operations_and_revisions<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let results = f
         .commit(vec![
@@ -380,7 +375,7 @@ async fn operations_and_revisions<S: FreshNamespace>(store: S) {
     );
 }
 
-async fn revision_conflicts<S: FreshNamespace>(store: S) {
+pub async fn revision_conflicts<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     ok(&f.one(file(1, EntryId::ROOT, 1)).await);
     assert_eq!(
@@ -412,7 +407,7 @@ async fn revision_conflicts<S: FreshNamespace>(store: S) {
     );
 }
 
-async fn tree_rules<S: FreshNamespace>(store: S) {
+pub async fn tree_rules<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     ok(&f.one(dir(1, EntryId::ROOT, 1)).await);
     ok(&f.one(dir(2, id(1), 2)).await);
@@ -461,7 +456,7 @@ async fn tree_rules<S: FreshNamespace>(store: S) {
     );
 }
 
-async fn chunk_references<S: FreshNamespace>(store: S) {
+pub async fn chunk_references<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let stored = ChunkId::from_bytes([1; 32]);
     f.store_chunk(stored, 100, 0).await;
@@ -509,7 +504,7 @@ async fn chunk_references<S: FreshNamespace>(store: S) {
     );
 }
 
-async fn one_conflict_does_not_sink_the_batch<S: FreshNamespace>(store: S) {
+pub async fn one_conflict_does_not_sink_the_batch<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let creates: Vec<Op> = (1..=100).map(|n| file(n, EntryId::ROOT, n)).collect();
     f.commit(creates).await.iter().for_each(|r| {
@@ -529,7 +524,7 @@ async fn one_conflict_does_not_sink_the_batch<S: FreshNamespace>(store: S) {
     assert_eq!(conflict(&results[49]), ConflictCode::Stale);
 }
 
-async fn edit_beats_delete<S: FreshNamespace>(store: S) {
+pub async fn edit_beats_delete<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     f.commit(vec![
         dir(1, EntryId::ROOT, 1),
@@ -551,7 +546,7 @@ async fn edit_beats_delete<S: FreshNamespace>(store: S) {
     assert!(!tx.entry(id(4)).await.unwrap().unwrap().deleted);
 }
 
-async fn racing_commits<S: FreshNamespace>(store: S) {
+pub async fn racing_commits<S: FreshNamespace>(store: S) {
     let f = std::sync::Arc::new(Fixture::new(store).await);
     let mut tasks = Vec::new();
     for n in 1..=20u8 {
@@ -596,7 +591,7 @@ async fn racing_commits<S: FreshNamespace>(store: S) {
     assert_eq!(oks, 1, "exactly one of two devices editing one file wins");
 }
 
-async fn changes_feed<S: FreshNamespace>(store: S) {
+pub async fn changes_feed<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     for batch in 0..3u32 {
         let ops: Vec<Op> = (0..if batch < 2 { 1000 } else { 500 })
@@ -663,7 +658,7 @@ async fn changes_feed<S: FreshNamespace>(store: S) {
 
 // ---- Revision feed (namespace-sync spec) -----------------------------------------------
 
-async fn revision_feed<S: FreshNamespace>(store: S) {
+pub async fn revision_feed<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let (a, b) = (ChunkId::from_bytes([1; 32]), ChunkId::from_bytes([2; 32]));
     f.store_chunk(a, 100, 0).await;
@@ -729,60 +724,9 @@ async fn revision_feed<S: FreshNamespace>(store: S) {
     assert!(tx.revisions_since(5, 1000).await.unwrap().is_empty());
 }
 
-// ---- Waiting for changes (namespace-sync spec) -----------------------------------------
-
-async fn waiting_for_changes<S: FreshNamespace>(store: S) {
-    use std::time::{Duration, Instant};
-
-    use crate::notify::Notifier;
-
-    let f = std::sync::Arc::new(Fixture::new(store).await);
-    let long = Duration::from_secs(30);
-    let prompt = Duration::from_secs(5);
-
-    // Already past the cursor: at once.
-    ok(&f.one(dir(1, EntryId::ROOT, 1)).await);
-    assert_eq!(f.namespace.seq().await.unwrap(), 1);
-    let started = Instant::now();
-    assert!(f.namespace.wait(0, long).await.unwrap());
-    assert!(started.elapsed() < prompt);
-
-    // Woken by a commit.
-    let waiter = {
-        let f = f.clone();
-        tokio::spawn(async move { f.namespace.wait(1, long).await.unwrap() })
-    };
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!waiter.is_finished(), "nothing to report yet");
-    let started = Instant::now();
-    ok(&f.one(dir(2, EntryId::ROOT, 2)).await);
-    assert!(tokio::time::timeout(prompt, waiter).await.unwrap().unwrap());
-    assert!(started.elapsed() < prompt);
-
-    // Nothing happens: false once the time is up.
-    let started = Instant::now();
-    assert!(
-        !f.namespace
-            .wait(2, Duration::from_millis(200))
-            .await
-            .unwrap()
-    );
-    assert!(started.elapsed() >= Duration::from_millis(200));
-
-    // A commit announced before the wait began, but after the value it was given, is
-    // not missed.
-    f.notifier.publish(f.ns, 3);
-    assert!(
-        tokio::time::timeout(prompt, f.namespace.wait(2, long))
-            .await
-            .unwrap()
-            .unwrap()
-    );
-}
-
 // ---- Recording chunks (chunk-storage spec) ---------------------------------------------
 
-async fn recording_chunks<S: FreshNamespace>(store: S) {
+pub async fn recording_chunks<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let ns = &f.namespace;
     let chunk = |n: u8| ChunkId::from_bytes([n; 32]);
@@ -856,7 +800,7 @@ async fn recording_chunks<S: FreshNamespace>(store: S) {
 
 // ---- Chunk cleanup (chunk-storage spec) ------------------------------------------------
 
-async fn cleanup_of_uncommitted_chunks<S: FreshNamespace>(store: S) {
+pub async fn cleanup_of_uncommitted_chunks<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let blobs = &f.blobs;
     let abandoned = ChunkId::from_bytes([1; 32]);
@@ -912,7 +856,7 @@ async fn cleanup_of_uncommitted_chunks<S: FreshNamespace>(store: S) {
     );
 }
 
-async fn cleanup_racing_a_commit<S: FreshNamespace>(store: S) {
+pub async fn cleanup_racing_a_commit<S: FreshNamespace>(store: S) {
     let f = std::sync::Arc::new(Fixture::new(store).await);
     let blobs = &f.blobs;
     for n in 1..=30u8 {
@@ -957,7 +901,7 @@ async fn cleanup_racing_a_commit<S: FreshNamespace>(store: S) {
     }
 }
 
-async fn sweeping_leftovers<S: FreshNamespace>(store: S) {
+pub async fn sweeping_leftovers<S: FreshNamespace>(store: S) {
     use crate::namespace::LEFTOVER_AGE_SECS;
 
     let f = Fixture::new(store).await;
@@ -990,26 +934,3 @@ async fn sweeping_leftovers<S: FreshNamespace>(store: S) {
         "only this namespace's bytes"
     );
 }
-
-conformance!(
-    an_empty_namespace_reads_empty,
-    entries_revisions_and_chunks,
-    namespaces_are_separate,
-    writes_are_serialized,
-    reads_see_one_snapshot,
-    uncommitted_writes_roll_back,
-    operations_and_revisions,
-    revision_conflicts,
-    tree_rules,
-    chunk_references,
-    one_conflict_does_not_sink_the_batch,
-    edit_beats_delete,
-    racing_commits,
-    changes_feed,
-    revision_feed,
-    waiting_for_changes,
-    recording_chunks,
-    cleanup_of_uncommitted_chunks,
-    cleanup_racing_a_commit,
-    sweeping_leftovers,
-);

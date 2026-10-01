@@ -1965,28 +1965,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "klenba-rules"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "hmac",
+ "klenba-core",
+ "klenba-protocol",
+ "sha2 0.11.0",
+ "subtle",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "klenba-server"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "base64 0.23.1",
  "chacha20poly1305",
  "clap",
  "getrandom 0.4.3",
- "hmac",
  "klenba-client",
  "klenba-core",
  "klenba-protocol",
+ "klenba-rules",
  "klenba-server",
  "reqwest",
  "rusty-s3",
  "s3s",
  "serde",
  "serde_json",
- "sha2 0.11.0",
  "sqlx",
- "subtle",
  "tempfile",
  "tokio",
  "toml",

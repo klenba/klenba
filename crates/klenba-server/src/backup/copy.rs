@@ -45,9 +45,9 @@ mod tests {
     use super::*;
     use crate::blob::{Blobs, DiskBlobStore};
     use crate::http::AppState;
-    use crate::store::conformance::user_with_namespace;
     use crate::store::sqlite::tests::temp_store;
     use crate::store::{NamespaceStore, NamespaceTx};
+    use klenba_rules::conformance::user_with_namespace;
 
     fn create(n: u32) -> Op {
         let mut entry = [0u8; 16];

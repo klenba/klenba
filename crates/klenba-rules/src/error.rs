@@ -2,10 +2,7 @@
 
 use std::fmt;
 
-use axum::Json;
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use klenba_protocol::{ErrorBody, ErrorCode};
+use klenba_protocol::ErrorCode;
 
 use crate::store::StoreError;
 
@@ -79,22 +76,33 @@ impl From<std::io::Error> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let status = StatusCode::from_u16(self.code.http_status())
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let body = ErrorBody {
-            error: self.code,
-            message: self.message,
-        };
-        let mut response = (status, Json(body)).into_response();
-        if let Some(seconds) = self.retry_after {
+pub type ApiResult<T> = Result<T, ApiError>;
+
+/// `ApiError` as an HTTP response, for a server built on axum.
+#[cfg(feature = "axum")]
+mod response {
+    use axum::Json;
+    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use klenba_protocol::ErrorBody;
+
+    use super::ApiError;
+
+    impl IntoResponse for ApiError {
+        fn into_response(self) -> Response {
+            let status = StatusCode::from_u16(self.code.http_status())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let body = ErrorBody {
+                error: self.code,
+                message: self.message,
+            };
+            let mut response = (status, Json(body)).into_response();
+            if let Some(seconds) = self.retry_after {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+            }
             response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
         }
-        response
     }
 }
-
-pub type ApiResult<T> = Result<T, ApiError>;

@@ -55,7 +55,7 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
 }
 
 /// The entry's current state as clients see it.
-pub(crate) async fn entry_state<T: NamespaceTx>(
+pub async fn entry_state<T: NamespaceTx>(
     tx: &mut T,
     entry: EntryId,
 ) -> StoreResult<Option<EntryState>> {
