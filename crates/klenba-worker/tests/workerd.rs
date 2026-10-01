@@ -343,30 +343,28 @@ async fn requests_turned_away_early_leave_the_others_answered() {
             _ => (commit.clone(), body.clone(), 401),
         };
         refused.push(tokio::spawn(async move {
-            let response = common::client()
-                .post(url)
-                .header("Content-Type", "application/json")
-                .body(body)
-                .send()
-                .await;
-            (response.map(|r| r.status().as_u16()), expected)
+            let response = common::resend(|| {
+                common::client()
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .body(body.clone())
+            })
+            .await;
+            (response.map(|(status, _)| status), expected)
         }));
     }
     let mut good = Vec::new();
     for n in 0..20 {
         let base = base.clone();
         good.push(tokio::spawn(async move {
-            let client = common::client();
             let response = if n % 2 == 0 {
-                client.get(format!("{base}/v1/health")).send().await
+                common::resend(|| common::client().get(format!("{base}/v1/health"))).await
             } else {
-                client
-                    .post(format!("{base}/v1/prelogin"))
-                    .json(&json!({ "username": format!("someone{n}") }))
-                    .send()
-                    .await
+                let username = json!({ "username": format!("someone{n}") });
+                let url = format!("{base}/v1/prelogin");
+                common::resend(|| common::client().post(&url).json(&username)).await
             };
-            response.map(|r| r.status().as_u16())
+            response.map(|(status, _)| status)
         }));
     }
     for answer in good {

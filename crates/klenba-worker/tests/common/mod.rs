@@ -134,21 +134,31 @@ impl Worker {
         path: &str,
         body: Option<&Value>,
     ) -> reqwest::Result<(u16, Value)> {
-        const DROPPED: &str = "Error: Network connection lost.";
-        let mut attempt = 1;
-        loop {
-            let mut request = client().request(method.clone(), format!("{}{path}", self.url));
-            if let Some(body) = body {
-                request = request.json(body);
+        let url = format!("{}{path}", self.url);
+        resend(|| {
+            let request = client().request(method.clone(), &url);
+            match body {
+                Some(body) => request.json(body),
+                None => request,
             }
-            let (status, answer) = answer(request.send().await?).await;
-            let dropped = status == 500 && answer.as_str().is_some_and(|t| t.starts_with(DROPPED));
-            if !dropped || attempt == 3 {
-                return Ok((status, answer));
-            }
-            eprintln!("{method} {path}: dropped by wrangler's proxy, sending it again");
-            attempt += 1;
+        })
+        .await
+    }
+}
+
+/// Sends the request `build` makes, and again if `wrangler dev`'s proxy dropped it, as
+/// [`Worker::send`] does, for a request with headers or a body of its own.
+pub async fn resend(build: impl Fn() -> reqwest::RequestBuilder) -> reqwest::Result<(u16, Value)> {
+    const DROPPED: &str = "Error: Network connection lost.";
+    let mut attempt = 1;
+    loop {
+        let (status, answer) = answer(build().send().await?).await;
+        let dropped = status == 500 && answer.as_str().is_some_and(|t| t.starts_with(DROPPED));
+        if !dropped || attempt == 3 {
+            return Ok((status, answer));
         }
+        eprintln!("dropped by wrangler's proxy, sending it again");
+        attempt += 1;
     }
 }
 
