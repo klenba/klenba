@@ -71,7 +71,13 @@
 
 ## 5. End to end
 
-- [ ] 5.1 Push, and verify all four CI jobs pass on the last pushed commit. In particular, check that the `worker` job runs `tests/api.rs` and stays within the runner's 20 minutes (record its time here), and that `check` and `test-macos` run the suite against the home server.
+- [x] 5.1 Push, and verify all four CI jobs pass on the last pushed commit. In particular, check that the `worker` job runs `tests/api.rs` and stays within the runner's 20 minutes (record its time here), and that `check` and `test-macos` run the suite against the home server.
+
+  Done: all four jobs passed on run 662 (`119a7fb`).
+  - `worker` ran `tests/api.rs` (16 of 16), `failing_case.rs` and `workerd.rs` (14) in 14 minutes, against the runner's 20.
+  - `check` and `test-macos` ran the suite against the home server, 16 of 16 each, and `check` passed `cargo-deny`.
+  - The run before it failed on the stored-secrets case: a SQLite journal under `wrangler dev`'s shared storage vanished between listing and reading. The case now skips such a file.
+
 - [ ] 5.2 With the owner, upgrade the home server following the design's migration plan: a backup first, the current image kept under a tag, then the new image. Verify:
   - the log shows migration 4 applied;
   - `admin users` lists everyone;
