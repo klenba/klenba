@@ -65,6 +65,97 @@ where
 }
 
 #[test]
+fn export_sample() {
+    use klenba_protocol::export::*;
+    let user = UserId::from_bytes(seq(0x01));
+    let device = DeviceId::from_bytes(seq(0x20));
+    check(
+        "export",
+        Export {
+            version: EXPORT_VERSION,
+            exported_at: 1_791_000_000,
+            secret: seq(0x70),
+            accounts: AccountsExport {
+                users: vec![ExportedUser {
+                    id: user,
+                    username: "bob".into(),
+                    disabled: false,
+                    quota_bytes: Some(10_737_418_240),
+                    created_at: 1_790_000_000,
+                    password_verifier: seq(0x80),
+                    recovery_verifier: seq(0x90),
+                    bundle: vec![0xa7, 0x61, 0x76, 0x01],
+                    bundle_rev: 2,
+                }],
+                invites: vec![ExportedInvite {
+                    code_hash: seq(0xa0),
+                    username: "bob".into(),
+                    user_id: user,
+                    namespace_id: ns(),
+                    created_at: 1_789_900_000,
+                    expires_at: 1_790_504_800,
+                    used_at: Some(1_790_000_000),
+                }],
+                devices: vec![ExportedDevice {
+                    id: device,
+                    user_id: user,
+                    name: "laptop".into(),
+                    token_hash: seq(0xb0),
+                    created_at: 1_790_000_000,
+                    last_seen_at: 1_790_500_000,
+                }],
+                owners: vec![ExportedOwner {
+                    namespace: ns(),
+                    owner: user,
+                }],
+                mounts: vec![ExportedMount {
+                    user,
+                    namespace: ns(),
+                    path: "/".into(),
+                }],
+            },
+            namespaces: vec![NamespaceExport {
+                id: ns(),
+                seq: 2,
+                usage_bytes: 2_097_210,
+                entries: vec![ExportedEntry {
+                    entry_id: EntryId::from_bytes(seq(0x30)),
+                    parent_id: EntryId::ROOT,
+                    kind: EntryKind::File,
+                    name_tag: NameTag::from_bytes(seq(0x40)),
+                    rev: 2,
+                    deleted: false,
+                    seq: 2,
+                }],
+                revisions: vec![ExportedRevision {
+                    entry_id: EntryId::from_bytes(seq(0x30)),
+                    rev: 2,
+                    seq: 2,
+                    parent_id: EntryId::ROOT,
+                    kind: EntryKind::File,
+                    name_tag: NameTag::from_bytes(seq(0x40)),
+                    deleted: false,
+                    encrypted_metadata: vec![1, 2, 3, 4],
+                    device_id: Some(device),
+                    created_at: 1_790_400_000,
+                    chunks: vec![ChunkRef {
+                        id: ChunkId::from_bytes(seq(0x50)),
+                        len: 2_097_210,
+                    }],
+                }],
+                chunks: vec![ExportedChunk {
+                    id: ChunkId::from_bytes(seq(0x50)),
+                    size: 2_097_210,
+                    created_at: 1_790_400_000,
+                    blob_name: Some("0123456789abcdef".into()),
+                    referenced: true,
+                }],
+            }],
+        },
+    );
+}
+
+#[test]
 fn admin_samples() {
     check(
         "admin_invite_request",

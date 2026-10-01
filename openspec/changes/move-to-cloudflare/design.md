@@ -42,7 +42,7 @@
   ```text
   { version, exported_at,
     secret,                                  -- the server secret, hex
-    accounts:   { users, invites, devices, namespaces: [{id, owner}], mounts },
+    accounts:   { users, invites, devices, owners: [{namespace, owner}], mounts },
     namespaces: [ { id, seq, usage_bytes, entries, revisions, chunks } ] }
   ```
 

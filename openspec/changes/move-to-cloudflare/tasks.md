@@ -2,7 +2,7 @@
 
 ## 1. Shared pieces
 
-- [ ] 1.1 Add the export format to `klenba-protocol` (design D1), and move `parse_size` and `format_size` to `klenba-core`. Verify:
+- [x] 1.1 Add the export format to `klenba-protocol` (design D1), and move `parse_size` and `format_size` to `klenba-core`. Verify:
   - a JSON round-trip test of the format, against a committed sample;
   - the sizes' existing tests pass in their new home;
   - `klenba-server admin quota` and `users` behave as before.

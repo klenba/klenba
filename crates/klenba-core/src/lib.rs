@@ -16,6 +16,7 @@ pub mod metadata;
 pub mod naming;
 mod random;
 mod secret;
+pub mod size;
 pub mod types;
 
 #[cfg(test)]

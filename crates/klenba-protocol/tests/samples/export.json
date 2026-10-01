@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "exported_at": 1791000000,
+  "secret": "cHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo8=",
+  "accounts": {
+    "users": [
+      {
+        "id": "0102030405060708090a0b0c0d0e0f10",
+        "username": "bob",
+        "disabled": false,
+        "quota_bytes": 10737418240,
+        "created_at": 1790000000,
+        "password_verifier": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=",
+        "recovery_verifier": "kJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq8=",
+        "bundle": "p2F2AQ==",
+        "bundle_rev": 2
+      }
+    ],
+    "invites": [
+      {
+        "code_hash": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=",
+        "username": "bob",
+        "user_id": "0102030405060708090a0b0c0d0e0f10",
+        "namespace_id": "101112131415161718191a1b1c1d1e1f",
+        "created_at": 1789900000,
+        "expires_at": 1790504800,
+        "used_at": 1790000000
+      }
+    ],
+    "devices": [
+      {
+        "id": "202122232425262728292a2b2c2d2e2f",
+        "user_id": "0102030405060708090a0b0c0d0e0f10",
+        "name": "laptop",
+        "token_hash": "sLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs8=",
+        "created_at": 1790000000,
+        "last_seen_at": 1790500000
+      }
+    ],
+    "owners": [
+      {
+        "namespace": "101112131415161718191a1b1c1d1e1f",
+        "owner": "0102030405060708090a0b0c0d0e0f10"
+      }
+    ],
+    "mounts": [
+      {
+        "user": "0102030405060708090a0b0c0d0e0f10",
+        "namespace": "101112131415161718191a1b1c1d1e1f",
+        "path": "/"
+      }
+    ]
+  },
+  "namespaces": [
+    {
+      "id": "101112131415161718191a1b1c1d1e1f",
+      "seq": 2,
+      "usage_bytes": 2097210,
+      "entries": [
+        {
+          "entry_id": "303132333435363738393a3b3c3d3e3f",
+          "parent_id": "00000000000000000000000000000000",
+          "kind": "file",
+          "name_tag": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+          "rev": 2,
+          "deleted": false,
+          "seq": 2
+        }
+      ],
+      "revisions": [
+        {
+          "entry_id": "303132333435363738393a3b3c3d3e3f",
+          "rev": 2,
+          "seq": 2,
+          "parent_id": "00000000000000000000000000000000",
+          "kind": "file",
+          "name_tag": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+          "deleted": false,
+          "encrypted_metadata": "AQIDBA==",
+          "device_id": "202122232425262728292a2b2c2d2e2f",
+          "created_at": 1790400000,
+          "chunks": [
+            {
+              "id": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+              "len": 2097210
+            }
+          ]
+        }
+      ],
+      "chunks": [
+        {
+          "id": "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f",
+          "size": 2097210,
+          "created_at": 1790400000,
+          "blob_name": "0123456789abcdef",
+          "referenced": true
+        }
+      ]
+    }
+  ]
+}
