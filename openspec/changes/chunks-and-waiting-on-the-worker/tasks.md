@@ -43,4 +43,9 @@
 
 ## 4. End to end
 
-- [ ] 4.1 Push, and verify all four CI jobs pass on the last pushed commit. Check that `worker` runs the 29 cases and stays within the runner's 20 minutes (record its time here), and that `check` and `test-macos` run them against the home server.
+- [x] 4.1 Push, and verify all four CI jobs pass on the last pushed commit. Check that `worker` runs the 29 cases and stays within the runner's 20 minutes (record its time here), and that `check` and `test-macos` run them against the home server.
+
+  Done: all four jobs passed on run 671 (`cc5ffc9`).
+  - `worker` ran the 29 suite cases against the Worker, the failing-case check, and 17 workerd tests, in 5 minutes against the runner's 20.
+  - `check` and `test-macos` each ran the 29 cases against the home server, and `check` passed `cargo-deny`.
+  - Run 670 before it was cancelled when `cc5ffc9` was pushed. Run 668 failed when GitHub answered the cargo-deny download with a 500, which led to retries for CI's downloads.
