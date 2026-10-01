@@ -64,4 +64,7 @@
   6. check `klenba status`, then one small edit synced and seen in `klenba history`.
 
   Record each result here.
+
+  Results, 2026-10-02:
+  1. The owner deployed with `api.klenba.app` as a custom domain (`klenba.app` is in the same Cloudflare account). `/v1/health` answered `{"status":"ok"}` there at once, and the admin routes 401 without the token. The `workers.dev` address answers 404.
 - [ ] 7.4 When the owner is satisfied, retire the home server (D7): remove the container, keep the volume and its backups, remove the proxy host. Record the date here.
