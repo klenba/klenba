@@ -141,6 +141,10 @@ async fn a_home_servers_device_carries_on_against_the_worker() {
     let mut prompt = owner();
     admin.import(&file, &mut prompt).await.unwrap();
     let said = prompt.transcript();
+    assert_eq!(
+        prompt.said[0],
+        format!("Importing 1 user, 2 invites, 2 devices and 1 namespace into {base}.")
+    );
     assert_eq!(prompt.said[1], "Accounts: imported.", "{said}");
     assert_eq!(prompt.said[2], format!("Namespace 1/1 ({ns}): imported."));
     assert!(prompt.said[3].starts_with("Accounts: "), "{said}");

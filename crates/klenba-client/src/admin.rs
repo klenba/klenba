@@ -184,8 +184,10 @@ impl Admin {
         let export = read_export(file)?;
         let expected = export.expected_report();
         prompt.say(&format!(
-            "Importing {} and {} into {}.",
-            accounts_counts(&expected),
+            "Importing {}, {}, {} and {} into {}.",
+            plural(expected.users, "user"),
+            plural(expected.invites, "invite"),
+            plural(expected.devices, "device"),
             plural(expected.namespaces.len() as u64, "namespace"),
             self.server
         ));
