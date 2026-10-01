@@ -9,7 +9,7 @@
 
 ## 2. The home server
 
-- [ ] 2.1 Add `klenba-server admin export <file>` (D2): one read snapshot, the server secret, mode 600. Verify a test that exports a `TestServer` holding a user, a second device, commits and chunk records, and reads back every row, the sequence value, the usage and the secret.
+- [x] 2.1 Add `klenba-server admin export <file>` (D2): one read snapshot, the server secret, mode 600. Verify a test that exports a `TestServer` holding a user, a second device, commits and chunk records, and reads back every row, the sequence value, the usage and the secret.
 
 ## 3. The Worker
 

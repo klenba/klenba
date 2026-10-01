@@ -1,5 +1,5 @@
-//! The `klenba-server` binary: init, admin commands, and admin changes applying to a
-//! running server (the `server-admin` spec).
+//! The `klenba-server` binary: init, admin commands, admin changes applying to a
+//! running server, and the export for the move to Cloudflare (the `server-admin` spec).
 
 mod common;
 
@@ -189,4 +189,115 @@ async fn admin_changes_apply_to_a_running_server() {
     assert_eq!(err.status(), Some(507));
     stdout(&run(&["admin", "quota", "bob", "unlimited"]).await);
     assert_eq!(bob.client.account().await.unwrap().quota_bytes, None);
+}
+
+// ---- The export for the move to Cloudflare ----------------------------------------------
+
+/// The export holds every row of a server in use, its sequence value, usage and secret.
+#[tokio::test]
+async fn an_export_holds_everything() {
+    use klenba_core::metadata::EntryKind;
+    use klenba_core::{EntryId, NameTag};
+    use klenba_protocol::{ChunkRef, Op, OpResult};
+
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    server.login(&bob, "desktop").await;
+    server.invite("carol").await;
+    let (id, envelope) = bob.encrypt_file(b"a file to carry over").remove(0);
+    let len = envelope.len() as u32;
+    bob.client
+        .upload_chunk(bob.namespace_id, id, envelope)
+        .await
+        .unwrap();
+    let file = Op::Create {
+        entry_id: EntryId::random(),
+        parent_id: EntryId::ROOT,
+        kind: EntryKind::File,
+        name_tag: NameTag::from_bytes([7; 32]),
+        encrypted_metadata: vec![1, 2, 3],
+        chunks: vec![ChunkRef { id, len }],
+    };
+    let results = bob
+        .client
+        .commit(bob.namespace_id, vec![file])
+        .await
+        .unwrap();
+    assert!(matches!(results[0], OpResult::Ok { .. }), "{results:?}");
+
+    let secret = *server.state.secret;
+    let export = klenba_server::admin::export(&server.state.store, &secret, 1_800_000_000)
+        .await
+        .unwrap();
+    assert_eq!(export.version, klenba_protocol::export::EXPORT_VERSION);
+    assert_eq!(export.secret, secret);
+    let accounts = &export.accounts;
+    assert_eq!(accounts.users.len(), 1);
+    assert_eq!(accounts.users[0].username, "bob");
+    assert_eq!(accounts.users[0].bundle, bob.keys.bundle.encode());
+    assert_eq!(
+        accounts.devices.len(),
+        2,
+        "the first device and the desktop"
+    );
+    assert_eq!(
+        accounts.invites.len(),
+        2,
+        "bob's, used, and carol's, pending"
+    );
+    assert_eq!(accounts.owners.len(), 1);
+    assert_eq!(accounts.mounts.len(), 1);
+    assert_eq!(accounts.mounts[0].path, "/");
+
+    assert_eq!(export.namespaces.len(), 1);
+    let ns = &export.namespaces[0];
+    assert_eq!(ns.id, bob.namespace_id);
+    assert_eq!((ns.seq, ns.usage_bytes), (1, u64::from(len)));
+    assert_eq!(ns.entries.len(), 1);
+    assert_eq!(ns.revisions.len(), 1);
+    assert_eq!(ns.revisions[0].chunks, vec![ChunkRef { id, len }]);
+    assert_eq!(ns.revisions[0].device_id, Some(bob.session.device_id));
+    assert_eq!(ns.chunks.len(), 1);
+    assert!(ns.chunks[0].referenced);
+    assert!(ns.chunks[0].blob_name.is_some(), "stored under a name");
+    let expected = export.expected_report();
+    assert_eq!(
+        (
+            expected.users,
+            expected.devices,
+            expected.namespaces[0].revisions
+        ),
+        (1, 2, 1)
+    );
+}
+
+/// `admin export` writes the file readable only by its owner.
+#[test]
+fn the_export_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    stdout(&klenba_server(&data, &["init"]));
+    stdout(&klenba_server(&data, &["admin", "invite", "bob"]));
+    let file = dir.path().join("export.json");
+    std::fs::write(&file, "an older file, readable by anyone").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let out = stdout(&klenba_server(
+        &data,
+        &["admin", "export", file.to_str().unwrap()],
+    ));
+    assert!(
+        out.contains("Exported 0 users, 0 devices and 0 namespaces"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let export: klenba_protocol::export::Export =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(export.accounts.invites.len(), 1);
+    assert_eq!(export.accounts.invites[0].username, "bob");
 }

@@ -62,6 +62,46 @@ pub async fn set_quota<S: AccountStore>(
 
 pub use klenba_core::size::{format_size, parse_size};
 
+/// Everything the database holds, and the server secret, as the move to Cloudflare
+/// carries them: read in one snapshot, so meant for a stopped server.
+pub async fn export(
+    store: &crate::store::SqliteStore,
+    secret: &[u8; 32],
+    now: i64,
+) -> Result<klenba_protocol::export::Export, String> {
+    let (accounts, namespaces) = store.export_rows().await.map_err(|e| e.to_string())?;
+    Ok(klenba_protocol::export::Export {
+        version: klenba_protocol::export::EXPORT_VERSION,
+        exported_at: now,
+        secret: *secret,
+        accounts,
+        namespaces,
+    })
+}
+
+/// Writes `export` to `path` as JSON, readable and writable only by its owner: it holds
+/// the server secret.
+pub fn write_export(
+    path: &std::path::Path,
+    export: &klenba_protocol::export::Export,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let json = serde_json::to_vec_pretty(export).map_err(|e| e.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    // An existing file keeps its mode through `open`: set it either way.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .and_then(|()| file.write_all(&json))
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
 /// Unix seconds as `YYYY-MM-DD HH:MM UTC`.
 pub fn format_time(unix: i64) -> String {
     let days = unix.div_euclid(86_400);

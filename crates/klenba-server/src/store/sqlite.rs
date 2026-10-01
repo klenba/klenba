@@ -9,6 +9,10 @@ use klenba_core::metadata::EntryKind;
 use klenba_core::types::ChunkRef;
 use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId, UserId};
 use klenba_protocol::DeviceId;
+use klenba_protocol::export::{
+    AccountsExport, ExportedChunk, ExportedDevice, ExportedEntry, ExportedInvite, ExportedMount,
+    ExportedOwner, ExportedRevision, ExportedUser, NamespaceExport,
+};
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions, SqliteRow,
     SqliteSynchronous,
@@ -134,6 +138,209 @@ impl SqliteStore {
             tx: Some(tx),
             _guard: Some(guard),
         })
+    }
+}
+
+impl SqliteStore {
+    /// Every account and namespace row, as the move to Cloudflare exports them, read in
+    /// one transaction: a consistent snapshot.
+    pub async fn export_rows(&self) -> StoreResult<(AccountsExport, Vec<NamespaceExport>)> {
+        let mut tx = self.begin_read().await?;
+        let conn = tx.conn()?;
+        let users = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {USER_COLUMNS} FROM users ORDER BY username"
+        )))
+        .fetch_all(&mut *conn)
+        .await?
+        .iter()
+        .map(|row| {
+            let u = user_row(row)?;
+            Ok(ExportedUser {
+                id: u.id,
+                username: u.username,
+                disabled: u.disabled,
+                quota_bytes: u.quota_bytes,
+                created_at: u.created_at,
+                password_verifier: u.password_verifier,
+                recovery_verifier: u.recovery_verifier,
+                bundle: u.bundle,
+                bundle_rev: u.bundle_rev,
+            })
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+        let invites = sqlx::query("SELECT * FROM invites ORDER BY created_at, code_hash")
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|row| {
+                let i = invite_row(row)?;
+                Ok(ExportedInvite {
+                    code_hash: i.code_hash,
+                    username: i.username,
+                    user_id: i.user_id,
+                    namespace_id: i.namespace_id,
+                    created_at: i.created_at,
+                    expires_at: i.expires_at,
+                    used_at: i.used_at,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let devices = sqlx::query("SELECT * FROM devices ORDER BY created_at, id")
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|row| {
+                let d = device_row(row)?;
+                Ok(ExportedDevice {
+                    id: d.id,
+                    user_id: d.user_id,
+                    name: d.name,
+                    token_hash: d.token_hash,
+                    created_at: d.created_at,
+                    last_seen_at: d.last_seen_at,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let namespaces =
+            sqlx::query("SELECT id, owner_user_id, seq, usage_bytes FROM namespaces ORDER BY id")
+                .fetch_all(&mut *conn)
+                .await?;
+        let owners = namespaces
+            .iter()
+            .map(|row| {
+                Ok(ExportedOwner {
+                    namespace: NamespaceId::from_bytes(blob(row, "id")?),
+                    owner: UserId::from_bytes(blob(row, "owner_user_id")?),
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let mounts =
+            sqlx::query("SELECT user_id, namespace_id, path FROM mounts ORDER BY user_id, path")
+                .fetch_all(&mut *conn)
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok(ExportedMount {
+                        user: UserId::from_bytes(blob(row, "user_id")?),
+                        namespace: NamespaceId::from_bytes(blob(row, "namespace_id")?),
+                        path: row.try_get("path")?,
+                    })
+                })
+                .collect::<StoreResult<Vec<_>>>()?;
+
+        let mut exported = Vec::new();
+        for row in &namespaces {
+            let id = NamespaceId::from_bytes(blob(row, "id")?);
+            let ns = &id.as_bytes()[..];
+            let entries = sqlx::query(
+                "SELECT entry_id, parent_id, kind, name_tag, rev, deleted, seq FROM entries \
+                 WHERE namespace_id = ? ORDER BY seq",
+            )
+            .bind(ns)
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|r| {
+                Ok(ExportedEntry {
+                    entry_id: EntryId::from_bytes(blob(r, "entry_id")?),
+                    parent_id: EntryId::from_bytes(blob(r, "parent_id")?),
+                    kind: kind(r)?,
+                    name_tag: NameTag::from_bytes(blob(r, "name_tag")?),
+                    rev: uint(r, "rev")?,
+                    deleted: r.try_get("deleted")?,
+                    seq: uint(r, "seq")?,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+            let mut chunks_of: HashMap<(EntryId, u64), Vec<klenba_protocol::ChunkRef>> =
+                HashMap::new();
+            for r in sqlx::query(
+                "SELECT entry_id, rev, chunk_id, encrypted_len FROM revision_chunks \
+                 WHERE namespace_id = ? ORDER BY entry_id, rev, position",
+            )
+            .bind(ns)
+            .fetch_all(&mut *conn)
+            .await?
+            {
+                let key = (EntryId::from_bytes(blob(&r, "entry_id")?), uint(&r, "rev")?);
+                chunks_of
+                    .entry(key)
+                    .or_default()
+                    .push(klenba_protocol::ChunkRef {
+                        id: ChunkId::from_bytes(blob(&r, "chunk_id")?),
+                        len: u32::try_from(uint(&r, "encrypted_len")?)
+                            .map_err(|_| StoreError::new("a chunk length out of range"))?,
+                    });
+            }
+            let revisions = sqlx::query(
+                "SELECT entry_id, rev, seq, parent_id, kind, name_tag, deleted, \
+                 encrypted_metadata, device_id, created_at FROM revisions \
+                 WHERE namespace_id = ? ORDER BY seq",
+            )
+            .bind(ns)
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|r| {
+                let entry_id = EntryId::from_bytes(blob(r, "entry_id")?);
+                let rev = uint(r, "rev")?;
+                let device: Option<Vec<u8>> = r.try_get("device_id")?;
+                Ok(ExportedRevision {
+                    entry_id,
+                    rev,
+                    seq: uint(r, "seq")?,
+                    parent_id: EntryId::from_bytes(blob(r, "parent_id")?),
+                    kind: kind(r)?,
+                    name_tag: NameTag::from_bytes(blob(r, "name_tag")?),
+                    deleted: r.try_get("deleted")?,
+                    encrypted_metadata: r.try_get("encrypted_metadata")?,
+                    device_id: device
+                        .map(|d| {
+                            <[u8; 16]>::try_from(d)
+                                .map(DeviceId::from_bytes)
+                                .map_err(|_| StoreError::new("column device_id is not 16 bytes"))
+                        })
+                        .transpose()?,
+                    created_at: r.try_get("created_at")?,
+                    chunks: chunks_of.remove(&(entry_id, rev)).unwrap_or_default(),
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+            let chunks = sqlx::query(
+                "SELECT chunk_id, size, created_at, blob_name, referenced FROM chunks \
+                 WHERE namespace_id = ? ORDER BY chunk_id",
+            )
+            .bind(ns)
+            .fetch_all(&mut *conn)
+            .await?
+            .iter()
+            .map(|r| {
+                Ok(ExportedChunk {
+                    id: ChunkId::from_bytes(blob(r, "chunk_id")?),
+                    size: uint(r, "size")?,
+                    created_at: r.try_get("created_at")?,
+                    blob_name: r.try_get("blob_name")?,
+                    referenced: r.try_get("referenced")?,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+            exported.push(NamespaceExport {
+                id,
+                seq: uint(row, "seq")?,
+                usage_bytes: uint(row, "usage_bytes")?,
+                entries,
+                revisions,
+                chunks,
+            });
+        }
+        let accounts = AccountsExport {
+            users,
+            invites,
+            devices,
+            owners,
+            mounts,
+        };
+        Ok((accounts, exported))
     }
 }
 

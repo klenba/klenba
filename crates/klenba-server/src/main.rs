@@ -58,6 +58,10 @@ enum Admin {
     /// List the backups in the bucket, or restore one by name into the data directory,
     /// with the server stopped. The files it replaces are moved aside, never deleted.
     RestoreBackup { name: Option<String> },
+    /// Write everything the server holds, and its secret, to a file for `klenba admin
+    /// import` on Cloudflare. Run it with the server stopped. The file is readable only
+    /// by you: keep it private, and delete it after the import.
+    Export { file: std::path::PathBuf },
 }
 
 #[tokio::main]
@@ -187,6 +191,24 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
             println!("{name}");
             data.store.close().await;
         }
+        Command::Admin(Admin::Export { file }) => {
+            let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
+            let export = admin::export(&data.store, &data.secret, Clock::system().now()).await?;
+            admin::write_export(&file, &export)?;
+            let ns = &export.namespaces;
+            println!(
+                "Exported {} users, {} devices and {} namespaces ({} entries, {} revisions, {} chunks) to {}.",
+                export.accounts.users.len(),
+                export.accounts.devices.len(),
+                ns.len(),
+                ns.iter().map(|n| n.entries.len()).sum::<usize>(),
+                ns.iter().map(|n| n.revisions.len()).sum::<usize>(),
+                ns.iter().map(|n| n.chunks.len()).sum::<usize>(),
+                file.display()
+            );
+            println!("It holds the server secret: delete it once it is imported.");
+            data.store.close().await;
+        }
         Command::Admin(command) => {
             let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
             run_admin(command, &data.store).await?;
@@ -251,6 +273,7 @@ async fn run_admin(
         Admin::BackupKey => unreachable!("handled before the settings are read"),
         Admin::Backup => unreachable!("handled with the data directory's secret"),
         Admin::RestoreBackup { .. } => unreachable!("handled without opening the database"),
+        Admin::Export { .. } => unreachable!("handled with the data directory's secret"),
     }
     Ok(())
 }
