@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 use klenba_api_conformance::Backend;
+use klenba_core::{NamespaceId, UserId};
+use klenba_server::store::{AccountStore, AccountTx};
 use klenba_server::testing::TestServer;
 
 struct Home(TestServer);
@@ -32,6 +34,18 @@ impl Backend for Home {
 
     async fn advance_clock(&self, seconds: i64) {
         self.0.clock.advance(seconds);
+    }
+
+    async fn add_namespace(&self, namespace: NamespaceId, owner: UserId) {
+        let mut tx = self.0.state.store.write_accounts().await.unwrap();
+        tx.insert_namespace(namespace, owner).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn add_mount(&self, user: UserId, namespace: NamespaceId, path: &str) {
+        let mut tx = self.0.state.store.write_accounts().await.unwrap();
+        tx.insert_mount(user, namespace, path).await.unwrap();
+        tx.commit().await.unwrap();
     }
 
     /// The files at the top of the data directory: the database, and its secret.

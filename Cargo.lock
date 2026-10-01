@@ -1923,6 +1923,7 @@ dependencies = [
  "klenba-client",
  "klenba-core",
  "klenba-protocol",
+ "tokio",
 ]
 
 [[package]]

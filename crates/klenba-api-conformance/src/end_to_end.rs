@@ -2,12 +2,9 @@
 //! `klenba-core` and the protocol client: invite, signup, upload and commit a file, sign
 //! in elsewhere and read it back, get woken by a change, resolve a conflict, revoke.
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use common::{ServerExt, TestServer};
 use klenba_client::api::Client;
 use klenba_core::chunking::{chunk_all, decrypt_chunk, encrypt_chunk};
 use klenba_core::keys::{Argon2Params, KeyBundle, NamespaceKeys, PasswordKeys, create_account};
@@ -16,17 +13,7 @@ use klenba_core::naming::name_tag;
 use klenba_core::{EntryId, NamespaceId};
 use klenba_protocol::*;
 
-fn pseudo_random(len: usize, mut state: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len + 8);
-    while out.len() < len {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        out.extend_from_slice(&state.to_le_bytes());
-    }
-    out.truncate(len);
-    out
-}
+use crate::{Backend, pseudo_random};
 
 /// Uploads a file's chunks (only those missing) and returns its chunk references.
 async fn upload(
@@ -69,9 +56,7 @@ async fn read(
     (metadata, data)
 }
 
-#[tokio::test]
-async fn two_devices_share_a_file_through_the_server() {
-    let server = TestServer::start().await;
+pub async fn two_devices_share_a_file_through_the_server<B: Backend>(server: B) {
     let code = server.invite("bob").await;
 
     // Device 1 signs up with the invite.
@@ -190,7 +175,7 @@ async fn two_devices_share_a_file_through_the_server() {
         OpResult::Ok { rev: 2, .. }
     ));
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), waiting)
+        tokio::time::timeout(Duration::from_secs(15), waiting)
             .await
             .unwrap()
             .unwrap(),

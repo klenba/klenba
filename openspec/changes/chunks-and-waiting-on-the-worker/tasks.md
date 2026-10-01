@@ -14,7 +14,7 @@
 
 ## 2. The shared suite
 
-- [ ] 2.1 Move the server's remaining API tests into `klenba-api-conformance` (D5):
+- [x] 2.1 Move the server's remaining API tests into `klenba-api-conformance` (D5):
   - `Backend::add_namespace` and `add_mount`;
   - the 12 tests from `sync.rs` and the one from `end_to_end.rs`, with "woken promptly" allowing 15 seconds;
   - the interrupted-upload test reaching the backend through its URL;

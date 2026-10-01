@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Worker, worker};
 use klenba_api_conformance::Backend;
+use klenba_core::{NamespaceId, UserId};
 use serde_json::{Value, json};
 
 /// As `wrangler.toml`'s test environment sets it.
@@ -79,6 +80,20 @@ impl Backend for OnWorker {
     async fn advance_clock(&self, seconds: i64) {
         let path = format!("/__test/{}/__clock", self.instance);
         let (status, answer) = self.worker.post(&path, json!({ "advance": seconds })).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    async fn add_namespace(&self, namespace: NamespaceId, owner: UserId) {
+        let path = format!("/__test/{}/__namespace", self.instance);
+        let body = json!({ "namespace": namespace.to_hex(), "owner": owner.to_hex() });
+        let (status, answer) = self.worker.post(&path, body).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    async fn add_mount(&self, user: UserId, namespace: NamespaceId, path: &str) {
+        let route = format!("/__test/{}/__mount", self.instance);
+        let body = json!({ "user": user.to_hex(), "namespace": namespace.to_hex(), "path": path });
+        let (status, answer) = self.worker.post(&route, body).await;
         assert_eq!(status, 200, "{answer}");
     }
 

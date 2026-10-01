@@ -13,11 +13,14 @@
 use std::path::PathBuf;
 
 use klenba_client::api::{ApiError, Client};
-use klenba_core::keys::{Argon2Params, KeyBundle, NewAccount, create_account};
-use klenba_core::{NamespaceId, UserId};
-use klenba_protocol::{DeviceSession, LoginRequest, SignupRequest};
+use klenba_core::keys::{Argon2Params, KeyBundle, NamespaceKeys, NewAccount, create_account};
+use klenba_core::metadata::EntryKind;
+use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId, UserId};
+use klenba_protocol::{ChunkRef, DeviceSession, LoginRequest, Op, SignupRequest};
 
 pub mod accounts;
+pub mod chunks;
+pub mod end_to_end;
 pub mod sync;
 
 /// A server under test, and what its owner can do to it.
@@ -38,6 +41,12 @@ pub trait Backend {
 
     /// Every file the server keeps its data in.
     fn stored_files(&self) -> Vec<PathBuf>;
+
+    /// Adds a namespace owned by `owner`, as a shared folder would be.
+    async fn add_namespace(&self, namespace: NamespaceId, owner: UserId);
+
+    /// Mounts `namespace` for `user` at `path`.
+    async fn add_mount(&self, user: UserId, namespace: NamespaceId, path: &str);
 
     // ---- Provided: talking to the server as a client would ------------------------------
 
@@ -115,12 +124,74 @@ pub struct Account {
 }
 
 impl Account {
+    /// The keys of the user's root namespace, unlocked with the password.
+    pub fn namespace_keys(&self) -> NamespaceKeys {
+        let bundle = self.bundle();
+        let master = bundle
+            .unlock_with_password(&bundle.password_keys(&self.password).unwrap())
+            .unwrap();
+        bundle
+            .namespace_key(&master, self.namespace_id)
+            .unwrap()
+            .subkeys()
+    }
+
+    /// Chunks `data` and encrypts each chunk, as a client would before uploading.
+    pub fn encrypt_file(&self, data: &[u8]) -> Vec<(ChunkId, Vec<u8>)> {
+        let keys = self.namespace_keys();
+        klenba_core::chunking::chunk_all(&keys, data)
+            .iter()
+            .map(|c| (c.id, klenba_core::chunking::encrypt_chunk(&keys, c)))
+            .collect()
+    }
+
     pub fn bundle(&self) -> KeyBundle {
         self.keys.bundle.clone()
     }
 
     pub fn password_auth(&self) -> [u8; 32] {
         *self.keys.password_auth_key.as_bytes()
+    }
+}
+
+/// `len` bytes that look random, the same for the same `state`.
+pub fn pseudo_random(len: usize, mut state: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.extend_from_slice(&state.to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+/// Creates a file in the root folder, named by `name`, made of `chunks`.
+pub fn file_op(entry: EntryId, name: u8, chunks: &[(ChunkId, Vec<u8>)]) -> Op {
+    Op::Create {
+        entry_id: entry,
+        parent_id: EntryId::ROOT,
+        kind: EntryKind::File,
+        name_tag: NameTag::from_bytes([name; 32]),
+        encrypted_metadata: vec![1, 2, 3],
+        chunks: chunks
+            .iter()
+            .map(|(id, e)| ChunkRef {
+                id: *id,
+                len: e.len() as u32,
+            })
+            .collect(),
+    }
+}
+
+/// A server URL's `host:port`, and its path prefix (empty for none), for a test that
+/// writes HTTP by hand.
+pub fn host_and_prefix(url: &str) -> (String, String) {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    match rest.split_once('/') {
+        Some((host, path)) => (host.to_owned(), format!("/{}", path.trim_end_matches('/'))),
+        None => (rest.to_owned(), String::new()),
     }
 }
 
@@ -151,9 +222,26 @@ macro_rules! api_conformance {
             wrong_recovery_keys_and_unknown_users_look_the_same,
             recovery_bundle_guessing_is_throttled_and_disabled_users_refused,
         );
+        $crate::__api_cases!(chunks, $make, [$(#[$attr])*];
+            upload_resume_download_and_write_once,
+            bad_uploads_are_refused_and_store_nothing,
+            an_interrupted_upload_stores_nothing,
+            quotas_refuse_uploads_that_would_exceed_them,
+            the_quota_is_the_namespace_owners,
+            chunks_are_per_namespace_and_other_namespaces_are_forbidden,
+        );
         $crate::__api_cases!(sync, $make, [$(#[$attr])*];
             revisions_come_in_pages_of_a_thousand,
             commit_limits,
+            every_revision_over_http,
+            commit_and_pull_over_http,
+            wait_returns_at_once_when_already_behind,
+            wait_is_woken_by_another_devices_commit,
+            wait_on_two_namespaces_is_woken_by_either,
+            wait_times_out_with_nothing,
+        );
+        $crate::__api_cases!(end_to_end, $make, [$(#[$attr])*];
+            two_devices_share_a_file_through_the_server,
         );
     };
 }
