@@ -113,12 +113,13 @@ These are native tests over HTTP against the same Worker:
 
 ### D8. CI: a `worker` job
 
-- **The job runs in parallel with `check`, `image` and `test-macos`,** on the same `rust:1.98.1` image with Node.js. It:
+- **The job runs after `check` (`needs: check`),** on the same `rust:1.98.1` image, with a pinned Node.js from nodejs.org. It:
   1. adds the `wasm32-unknown-unknown` target;
   2. installs `worker-build` 0.8.7, with the binary kept in the cache;
   3. checks `klenba-worker` for wasm32;
-  4. runs `cargo test -p klenba-worker --test workerd -- --ignored`.
-- **A separate job** keeps `check`'s time unchanged, and keeps a broken runtime from hiding behind a passing lint.
+  4. runs `cargo test -p klenba-worker -- --ignored`, which covers both test binaries.
+- **It restores its own cache, or else the one `check` just saved,** so the native dependencies come already built.
+- **First planned to run beside `check`.** On the first push, both jobs compiled from cold caches on the one Linux runner and passed its 20-minute limit. Neither saved its cache, so every later run would have done the same. Running in sequence avoids that. It adds the `worker` job's time to the run's wall time, but changes nothing in `check`.
 - **`cargo-deny`, in `check`, covers the new dependencies.** A license not yet on the allow-list is read before it is added, as `deny.toml` says.
 
 ## Risks / Trade-offs

@@ -93,8 +93,11 @@ jobs:
 
   # klenba as a Cloudflare Worker, run in workerd under `wrangler dev`: klenba-rules'
   # namespace cases inside it, and what a Durable Object guarantees per call, between
-  # requests (crates/klenba-worker/tests). Beside `check`, so its time adds nothing there.
+  # requests (crates/klenba-worker/tests). After `check`: both compile a lot, and run side
+  # by side on one runner with cold caches they passed its time limit; after it, this job
+  # also starts from the cache `check` saved.
   worker:
+    needs: check
     runs-on: ubuntu-latest
     container:
       image: rust:1.98.1
@@ -140,6 +143,8 @@ jobs:
           key: worker-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             worker-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+            cargo-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Install worker-build
         run: command -v worker-build || cargo install --locked worker-build@0.8.7
