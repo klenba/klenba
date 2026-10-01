@@ -2,8 +2,8 @@
 
 The server stores everything its users sync: end-to-end encrypted chunks and metadata
 it cannot read. This guide covers installing it, configuring it, putting it behind a
-reverse proxy, and managing users. The protocol it speaks is in
-[protocol.md](protocol.md).
+reverse proxy, and managing users. It also covers running it on Cloudflare instead, and
+moving a home server there. The protocol it speaks is in [protocol.md](protocol.md).
 
 ## Install
 
@@ -280,3 +280,153 @@ Everything is in the data directory. To back it up consistently, stop the server
 snapshot the filesystem) and copy the whole directory, including `server.key`. The
 chunks are encrypted, but the directory still reveals how much each user stores, so
 treat backups like the server itself.
+
+## Running on Cloudflare
+
+Instead of on a machine of your own, klenba can run on Cloudflare as a Worker
+(`crates/klenba-worker`). Accounts and folders are kept in Durable Objects, and chunks in
+an R2 bucket. It needs the Workers Paid plan. Clients see the same API, so nothing
+changes for them.
+
+The computer you deploy from needs:
+
+- the Rust toolchain from `rust-toolchain.toml`, and its WebAssembly target:
+  `rustup target add wasm32-unknown-unknown`;
+- `worker-build`: `cargo install --locked worker-build@0.8.7`;
+- Node.js, and the pinned wrangler: `npm ci` in `crates/klenba-worker`.
+
+Every command below runs in `crates/klenba-worker`.
+
+### Deploy
+
+1. Log in to Cloudflare, once: `npx wrangler login`.
+2. Name the bucket for chunks in `wrangler.toml`: `bucket_name`, under `[[r2_buckets]]`.
+   For a new server, create one with `npx wrangler r2 bucket create <name>`. To move a
+   home server in, use that server's bucket (its `s3_bucket`).
+3. Deploy:
+
+   ```sh
+   npx wrangler deploy
+   ```
+
+   It builds the Worker, and prints its address, such as
+   `https://klenba.<your subdomain>.workers.dev`. Check it:
+   `curl https://klenba.<your subdomain>.workers.dev/v1/health` answers
+   `{"status":"ok"}`.
+4. Give it an admin token. Create one with `openssl rand -hex 32`, keep it in your
+   password manager, and set it as the Worker's secret:
+
+   ```sh
+   npx wrangler secret put KLENBA_ADMIN_TOKEN
+   ```
+
+   Paste the token when asked. Without it, the admin routes are not there.
+5. Give it your domain, whose DNS Cloudflare must already serve. In `wrangler.toml`,
+   uncomment `routes` with your domain, set `workers_dev = false`, and deploy again.
+   Cloudflare makes the domain's DNS record and certificate. When you are moving a home
+   server in, this is a step of the switch below, not now.
+
+The Durable Objects are created in Oceania (`LOCATION` in `src/stubs.rs`). Elsewhere,
+change it before the first deploy: an object stays where it was first created.
+
+Login throttling sees each client's address as Cloudflare gives it: there is nothing to
+configure. There are no daily backups on Cloudflare yet. Until there are, Cloudflare
+keeps 30 days of each Durable Object's history, which its point-in-time recovery can go
+back to.
+
+### Manage users with `klenba admin`
+
+`klenba admin` does what `klenba-server admin` does, from any computer with the client,
+through the server's admin routes:
+
+```sh
+klenba admin invite bob
+klenba admin users
+klenba admin quota bob 50GiB
+klenba admin disable bob
+klenba admin enable bob
+```
+
+The commands work as in [Manage users](#manage-users). They go to the server this
+computer is signed in to, or to the one named with `--server`. The first time, they ask
+for the admin token, and keep it in the system keychain under the server's address. If
+the server refuses it, it is forgotten, and the next command asks again.
+
+### Test it on Cloudflare first
+
+`wrangler.toml`'s `cloudtest` environment is a throwaway Worker, `klenba-cloudtest`, with
+the test routes, objects of its own and a bucket of its own, `klenba-test`. The Worker's
+tests run against it as they do under Miniflare:
+
+```sh
+npx wrangler r2 bucket create klenba-test
+npx wrangler deploy --env cloudtest
+openssl rand -hex 32
+npx wrangler secret put KLENBA_ADMIN_TOKEN --env cloudtest
+export KLENBA_WORKER_URL=https://klenba-cloudtest.<your subdomain>.workers.dev
+export KLENBA_ADMIN_TOKEN=<the token from openssl>
+cargo test -p klenba-worker --test admin --test api --test import --test workerd -- --ignored
+cargo test -p klenba-worker --test failing_case -- --ignored
+```
+
+The failing case runs last, on its own, because it makes the Worker panic. Afterwards,
+delete the Worker with `npx wrangler delete --env cloudtest`. Then empty the bucket in the
+dashboard, and delete it with `npx wrangler r2 bucket delete klenba-test`.
+
+## Moving from a home server
+
+A home server's data moves to the Worker without clients noticing: the same address,
+the same signed-in devices, the same history. The chunks stay where they are, because
+the Worker uses the home server's bucket, under the same names. So the home server must
+keep its chunks in an R2 bucket ([Keep chunks in a bucket](#keep-chunks-in-a-bucket)).
+
+First, deploy the Worker on the home server's bucket, with an admin token: steps 1 to 4
+of [Deploy](#deploy). Leave your domain pointing at the home server. Then switch:
+
+1. Stop the home server: `docker stop klenba`. That also stops its daily cleaning of the
+   bucket, which would delete the chunks the Worker adds, since its database does not
+   know about them.
+2. Export everything it holds, with the same volume and settings as the server. Then
+   take the file out of the volume, readable only by you:
+
+   ```sh
+   docker run --rm -v klenba-data:/data --env-file klenba.env klenba-server admin export /data/klenba-export.json
+   (umask 077; docker run --rm -v klenba-data:/data --entrypoint cat klenba-server /data/klenba-export.json > klenba-export.json)
+   docker run --rm -v klenba-data:/data --entrypoint rm klenba-server /data/klenba-export.json
+   ```
+
+   Without Docker: `klenba-server admin export klenba-export.json`. The file holds the
+   server secret, so keep it private.
+3. Copy the file privately (for example with `scp`) to a computer with the klenba
+   client. Import it into the Worker, at its `workers.dev` address:
+
+   ```sh
+   klenba admin import klenba-export.json --server https://klenba.<your subdomain>.workers.dev
+   ```
+
+   It sends the accounts, then each namespace. Then it compares what the Worker holds
+   with the file, namespace by namespace, and fails if anything differs. It imports only
+   into an empty Worker, and skips what is already there, so an interrupted import can
+   be run again. Delete the file afterwards.
+4. Move your domain to the Worker: step 5 of [Deploy](#deploy). A custom domain needs
+   the name free. If your domain has a DNS record of its own pointing at the home
+   server, delete it first; a wildcard record does not count.
+5. Once the name resolves to Cloudflare, check from a computer that syncs: `klenba
+   status`, then change a small file and see the change in `klenba history`.
+
+If something is wrong, go back while you can:
+
+1. Remove the custom domain. In the Cloudflare dashboard, open Workers & Pages, then
+   `klenba`, Settings, Domains & Routes, and remove the domain. Re-create the DNS record
+   you deleted in step 4, if you did.
+2. Start the home server: `docker start klenba`. Its data is as it was at step 1.
+3. On every computer that synced with the Worker, run `klenba logout`, then `klenba
+   login`. The server has gone back to before the switch. Signing in again merges each
+   folder with it, and uploads what it does not have.
+
+The way back is for the first days only. Anything written to the Worker since the
+switch is not on the home server.
+
+Once everything has worked for a few days, retire the home server. Remove its
+container (`docker rm klenba`) and its reverse proxy's site. Keep its volume, and its
+backups in the bucket, for a month.

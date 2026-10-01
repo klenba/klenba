@@ -33,7 +33,7 @@
 
 ## 5. Documentation
 
-- [ ] 5.1 Add "Running on Cloudflare" and "Moving from a home server" to `docs/server.md`: deploying, the admin token, `klenba admin`, and D7's switch and rollback as numbered steps. Verify each command in it against the code.
+- [x] 5.1 Add "Running on Cloudflare" and "Moving from a home server" to `docs/server.md`: deploying, the admin token, `klenba admin`, and D7's switch and rollback as numbered steps. Verify each command in it against the code.
 
 ## 6. CI
 
