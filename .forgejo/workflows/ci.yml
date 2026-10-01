@@ -91,8 +91,8 @@ jobs:
             target
           key: cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
 
-  # klenba as a Cloudflare Worker, run in workerd under `wrangler dev`: klenba-rules'
-  # namespace cases inside it, and what a Durable Object guarantees per call, between
+  # klenba as a Cloudflare Worker, run in workerd under Miniflare: the shared API suite,
+  # klenba-rules' cases inside it, and what a Durable Object guarantees per call, between
   # requests (crates/klenba-worker/tests). After `check`: both compile a lot, and run side
   # by side on one runner with cold caches they passed its time limit; after it, this job
   # also starts from the cache `check` saved.
@@ -108,7 +108,7 @@ jobs:
       NODE_SHA256: 472655581fb851559730c48763e0c9d3bc25975c59d518003fc0849d3e4ba0f6
     steps:
       # A pinned Node.js from nodejs.org, checked: the checkout and cache actions run on
-      # it, and wrangler wants a recent one. zstd packs the cache quickly.
+      # it, and so does Miniflare. zstd packs the cache quickly.
       - name: Install Node.js and zstd
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -127,7 +127,7 @@ jobs:
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
 
-      # Crates, compiled dependencies, worker-build and wrangler's npm download.
+      # Crates, compiled dependencies, worker-build and npm's downloads.
       - name: Restore the cache
         id: cache
         uses: actions/cache/restore@v4
@@ -152,14 +152,19 @@ jobs:
       - name: Check the Worker for WebAssembly
         run: cargo check -p klenba-worker --target wasm32-unknown-unknown
 
+      # Miniflare, pinned by the crate's package-lock.json.
+      - name: Install Miniflare
+        working-directory: crates/klenba-worker
+        run: npm ci --no-audit --no-fund
+
       - name: Test the Worker in workerd
         run: cargo test -p klenba-worker -- --ignored
 
-      # What wrangler and workerd said, which the tests only show in part.
-      - name: Show wrangler's errors
+      # What Miniflare and workerd said, which the tests only show in part.
+      - name: Show Miniflare's errors
         if: failure()
         run: |
-          for log in target/tmp/wrangler-*.log; do
+          for log in target/tmp/miniflare-*.log; do
             echo "== $log"
             grep -E -A2 "ERROR|WARNING" "$log" | sed 's/\x1b\[[0-9;]*m//g' | tail -60 || true
           done
