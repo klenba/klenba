@@ -1,6 +1,5 @@
-# klenba as a Cloudflare Worker: not deployable yet (no sign-in). `wrangler dev` runs it
-# locally; `wrangler dev --env test` adds the test-only routes the tests in
-# tests/workerd.rs use.
+# klenba as a Cloudflare Worker: not deployed yet. `wrangler dev` runs it locally. The
+# tests run it under Miniflare instead, with the configuration in tests/miniflare.mjs.
 name = "klenba"
 main = "build/worker/shim.mjs"
 compatibility_date = "2025-09-01"
@@ -29,24 +28,3 @@ new_sqlite_classes = ["NamespaceObject"]
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["AccountsObject"]
-
-[env.test.build]
-command = "worker-build --release --features conformance"
-
-# The test environment's admin token, so the API suite goes through the real admin
-# routes. A deployment sets its own as a secret: `wrangler secret put KLENBA_ADMIN_TOKEN`.
-[env.test.vars]
-KLENBA_ADMIN_TOKEN = "test-admin-token"
-
-[[env.test.durable_objects.bindings]]
-name = "NAMESPACE"
-class_name = "NamespaceObject"
-
-[[env.test.durable_objects.bindings]]
-name = "ACCOUNTS"
-class_name = "AccountsObject"
-
-# Under `wrangler dev`, a local bucket of wrangler's own.
-[[env.test.r2_buckets]]
-binding = "CHUNKS"
-bucket_name = "klenba-test"

@@ -1,5 +1,7 @@
-//! The harness for the Worker's tests: `wrangler dev --env test` on a free port, started
-//! once per test binary and stopped when it exits.
+//! The harness for the Worker's tests: the Worker, built with the `conformance` feature,
+//! under Miniflare (`tests/miniflare.mjs`) on a free port, started once per test binary
+//! and stopped when it exits. Miniflare serves it inside its own workerd process, so no
+//! proxy sits between the tests and the Worker.
 
 #![allow(dead_code)]
 
@@ -18,49 +20,70 @@ use tokio::sync::OnceCell;
 
 pub struct Worker {
     pub url: String,
+    /// Where the Worker's objects and bucket keep their files.
+    pub storage: PathBuf,
     log: PathBuf,
     /// Its stdin is the wrapper's: kept open for as long as the tests run.
-    _wrangler: Child,
+    _miniflare: Child,
 }
 
 static WORKER: OnceCell<Worker> = OnceCell::const_new();
 
-/// The Worker under `wrangler dev`, started once for all the tests.
+/// The Worker under Miniflare, started once for all the tests.
 pub async fn worker() -> &'static Worker {
     WORKER.get_or_init(start).await
 }
 
+fn run(what: &str, command: &mut Command, log: &File) {
+    let status = command
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdout(log.try_clone().unwrap())
+        .stderr(log.try_clone().unwrap())
+        .status()
+        .unwrap_or_else(|e| panic!("{what} did not run ({e}): these tests need it"));
+    assert!(status.success(), "{what} failed: see the log");
+}
+
 async fn start() -> Worker {
-    for (tool, arg) in [("npx", "--version"), ("worker-build", "--help")] {
-        if Command::new(tool)
-            .arg(arg)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_err()
-        {
-            panic!("`{tool}` is not installed: these tests need Node.js and worker-build");
-        }
+    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let name = env!("CARGO_CRATE_NAME");
+    let log = tmp.join(format!("miniflare-{name}.log"));
+    let out = File::create(&log).unwrap();
+    // A fresh store each time, so no test meets another run's data.
+    let storage = tmp.join(format!("miniflare-{name}-storage"));
+    let _ = std::fs::remove_dir_all(&storage);
+
+    if !crate_dir.join("node_modules/miniflare").exists() {
+        run(
+            "npm ci",
+            Command::new("npm").args(["ci", "--no-audit", "--no-fund"]),
+            &out,
+        );
     }
+    let build = ["--release", "--features", "conformance"];
+    run(
+        "worker-build",
+        Command::new("worker-build").args(build),
+        &out,
+    );
+
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let log = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("wrangler-{}.log", env!("CARGO_CRATE_NAME")));
-    let out = File::create(&log).unwrap();
-    // Stops wrangler, and the workerd it starts, when the tests end: the wrapper's stdin
-    // closes with this process, `read` returns, and the job's process group is stopped.
-    // The same if the wrapper itself is stopped, as a timeout around the tests does.
-    let script = "set -m; npx --yes wrangler@4 dev --env test --ip 127.0.0.1 --port \"$1\" & \
+    // Stops Miniflare, and the workerd it starts, when the tests end: the wrapper's
+    // stdin closes with this process, `read` returns, and the job's process group is
+    // stopped. The same if the wrapper itself is stopped, as a timeout around the tests
+    // does.
+    let script = "set -m; node tests/miniflare.mjs \"$PWD\" \"$1\" \"$2\" & \
                   job=$!; trap 'kill -TERM -$job 2>/dev/null; exit' TERM INT HUP; \
                   read _; kill -TERM -$job 2>/dev/null; wait";
-    let wrangler = Command::new("sh")
+    let miniflare = Command::new("sh")
         .args(["-c", script, "sh", &port.to_string()])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .env("CI", "true")
-        .env("WRANGLER_SEND_METRICS", "false")
+        .arg(&storage)
+        .current_dir(&crate_dir)
         .stdin(Stdio::piped())
         .stdout(out.try_clone().unwrap())
         .stderr(out)
@@ -68,11 +91,11 @@ async fn start() -> Worker {
         .expect("sh runs");
     let worker = Worker {
         url: format!("http://127.0.0.1:{port}"),
+        storage,
         log,
-        _wrangler: wrangler,
+        _miniflare: miniflare,
     };
-    // The first start builds the Worker, which takes minutes on a cold cache.
-    let deadline = Instant::now() + Duration::from_secs(20 * 60);
+    let deadline = Instant::now() + Duration::from_secs(5 * 60);
     let probe = format!("{}/ns/{}/seq", worker.url, NamespaceId::random().to_hex());
     loop {
         if let Ok(response) = reqwest::get(&probe).await
@@ -82,7 +105,7 @@ async fn start() -> Worker {
         }
         assert!(
             Instant::now() < deadline,
-            "wrangler dev did not start:\n{}",
+            "the Worker did not start under Miniflare:\n{}",
             worker.log_tail()
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -99,12 +122,12 @@ pub fn client() -> reqwest::Client {
 }
 
 impl Worker {
-    /// Everything wrangler has printed, panic messages included.
+    /// Everything the build and Miniflare have printed, panic messages included.
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
-    /// The end of wrangler's output, for failure messages.
+    /// The end of that output, for failure messages.
     pub fn log_tail(&self) -> String {
         let text = self.log();
         let lines: Vec<&str> = text.lines().collect();
@@ -119,47 +142,25 @@ impl Worker {
         self.send(Method::POST, path, Some(&body)).await.unwrap()
     }
 
-    /// Sends a request, and again if `wrangler dev`'s proxy dropped it on the way to the
-    /// Worker, which wrangler itself does only for GET and HEAD. The proxy drops one most
-    /// often when it arrives just as the proxy's idle connection to the Worker closes,
-    /// about five seconds after its last use.
-    ///
-    /// Sending again cannot make a test pass wrongly: a request that did reach the Worker
-    /// would, run twice, leave an extra sequence value or a conflict, and fail its test.
-    ///
-    /// `Err` when there is no answer in time.
+    /// Sends a request. `Err` when there is no answer in time.
     pub async fn send(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
     ) -> reqwest::Result<(u16, Value)> {
-        let url = format!("{}{path}", self.url);
-        resend(|| {
-            let request = client().request(method.clone(), &url);
-            match body {
-                Some(body) => request.json(body),
-                None => request,
-            }
+        let request = client().request(method, format!("{}{path}", self.url));
+        fetch(match body {
+            Some(body) => request.json(body),
+            None => request,
         })
         .await
     }
 }
 
-/// Sends the request `build` makes, and again if `wrangler dev`'s proxy dropped it, as
-/// [`Worker::send`] does, for a request with headers or a body of its own.
-pub async fn resend(build: impl Fn() -> reqwest::RequestBuilder) -> reqwest::Result<(u16, Value)> {
-    const DROPPED: &str = "Error: Network connection lost.";
-    let mut attempt = 1;
-    loop {
-        let (status, answer) = answer(build().send().await?).await;
-        let dropped = status == 500 && answer.as_str().is_some_and(|t| t.starts_with(DROPPED));
-        if !dropped || attempt == 3 {
-            return Ok((status, answer));
-        }
-        eprintln!("dropped by wrangler's proxy, sending it again");
-        attempt += 1;
-    }
+/// Sends a request built with headers or a body of its own.
+pub async fn fetch(request: reqwest::RequestBuilder) -> reqwest::Result<(u16, Value)> {
+    Ok(answer(request.send().await?).await)
 }
 
 /// The status and the body: JSON, or else the body's text as a JSON string, since an error

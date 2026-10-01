@@ -1,5 +1,5 @@
-//! The shared API suite (`klenba-api-conformance`) against the Worker under
-//! `wrangler dev --env test`: the same cases the home server passes.
+//! The shared API suite (`klenba-api-conformance`) against the Worker under Miniflare:
+//! the same cases the home server passes.
 //!
 //! Each case is its own test instance (`/__test/<instance>`), with its own Accounts
 //! object and clock, and goes through the real admin routes with the test environment's
@@ -14,7 +14,7 @@ use klenba_api_conformance::Backend;
 use klenba_core::{NamespaceId, UserId};
 use serde_json::{Value, json};
 
-/// As `wrangler.toml`'s test environment sets it.
+/// As `tests/miniflare.mjs` sets it.
 const ADMIN_TOKEN: &str = "test-admin-token";
 
 struct OnWorker {
@@ -97,7 +97,7 @@ impl Backend for OnWorker {
         assert_eq!(status, 200, "{answer}");
     }
 
-    /// Every file `wrangler dev` keeps Durable Object storage in.
+    /// Every file the Worker's objects keep their storage in.
     fn stored_files(&self) -> Vec<PathBuf> {
         fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -110,15 +110,12 @@ impl Backend for OnWorker {
             }
         }
         let mut files = Vec::new();
-        walk(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join(".wrangler/state/v3/do"),
-            &mut files,
-        );
+        walk(&self.worker.storage.join("do"), &mut files);
         files
     }
 }
 
 klenba_api_conformance::api_conformance!(
     OnWorker::new(),
-    #[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+    #[ignore = "needs Node.js and worker-build: run with --ignored"]
 );

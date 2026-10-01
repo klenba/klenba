@@ -18,6 +18,8 @@ use klenba_rules::namespace::RecordOutcome;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
+use worker::wasm_bindgen_futures::JsFuture;
+use worker::web_sys::WritableStream;
 use worker::{Date, Delay, Env, Method, Request, Response, console_warn};
 
 use crate::accounts::Session;
@@ -166,6 +168,14 @@ pub struct Front<'a> {
 
 impl Front<'_> {
     pub async fn answer(&self) -> ApiResult<Response> {
+        let answer = self.respond().await;
+        if route(&self.req.method(), self.path).streams_body() {
+            drain(self.req).await;
+        }
+        answer
+    }
+
+    async fn respond(&self) -> ApiResult<Response> {
         let route = route(&self.req.method(), self.path);
         if route.is_admin() {
             let configured = self.env.var(ADMIN_TOKEN).ok().map(|v| v.to_string());
@@ -259,7 +269,7 @@ impl Front<'_> {
             }
             Route::Upload(ns, id) => {
                 let session = self.signed_in(&accounts).await?;
-                // Turned away unread: harmless when the Worker answers, as opposed to an object.
+                // Turned away before R2 reads the body: `answer` reads the rest first.
                 if self.content_length()? > MAX_CHUNK_BODY as u64 {
                     return Err(ApiError::new(ErrorCode::TooLarge, "chunk body too large"));
                 }
@@ -493,6 +503,23 @@ impl Front<'_> {
 /// A chunk ID the front door could not read is simply not found.
 fn chunk_id(text: &str) -> ApiResult<ChunkId> {
     ChunkId::from_hex(text).ok_or_else(ApiError::not_found)
+}
+
+/// Reads the rest of a body nothing took, and discards it: an upload turned away, or
+/// already stored. Answered with its body unread, a client's connection is left unusable,
+/// and the next request it sends on it fails. The bytes go to a sink in JavaScript,
+/// never through the Worker's memory.
+async fn drain(req: &Request) {
+    let request = req.inner();
+    if request.body_used() {
+        return;
+    }
+    let (Some(body), Ok(sink)) = (request.body(), WritableStream::new()) else {
+        return;
+    };
+    if let Err(e) = JsFuture::from(body.pipe_to(&sink)).await {
+        console_warn!("could not read the rest of a body: {e:?}");
+    }
 }
 
 fn json<T: Serialize>(value: &T) -> ApiResult<Response> {

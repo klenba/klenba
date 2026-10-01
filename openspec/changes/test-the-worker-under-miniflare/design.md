@@ -22,7 +22,7 @@
 
 **Non-Goals:**
 
-- Changing the tests, the suite or the Worker. Every test stays as it is.
+- Changing the tests or the suite. Every test stays as it is. The Worker changes only where running without the proxy showed a fault (D5).
 - Deploying, which keeps wrangler (change 4).
 
 ## Decisions
@@ -59,6 +59,15 @@
 
 - **The `worker` job runs `npm ci` in `crates/klenba-worker` before the tests.** npm's cache is already kept between runs.
 - **It no longer runs `npx wrangler`.** The failure step prints the Miniflare logs instead of wrangler's.
+
+### D5. A refused upload's body is read before the answer (found while building)
+
+- **The fault:** without the proxy, one suite case failed every time. Alice's upload into Bob's namespace got its 403 before its body was read. The bytes left unread broke the connection, and the next request the client sent on it, a download, failed with no HTTP status at all.
+  - Through wrangler's proxy, the proxy took the rest of the body, which hid this. So did curl, which stops sending when an answer comes. Change 3's design had concluded from that, wrongly, that the Worker answering early was harmless.
+  - A deployed Worker serves clients without that proxy.
+- **The fix:** after an upload route answers, the Worker reads whatever R2 did not take of the body, discarding it, before the answer goes out. That covers a refusal (401, 403, 413), a chunk already stored (204), and a body that is not an envelope (400).
+  - The bytes are piped to a sink in JavaScript, never through the Worker's memory.
+  - An upload R2 stored has no body left, and nothing to read.
 
 ## Risks / Trade-offs
 

@@ -6,7 +6,7 @@
 
 ## 2. The harness
 
-- [ ] 2.1 Change the harness (D2):
+- [x] 2.1 Change the harness (D2):
   - build with `worker-build`;
   - `npm ci` when Miniflare is missing;
   - start the script through the `sh` wrapper;

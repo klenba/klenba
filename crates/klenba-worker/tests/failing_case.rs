@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use common::worker;
 
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn a_failing_case_is_reported() {
     let w = worker().await;
     let answer = reqwest::Client::builder()
@@ -24,7 +24,7 @@ async fn a_failing_case_is_reported() {
         !answer.is_ok_and(|r| r.status() == 200),
         "a failing case must not pass"
     );
-    // Its message reaches wrangler's output.
+    // Its message reaches Miniflare's output.
     let deadline = Instant::now() + Duration::from_secs(10);
     while !w.log().contains("this case always fails") {
         assert!(Instant::now() < deadline, "no message:\n{}", w.log_tail());

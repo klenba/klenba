@@ -1,9 +1,9 @@
-//! The Worker in workerd, under `wrangler dev --env test`: klenba-rules' namespace and
+//! The Worker in workerd, under Miniflare: klenba-rules' namespace and
 //! accounts cases run inside it, the guarantees a Durable Object gives per call are
 //! tested between requests, and so is what only the Worker's front door does. The API
 //! itself is tested by the shared suite, in `api.rs`.
 //!
-//! These need Node.js (for `npx wrangler`) and `worker-build`, so they are ignored unless
+//! These need Node.js (for Miniflare) and `worker-build`, so they are ignored unless
 //! asked for: `cargo test -p klenba-worker -- --ignored`.
 
 mod common;
@@ -17,7 +17,7 @@ use serde_json::json;
 // ---- The harness itself ------------------------------------------------------------------
 
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn a_new_namespace_is_empty() {
     let w = worker().await;
     let ns = namespace();
@@ -50,7 +50,7 @@ const CASES: [&str; 13] = [
 ];
 
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn the_namespace_cases_pass_inside_the_worker() {
     let w = worker().await;
     let mut failed = Vec::new();
@@ -82,7 +82,7 @@ const ACCOUNTS_CASES: [&str; 8] = [
 ];
 
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn the_accounts_cases_pass_inside_the_worker() {
     let w = worker().await;
     let mut failed = Vec::new();
@@ -105,7 +105,7 @@ async fn the_accounts_cases_pass_inside_the_worker() {
 
 /// Writes are serialized: concurrent commits get distinct, gapless sequence values.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn concurrent_commits_get_every_sequence_value_once() {
     let w = worker().await;
     let ns = namespace();
@@ -128,7 +128,7 @@ async fn concurrent_commits_get_every_sequence_value_once() {
 
 /// One winner: racing creates of one name, and racing edits of one file.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn racing_changes_have_one_winner() {
     let w = worker().await;
     let ns = namespace();
@@ -167,7 +167,7 @@ async fn racing_changes_have_one_winner() {
 
 /// Cleanup racing a commit never removes a chunk the commit references.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn cleanup_racing_a_commit_keeps_committed_chunks() {
     let w = worker().await;
     let ns = namespace();
@@ -214,7 +214,7 @@ async fn cleanup_racing_a_commit_keeps_committed_chunks() {
 
 /// A call that fails, or abandons a transaction that wrote, leaves nothing behind.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn a_failed_or_abandoned_call_rolls_back() {
     let w = worker().await;
     let ns = namespace();
@@ -230,7 +230,7 @@ async fn a_failed_or_abandoned_call_rolls_back() {
 
 /// The same on the Accounts object, whose test calls write an invite.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn accounts_calls_roll_back_or_keep_their_writes() {
     let w = worker().await;
     let instance = namespace();
@@ -250,7 +250,7 @@ async fn accounts_calls_roll_back_or_keep_their_writes() {
 
 /// A call that commits and then answers an error keeps what it committed, as on SQLite.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn a_call_that_commits_then_fails_keeps_its_write() {
     let w = worker().await;
     let ns = namespace();
@@ -265,7 +265,7 @@ async fn a_call_that_commits_then_fails_keeps_its_write() {
 /// No call sees part of another: feeds read during 100-operation commits always end on a
 /// whole commit.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn reads_never_see_half_a_commit() {
     let w = worker().await;
     let ns = namespace();
@@ -292,7 +292,7 @@ async fn reads_never_see_half_a_commit() {
 
 /// Each namespace is its own object: one's changes never reach another.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn namespaces_are_kept_apart() {
     let w = worker().await;
     let (a, b) = (namespace(), namespace());
@@ -320,13 +320,13 @@ async fn namespaces_are_kept_apart() {
 
 // ---- The front door -----------------------------------------------------------------------
 
-/// The admin token `wrangler.toml`'s test environment sets.
+/// The admin token `tests/miniflare.mjs` sets.
 const ADMIN_TOKEN: &str = "test-admin-token";
 
 /// Requests turned away before their body matters (no token, no such route, too large)
 /// get their answers, and the requests beside them get theirs.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn requests_turned_away_early_leave_the_others_answered() {
     let w = worker().await;
     let base = format!("{}/__test/{}", w.url, namespace());
@@ -343,12 +343,12 @@ async fn requests_turned_away_early_leave_the_others_answered() {
             _ => (commit.clone(), body.clone(), 401),
         };
         refused.push(tokio::spawn(async move {
-            let response = common::resend(|| {
+            let response = common::fetch(
                 common::client()
                     .post(&url)
                     .header("Content-Type", "application/json")
-                    .body(body.clone())
-            })
+                    .body(body.clone()),
+            )
             .await;
             (response.map(|(status, _)| status), expected)
         }));
@@ -358,11 +358,11 @@ async fn requests_turned_away_early_leave_the_others_answered() {
         let base = base.clone();
         good.push(tokio::spawn(async move {
             let response = if n % 2 == 0 {
-                common::resend(|| common::client().get(format!("{base}/v1/health"))).await
+                common::fetch(common::client().get(format!("{base}/v1/health"))).await
             } else {
                 let username = json!({ "username": format!("someone{n}") });
                 let url = format!("{base}/v1/prelogin");
-                common::resend(|| common::client().post(&url).json(&username)).await
+                common::fetch(common::client().post(&url).json(&username)).await
             };
             response.map(|(status, _)| status)
         }));
@@ -378,7 +378,7 @@ async fn requests_turned_away_early_leave_the_others_answered() {
 
 /// The admin routes take the admin token and nothing else.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn the_admin_routes_refuse_a_missing_or_wrong_token() {
     let w = worker().await;
     let base = format!("{}/__test/{}", w.url, namespace());
@@ -409,7 +409,7 @@ async fn the_admin_routes_refuse_a_missing_or_wrong_token() {
 /// Accounts writes are serialized, as namespace writes are: of 20 invites for one
 /// username at once, exactly one is made.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn racing_invites_for_one_username_make_one() {
     let w = worker().await;
     let base = format!("{}/__test/{}", w.url, namespace());
@@ -480,7 +480,7 @@ async fn alarm_time(w: &common::Worker, ns: &str) -> Option<i64> {
 
 /// An upload arms the namespace's cleanup alarm, a day and an hour ahead.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn an_upload_arms_the_cleanup_alarm() {
     let w = worker().await;
     let ns = namespace();
@@ -499,7 +499,7 @@ async fn an_upload_arms_the_cleanup_alarm() {
 /// and bytes nothing records, keeps a committed chunk, and sets itself again, since there
 /// were uploads after it was armed.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn the_alarm_removes_uncommitted_chunks_and_leftovers() {
     let w = worker().await;
     let ns = namespace();
@@ -547,7 +547,7 @@ async fn the_alarm_removes_uncommitted_chunks_and_leftovers() {
 
 /// With no upload since it was armed, the alarm does not set itself again.
 #[tokio::test]
-#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn the_alarm_stops_once_a_namespace_is_quiet() {
     let w = worker().await;
     let ns = namespace();
