@@ -310,9 +310,11 @@ Every command below runs in `crates/klenba-worker`.
    ```
 
    It builds the Worker, and prints its address, such as
-   `https://klenba.<your subdomain>.workers.dev`. Check it:
+   `https://klenba.<your subdomain>.workers.dev`. Wrangler warns that no environment
+   was named: the production Worker is the top-level one, so that is right. Check it:
    `curl https://klenba.<your subdomain>.workers.dev/v1/health` answers
-   `{"status":"ok"}`.
+   `{"status":"ok"}`. Just after the first deploy, it may answer `error code: 1042`
+   for a minute, while the new address spreads.
 4. Give it an admin token. Create one with `openssl rand -hex 32`, keep it in your
    password manager, and set it as the Worker's secret:
 

@@ -49,7 +49,12 @@
   - The failing case passed, run last and on its own, and the Worker answered normally afterwards.
   - Placement: a call to an object adds about 10 to 25 ms to a request that reaches none. Objects in North America would add about 150 ms or more, so they are in Oceania.
   - Then `klenba-cloudtest`, its token and the `klenba-test` bucket were deleted, the same day.
-- [ ] 7.2 Deploy the production Worker (D5): log in, name the home server's bucket, set the admin token as a secret, deploy. Verify `/v1/health` answers at its `workers.dev` address.
+- [x] 7.2 Deploy the production Worker (D5): log in, name the home server's bucket, set the admin token as a secret, deploy. Verify `/v1/health` answers at its `workers.dev` address.
+
+  Done 2026-10-02:
+  - Logged in to the Cloudflare account that holds the home server's bucket. `bucket_name` is `klenba-local`, the home server's.
+  - Deployed `klenba` at `https://klenba.wellstocked.workers.dev`. For about 15 seconds it answered Cloudflare's `error code: 1042` while the new address spread. Then `/v1/health` answered `{"status":"ok"}`. The test routes are not there.
+  - The owner set `KLENBA_ADMIN_TOKEN`, kept in their password manager. The admin routes answer 401 with no token, and with a wrong one.
 - [ ] 7.3 The switch (D7):
   1. stop the home server;
   2. export;
