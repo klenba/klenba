@@ -1,10 +1,11 @@
-//! A namespace object's calls: what the Worker's front door will compose. Each runs as
-//! one call ([`in_call`]), and errors come back as the API's JSON `ErrorBody`.
+//! A namespace object's calls, which the Worker's front door composes through
+//! [`crate::stubs::NamespaceStub`]. Each runs as one call ([`in_call`]), and errors come
+//! back as the API's JSON `ErrorBody`.
 
 use klenba_core::ChunkId;
 use klenba_protocol::{
-    ChangesResponse, CommitResponse, DeviceId, ErrorBody, MissingChunksRequest,
-    MissingChunksResponse, Op, RevisionsResponse,
+    ChangesResponse, CommitResponse, DeviceId, MissingChunksRequest, MissingChunksResponse, Op,
+    RevisionsResponse,
 };
 use klenba_rules::blob::BlobName;
 use klenba_rules::error::{ApiError, ApiResult};
@@ -16,13 +17,14 @@ use worker::{Method, Request, Response, Result, State};
 
 use crate::call::in_call;
 use crate::storage::DoStore;
+use crate::wire::{answer, error};
 
 /// A namespace on its object: storage on the object's SQLite; chunk bytes and waiters in
 /// its memory until R2 and alarms arrive.
 pub type ObjectNamespace = Namespace<DoStore, MemoryBlobs, LocalNotifier>;
 
 /// `POST commit`: the device committing and the time, with the operations.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct CommitCall {
     #[serde(with = "klenba_protocol::codec::hex")]
     pub device: DeviceId,
@@ -32,7 +34,7 @@ pub struct CommitCall {
 
 /// `POST record`: a chunk whose bytes are stored under `name` (none: the old, unnamed
 /// form), recorded against `quota` if there is one.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct RecordCall {
     #[serde(with = "klenba_protocol::codec::hex")]
     pub id: ChunkId,
@@ -42,7 +44,7 @@ pub struct RecordCall {
     pub quota: Option<Quota>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Quota {
     pub quota: u64,
     pub used_elsewhere: u64,
@@ -55,7 +57,7 @@ pub struct Recorded {
 }
 
 /// `POST cleanup` and `POST sweep`: the time to judge age by.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Now {
     pub now: i64,
 }
@@ -73,23 +75,6 @@ fn page(req: &Request) -> Result<(u64, Option<u32>)> {
     Ok((since, limit))
 }
 
-/// An answer: the value as JSON, or the error as the API's `ErrorBody`.
-fn answer<T: Serialize>(result: ApiResult<T>) -> Result<Response> {
-    match result {
-        Ok(value) => Response::from_json(&value),
-        Err(e) => error(e),
-    }
-}
-
-fn error(e: ApiError) -> Result<Response> {
-    let status = e.code.http_status();
-    Ok(Response::from_json(&ErrorBody {
-        error: e.code,
-        message: e.message,
-    })?
-    .with_status(status))
-}
-
 fn chunk_id(text: &str) -> ApiResult<ChunkId> {
     ChunkId::from_hex(text).ok_or_else(ApiError::not_found)
 }
@@ -105,7 +90,7 @@ pub async fn handle(
     match (req.method(), call) {
         (Method::Post, ["commit"]) => {
             let c: CommitCall = req.json().await?;
-            let results = in_call(state, store, async move {
+            let results = in_call(state, &store.0, async move {
                 ns.commit(c.device, &c.ops, c.now).await
             })
             .await?;
@@ -114,7 +99,12 @@ pub async fn handle(
         (Method::Get, ["changes"]) => {
             let (since, limit) = page(&req)?;
             let page: ApiResult<ChangesResponse> =
-                in_call(state, store, async move { ns.changes(since, limit).await }).await?;
+                in_call(
+                    state,
+                    &store.0,
+                    async move { ns.changes(since, limit).await },
+                )
+                .await?;
             answer(page)
         }
         (Method::Get, ["revisions"]) => {
@@ -122,7 +112,7 @@ pub async fn handle(
             let page: ApiResult<RevisionsResponse> =
                 in_call(
                     state,
-                    store,
+                    &store.0,
                     async move { ns.revisions(since, limit).await },
                 )
                 .await?;
@@ -130,7 +120,7 @@ pub async fn handle(
         }
         (Method::Post, ["missing"]) => {
             let r: MissingChunksRequest = req.json().await?;
-            let missing = in_call(state, store, async move { ns.missing(&r.ids).await }).await?;
+            let missing = in_call(state, &store.0, async move { ns.missing(&r.ids).await }).await?;
             answer(missing.map(|missing| MissingChunksResponse { missing }))
         }
         (Method::Get, ["chunk", id]) => {
@@ -138,7 +128,7 @@ pub async fn handle(
                 Ok(id) => id,
                 Err(e) => return error(e),
             };
-            let name = in_call(state, store, async move { ns.chunk_name(id).await }).await?;
+            let name = in_call(state, &store.0, async move { ns.chunk_name(id).await }).await?;
             match name {
                 Ok(Some(name)) => Response::from_json(&name.as_db()),
                 Ok(None) => error(ApiError::not_found()),
@@ -153,7 +143,7 @@ pub async fn handle(
                 quota: q.quota,
                 used_elsewhere: q.used_elsewhere,
             });
-            let outcome = in_call(state, store, async move {
+            let outcome = in_call(state, &store.0, async move {
                 ns.record_chunk(id, r.size, &name, r.now, quota).await
             })
             .await?;
@@ -169,18 +159,18 @@ pub async fn handle(
             }))
         }
         (Method::Get, ["usage"]) => {
-            answer(in_call(state, store, async move { ns.usage().await }).await?)
+            answer(in_call(state, &store.0, async move { ns.usage().await }).await?)
         }
         (Method::Get, ["seq"]) => {
-            answer(in_call(state, store, async move { ns.seq().await }).await?)
+            answer(in_call(state, &store.0, async move { ns.seq().await }).await?)
         }
         (Method::Post, ["cleanup"]) => {
             let Now { now } = req.json().await?;
-            answer(in_call(state, store, async move { ns.cleanup(now).await }).await?)
+            answer(in_call(state, &store.0, async move { ns.cleanup(now).await }).await?)
         }
         (Method::Post, ["sweep"]) => {
             let Now { now } = req.json().await?;
-            answer(in_call(state, store, async move { ns.sweep(now).await }).await?)
+            answer(in_call(state, &store.0, async move { ns.sweep(now).await }).await?)
         }
         _ => error(ApiError::not_found()),
     }

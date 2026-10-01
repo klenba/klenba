@@ -36,7 +36,7 @@
   - change 1's two rollback cases still roll back;
   - the new case keeps its write;
   - every other workerd test still passes.
-- [ ] 3.2 Add the `AccountsObject` (D2):
+- [x] 3.2 Add the `AccountsObject` (D2):
   - the row and value helpers shared with `DoStore`;
   - `DoAccountStore` and `DoAccountTx` for every `AccountTx` method;
   - the schema, with the failed sign-ins and the secret's table;
@@ -48,7 +48,7 @@
   - the 8 accounts cases that need no threads or in-case rollback pass inside workerd, 1.1's included;
   - the rollback routes roll back, or keep, as D2 says;
   - the crate checks for wasm32 with no warnings.
-- [ ] 3.3 Add the Accounts object's calls, one per accounts and admin rule, each in `in_call`, and the typed `AccountsStub` and `NamespaceStub` (D6). Verify the crate builds natively and for wasm32 with no warnings. The calls' behaviour is verified through group 4.
+- [x] 3.3 Add the Accounts object's calls, one per accounts and admin rule, each in `in_call`, and the typed `AccountsStub` and `NamespaceStub` (D6). Verify the crate builds natively and for wasm32 with no warnings. The calls' behaviour is verified through group 4.
 
 ## 4. The front door
 

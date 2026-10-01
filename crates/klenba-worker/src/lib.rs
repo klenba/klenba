@@ -8,11 +8,16 @@
 //! The crate builds natively too, for clippy and for those tests' sake, but only runs in
 //! workerd.
 
+pub mod account_store;
+pub mod accounts;
 pub mod call;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod routes;
+pub mod sql;
 pub mod storage;
+pub mod stubs;
+pub mod wire;
 
 use worker::*;
 
@@ -20,17 +25,36 @@ use klenba_core::NamespaceId;
 use klenba_rules::memory::MemoryBlobs;
 use klenba_rules::namespace::Namespace;
 use klenba_rules::notify::LocalNotifier;
+use sql::Sql;
 use storage::{DoStore, SCHEMA};
 
 /// Passes `/ns/<namespace id>/<call>` to that namespace's object. With the
-/// `conformance` feature, `/__conformance/namespace/<case>` runs a case in a new object.
+/// `conformance` feature, `/__conformance/namespace/<case>` and
+/// `/__conformance/accounts/<case>` run a case in a new object, and
+/// `/__test/<instance>/__<call>` goes to that test instance's Accounts object.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
     #[cfg(feature = "conformance")]
-    if path.starts_with("/__conformance/") {
-        let stub = env.durable_object("NAMESPACE")?.unique_id()?.get_stub()?;
-        return stub.fetch_with_request(req).await;
+    {
+        if path.starts_with("/__conformance/accounts/") {
+            let stub = env.durable_object("ACCOUNTS")?.unique_id()?.get_stub()?;
+            return stub.fetch_with_request(req).await;
+        }
+        if path.starts_with("/__conformance/") {
+            let stub = env.durable_object("NAMESPACE")?.unique_id()?.get_stub()?;
+            return stub.fetch_with_request(req).await;
+        }
+        if let ["__test", instance, call, ..] =
+            path.trim_matches('/').split('/').collect::<Vec<_>>()[..]
+            && call.starts_with("__")
+        {
+            let stub = env
+                .durable_object("ACCOUNTS")?
+                .id_from_name(&format!("accounts/{instance}"))?
+                .get_stub()?;
+            return stub.fetch_with_request(req).await;
+        }
     }
     let mut parts = path.trim_matches('/').split('/');
     let (Some("ns"), Some(id)) = (parts.next(), parts.next()) else {
@@ -55,12 +79,13 @@ pub struct NamespaceObject {
 impl DurableObject for NamespaceObject {
     fn new(state: State, _env: Env) -> Self {
         console_error_panic_hook::set_once();
-        let sql = state.storage().sql();
-        for statement in SCHEMA {
-            sql.exec(statement, None).expect("the schema applies");
+        let sql = Sql::new(state.storage().sql());
+        // Nothing here can fail but the database itself, and then every call will too.
+        if let Err(e) = sql.apply(SCHEMA) {
+            console_error!("the namespace schema did not apply: {e}");
         }
         NamespaceObject {
-            store: DoStore::new(sql),
+            store: DoStore(sql),
             state,
             blobs: MemoryBlobs::default(),
             notifier: LocalNotifier::default(),

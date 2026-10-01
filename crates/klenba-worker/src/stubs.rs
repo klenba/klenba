@@ -1,0 +1,252 @@
+//! Typed calls from the Worker to its objects: JSON over the object's `fetch`, with an
+//! error answer turned back into the same [`ApiError`], so a rule's error reaches the
+//! client with its code, message and status. A call the runtime could not make is an
+//! internal error, logged.
+
+use std::net::IpAddr;
+
+use klenba_core::{ChunkId, NamespaceId, UserId};
+use klenba_protocol::*;
+use klenba_rules::error::{ApiError, ApiResult};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use worker::wasm_bindgen::JsValue;
+use worker::{Env, Method, Request, RequestInit, Stub};
+
+use crate::accounts::{AccountsCall, ListedUser, Session};
+use crate::routes::CommitCall;
+use crate::wire::{internal, read_answer};
+
+/// Sends `body` (if any) to `url` on the object, and reads its answer.
+async fn send<T: DeserializeOwned>(
+    stub: &Stub,
+    method: Method,
+    url: &str,
+    body: Option<&impl Serialize>,
+) -> ApiResult<T> {
+    let mut init = RequestInit::new();
+    init.with_method(method);
+    if let Some(body) = body {
+        let json = serde_json::to_string(body).map_err(internal)?;
+        init.with_body(Some(JsValue::from_str(&json)));
+    }
+    let request = Request::new_with_init(url, &init).map_err(internal)?;
+    let response = stub.fetch_with_request(request).await.map_err(internal)?;
+    read_answer(response).await
+}
+
+/// The Accounts object.
+pub struct AccountsStub(Stub);
+
+impl AccountsStub {
+    /// The object named `name`: `accounts`, or a test instance's.
+    pub fn new(env: &Env, name: &str) -> ApiResult<AccountsStub> {
+        env.durable_object("ACCOUNTS")
+            .and_then(|ns| ns.id_from_name(name)?.get_stub())
+            .map(AccountsStub)
+            .map_err(internal)
+    }
+
+    async fn call<T: DeserializeOwned>(&self, call: &AccountsCall) -> ApiResult<T> {
+        send(&self.0, Method::Post, "https://accounts/call", Some(call)).await
+    }
+
+    pub async fn ping(&self) -> ApiResult<()> {
+        self.call(&AccountsCall::Ping).await
+    }
+
+    pub async fn invite_info(&self, code: String, now: i64) -> ApiResult<InviteInfo> {
+        self.call(&AccountsCall::InviteInfo { code, now }).await
+    }
+
+    pub async fn signup(&self, request: SignupRequest, now: i64) -> ApiResult<DeviceSession> {
+        self.call(&AccountsCall::Signup { request, now }).await
+    }
+
+    pub async fn prelogin(&self, username: String) -> ApiResult<PreloginResponse> {
+        self.call(&AccountsCall::Prelogin { username }).await
+    }
+
+    pub async fn login(
+        &self,
+        request: LoginRequest,
+        ip: IpAddr,
+        now: i64,
+    ) -> ApiResult<LoginResponse> {
+        self.call(&AccountsCall::Login { request, ip, now }).await
+    }
+
+    pub async fn recover(
+        &self,
+        request: RecoverRequest,
+        ip: IpAddr,
+        now: i64,
+    ) -> ApiResult<DeviceSession> {
+        self.call(&AccountsCall::Recover { request, ip, now }).await
+    }
+
+    pub async fn recovery_bundle(
+        &self,
+        request: RecoverBundleRequest,
+        ip: IpAddr,
+        now: i64,
+    ) -> ApiResult<RecoverBundleResponse> {
+        self.call(&AccountsCall::RecoveryBundle { request, ip, now })
+            .await
+    }
+
+    pub async fn authenticate(&self, token: String, now: i64) -> ApiResult<Session> {
+        self.call(&AccountsCall::Authenticate { token, now }).await
+    }
+
+    pub async fn owned_namespaces(&self, user: UserId) -> ApiResult<Vec<NamespaceId>> {
+        let ids: Vec<String> = self.call(&AccountsCall::OwnedNamespaces { user }).await?;
+        ids.iter()
+            .map(|id| NamespaceId::from_hex(id).ok_or_else(|| internal("a malformed namespace ID")))
+            .collect()
+    }
+
+    pub async fn account(&self, user: UserId, usage_bytes: u64) -> ApiResult<AccountResponse> {
+        self.call(&AccountsCall::Account { user, usage_bytes })
+            .await
+    }
+
+    pub async fn change_password(
+        &self,
+        user: UserId,
+        request: PasswordChangeRequest,
+        ip: IpAddr,
+        now: i64,
+    ) -> ApiResult<BundleUpdated> {
+        self.call(&AccountsCall::ChangePassword {
+            user,
+            request,
+            ip,
+            now,
+        })
+        .await
+    }
+
+    pub async fn change_recovery_key(
+        &self,
+        user: UserId,
+        request: RecoveryKeyChangeRequest,
+        ip: IpAddr,
+        now: i64,
+    ) -> ApiResult<BundleUpdated> {
+        self.call(&AccountsCall::ChangeRecoveryKey {
+            user,
+            request,
+            ip,
+            now,
+        })
+        .await
+    }
+
+    pub async fn devices(&self, user: UserId, current: DeviceId) -> ApiResult<DevicesResponse> {
+        self.call(&AccountsCall::Devices { user, current }).await
+    }
+
+    pub async fn revoke_device(&self, user: UserId, device: DeviceId) -> ApiResult<()> {
+        self.call(&AccountsCall::RevokeDevice { user, device })
+            .await
+    }
+
+    pub async fn admin_invite(&self, username: String, now: i64) -> ApiResult<AdminInviteResponse> {
+        self.call(&AccountsCall::AdminInvite { username, now })
+            .await
+    }
+
+    pub async fn admin_users(&self) -> ApiResult<Vec<ListedUser>> {
+        self.call(&AccountsCall::AdminUsers).await
+    }
+
+    pub async fn admin_set_disabled(&self, username: String, disabled: bool) -> ApiResult<()> {
+        self.call(&AccountsCall::AdminSetDisabled { username, disabled })
+            .await
+    }
+
+    pub async fn admin_set_quota(
+        &self,
+        username: String,
+        quota_bytes: Option<u64>,
+    ) -> ApiResult<()> {
+        self.call(&AccountsCall::AdminSetQuota {
+            username,
+            quota_bytes,
+        })
+        .await
+    }
+}
+
+/// A namespace's object.
+pub struct NamespaceStub {
+    stub: Stub,
+    /// `https://ns/ns/<id>`: the object reads the namespace from the path.
+    base: String,
+}
+
+impl NamespaceStub {
+    pub fn new(env: &Env, id: NamespaceId) -> ApiResult<NamespaceStub> {
+        let hex = id.to_hex();
+        let stub = env
+            .durable_object("NAMESPACE")
+            .and_then(|ns| ns.id_from_name(&hex)?.get_stub())
+            .map_err(internal)?;
+        Ok(NamespaceStub {
+            stub,
+            base: format!("https://ns/ns/{hex}"),
+        })
+    }
+
+    async fn get<T: DeserializeOwned>(&self, call: &str) -> ApiResult<T> {
+        let url = format!("{}/{call}", self.base);
+        send(&self.stub, Method::Get, &url, None::<&()>).await
+    }
+
+    async fn post<T: DeserializeOwned>(&self, call: &str, body: &impl Serialize) -> ApiResult<T> {
+        let url = format!("{}/{call}", self.base);
+        send(&self.stub, Method::Post, &url, Some(body)).await
+    }
+
+    pub async fn commit(
+        &self,
+        device: DeviceId,
+        now: i64,
+        ops: Vec<Op>,
+    ) -> ApiResult<CommitResponse> {
+        self.post("commit", &CommitCall { device, now, ops }).await
+    }
+
+    pub async fn changes(&self, since: u64, limit: Option<u32>) -> ApiResult<ChangesResponse> {
+        self.get(&feed("changes", since, limit)).await
+    }
+
+    pub async fn revisions(&self, since: u64, limit: Option<u32>) -> ApiResult<RevisionsResponse> {
+        self.get(&feed("revisions", since, limit)).await
+    }
+
+    pub async fn missing(&self, ids: Vec<ChunkId>) -> ApiResult<MissingChunksResponse> {
+        self.post("missing", &MissingChunksRequest { ids }).await
+    }
+
+    pub async fn usage(&self) -> ApiResult<u64> {
+        self.get("usage").await
+    }
+
+    pub async fn seq(&self) -> ApiResult<u64> {
+        self.get("seq").await
+    }
+}
+
+fn feed(call: &str, since: u64, limit: Option<u32>) -> String {
+    match limit {
+        Some(limit) => format!("{call}?since={since}&limit={limit}"),
+        None => format!("{call}?since={since}"),
+    }
+}
+
+/// A namespace ID the front door could not read is simply not found.
+pub fn namespace_id(text: &str) -> ApiResult<NamespaceId> {
+    NamespaceId::from_hex(text).ok_or_else(ApiError::not_found)
+}

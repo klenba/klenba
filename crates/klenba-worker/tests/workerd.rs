@@ -69,6 +69,37 @@ async fn the_namespace_cases_pass_inside_the_worker() {
     assert!(failed.is_empty(), "failed: {failed:?}\n{}", w.log_tail());
 }
 
+const ACCOUNTS_CASES: [&str; 8] = [
+    "reachable",
+    "invites_and_users",
+    "devices",
+    "namespaces_and_mounts",
+    "owners_and_their_quota",
+    "a_signed_in_device_brings_its_mounts",
+    "failed_sign_ins_are_kept_per_key",
+    "ten_failed_sign_ins_throttle_until_the_window_passes",
+];
+
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn the_accounts_cases_pass_inside_the_worker() {
+    let w = worker().await;
+    let mut failed = Vec::new();
+    for case in ACCOUNTS_CASES {
+        let answer = w
+            .send(
+                Method::POST,
+                &format!("/__conformance/accounts/{case}"),
+                None,
+            )
+            .await;
+        if !answer.is_ok_and(|(status, _)| status == 200) {
+            failed.push(case);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}\n{}", w.log_tail());
+}
+
 // ---- What a Durable Object guarantees per call, tested between requests ----------------
 
 /// Writes are serialized: concurrent commits get distinct, gapless sequence values.
@@ -193,6 +224,26 @@ async fn a_failed_or_abandoned_call_rolls_back() {
             .await;
         assert_eq!(status, 500, "{how}: the call reports its failure");
         assert_eq!(seq(w, &ns).await, 1, "{how}: nothing it wrote remains");
+    }
+}
+
+/// The same on the Accounts object, whose test calls write an invite.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn accounts_calls_roll_back_or_keep_their_writes() {
+    let w = worker().await;
+    let instance = namespace();
+    let invites = || async {
+        let (status, count) = w.get(&format!("/__test/{instance}/__invites")).await;
+        assert_eq!(status, 200, "{count}");
+        count.as_u64().unwrap()
+    };
+    for (how, kept) in [("fail", 0), ("abandon", 0), ("commit_then_fail", 1)] {
+        let (status, _) = w
+            .post(&format!("/__test/{instance}/__rollback/{how}"), json!({}))
+            .await;
+        assert_eq!(status, 500, "{how}: the call reports its failure");
+        assert_eq!(invites().await, kept, "{how}");
     }
 }
 

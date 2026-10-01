@@ -1,25 +1,19 @@
 //! A namespace's storage on its Durable Object's SQLite: the server's tables, without
-//! `namespace_id`, since the object is the namespace.
-//!
-//! A Durable Object cannot run `BEGIN`, so a transaction here is a pass-through, and a
-//! call is the unit of atomicity (`klenba_rules::store`, "Per transaction, or per
-//! call"): [`crate::call::in_call`] runs each coarse call inside `storage.transaction()`,
-//! which rolls back when it fails. A transaction that wrote and was dropped without
-//! `commit` marks its call as failed, so it rolls back too.
+//! `namespace_id`, since the object is the namespace. Transactions and calls are as
+//! [`crate::sql`] says.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 use klenba_core::metadata::EntryKind;
 use klenba_core::types::ChunkRef;
 use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId};
 use klenba_protocol::DeviceId;
-use worker::{SqlStorage, SqlStorageValue as V};
+use worker::SqlStorageValue as V;
 
 use klenba_rules::blob::BlobName;
-use klenba_rules::store::{
-    EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreError, StoreResult,
-};
+use klenba_rules::store::{EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreResult};
+
+use crate::sql::{Row, Sql, SqlTx, blob, err, int};
 
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK (id = 1), \
@@ -43,80 +37,24 @@ pub const SCHEMA: &[&str] = &[
      created_at INTEGER NOT NULL, blob_name TEXT, referenced INTEGER NOT NULL DEFAULT 0)",
 ];
 
-fn err(e: impl std::fmt::Display) -> StoreError {
-    StoreError::new(e.to_string())
-}
-
-/// What the transactions of one call did.
-#[derive(Default)]
-pub struct CallState {
-    /// A transaction wrote and was dropped without committing: roll the call back.
-    pub abandoned: bool,
-}
-
 /// A namespace's storage: the object's SQLite.
 #[derive(Clone)]
-pub struct DoStore {
-    sql: SqlStorage,
-    pub call: Arc<Mutex<CallState>>,
-}
+pub struct DoStore(pub Sql);
 
-impl DoStore {
-    pub fn new(sql: SqlStorage) -> DoStore {
-        DoStore {
-            sql,
-            call: Arc::default(),
-        }
-    }
-}
-
-/// A transaction: statements run as they come, and the call they are part of commits or
-/// rolls back as a whole.
-pub struct DoTx {
-    sql: SqlStorage,
-    call: Arc<Mutex<CallState>>,
-    wrote: bool,
-    committed: bool,
-}
-
-impl Drop for DoTx {
-    fn drop(&mut self) {
-        if self.wrote && !self.committed {
-            self.call.lock().expect("not poisoned").abandoned = true;
-        }
-    }
-}
+/// A transaction on the namespace.
+pub struct DoTx(SqlTx);
 
 impl NamespaceStore for DoStore {
     type Tx = DoTx;
 
     // The namespace is the object itself, so `_ns` only says which one the caller meant.
     async fn read_namespace(&self, _ns: NamespaceId) -> StoreResult<DoTx> {
-        Ok(self.tx())
+        Ok(DoTx(self.0.tx()))
     }
 
     async fn write_namespace(&self, _ns: NamespaceId) -> StoreResult<DoTx> {
-        Ok(self.tx())
+        Ok(DoTx(self.0.tx()))
     }
-}
-
-impl DoStore {
-    fn tx(&self) -> DoTx {
-        DoTx {
-            sql: self.sql.clone(),
-            call: self.call.clone(),
-            wrote: false,
-            committed: false,
-        }
-    }
-}
-
-fn blob(bytes: &[u8]) -> V {
-    V::Blob(bytes.to_vec())
-}
-
-fn int(value: u64) -> V {
-    V::Integer(value as i64)
 }
 
 fn kind_str(kind: EntryKind) -> &'static str {
@@ -126,62 +64,11 @@ fn kind_str(kind: EntryKind) -> &'static str {
     }
 }
 
-/// Reading one row's values by position.
-struct Row(Vec<V>);
-
-impl Row {
-    fn bytes<const N: usize>(&self, i: usize) -> StoreResult<[u8; N]> {
-        match &self.0[i] {
-            V::Blob(b) => b
-                .as_slice()
-                .try_into()
-                .map_err(|_| err(format!("column {i} is not {N} bytes"))),
-            other => Err(err(format!("column {i} is {other:?}, not bytes"))),
-        }
-    }
-
-    fn opt_bytes<const N: usize>(&self, i: usize) -> StoreResult<Option<[u8; N]>> {
-        match &self.0[i] {
-            V::Null => Ok(None),
-            _ => self.bytes(i).map(Some),
-        }
-    }
-
-    fn vec(&self, i: usize) -> StoreResult<Vec<u8>> {
-        match &self.0[i] {
-            V::Blob(b) => Ok(b.clone()),
-            V::Null => Ok(Vec::new()),
-            other => Err(err(format!("column {i} is {other:?}, not bytes"))),
-        }
-    }
-
-    fn int(&self, i: usize) -> StoreResult<i64> {
-        match &self.0[i] {
-            V::Integer(n) => Ok(*n),
-            V::Float(f) => Ok(*f as i64),
-            V::Boolean(b) => Ok(i64::from(*b)),
-            other => Err(err(format!("column {i} is {other:?}, not a number"))),
-        }
-    }
-
-    fn uint(&self, i: usize) -> StoreResult<u64> {
-        u64::try_from(self.int(i)?).map_err(|_| err(format!("column {i} is negative")))
-    }
-
-    fn text(&self, i: usize) -> StoreResult<Option<String>> {
-        match &self.0[i] {
-            V::String(s) => Ok(Some(s.clone())),
-            V::Null => Ok(None),
-            other => Err(err(format!("column {i} is {other:?}, not text"))),
-        }
-    }
-
-    fn kind(&self, i: usize) -> StoreResult<EntryKind> {
-        match self.text(i)?.as_deref() {
-            Some("file") => Ok(EntryKind::File),
-            Some("dir") => Ok(EntryKind::Dir),
-            other => Err(err(format!("unknown kind {other:?}"))),
-        }
+fn kind(r: &Row, i: usize) -> StoreResult<EntryKind> {
+    match r.text(i)?.as_deref() {
+        Some("file") => Ok(EntryKind::File),
+        Some("dir") => Ok(EntryKind::Dir),
+        other => Err(err(format!("unknown kind {other:?}"))),
     }
 }
 
@@ -193,7 +80,7 @@ fn entry_row(r: &Row) -> StoreResult<EntryRow> {
     Ok(EntryRow {
         entry_id: EntryId::from_bytes(r.bytes(0)?),
         parent_id: EntryId::from_bytes(r.bytes(1)?),
-        kind: r.kind(2)?,
+        kind: kind(r, 2)?,
         name_tag: NameTag::from_bytes(r.bytes(3)?),
         rev: r.uint(4)?,
         deleted: r.int(5)? != 0,
@@ -207,7 +94,7 @@ fn revision_row(r: &Row, chunks: Vec<ChunkRef>) -> StoreResult<RevisionRow> {
         rev: r.uint(1)?,
         seq: r.uint(2)?,
         parent_id: EntryId::from_bytes(r.bytes(3)?),
-        kind: r.kind(4)?,
+        kind: kind(r, 4)?,
         name_tag: NameTag::from_bytes(r.bytes(5)?),
         deleted: r.int(6)? != 0,
         encrypted_metadata: r.vec(7)?,
@@ -218,55 +105,42 @@ fn revision_row(r: &Row, chunks: Vec<ChunkRef>) -> StoreResult<RevisionRow> {
 }
 
 impl DoTx {
-    fn rows(&mut self, query: &str, bindings: Vec<V>) -> StoreResult<Vec<Row>> {
-        let cursor = self.sql.exec(query, bindings).map_err(err)?;
-        cursor.raw().map(|row| row.map(Row).map_err(err)).collect()
-    }
-
-    fn row(&mut self, query: &str, bindings: Vec<V>) -> StoreResult<Option<Row>> {
-        Ok(self.rows(query, bindings)?.into_iter().next())
-    }
-
-    fn write(&mut self, query: &str, bindings: Vec<V>) -> StoreResult<()> {
-        self.wrote = true;
-        self.sql.exec(query, bindings).map_err(err)?;
-        Ok(())
-    }
-
     fn chunks_of(&mut self, entry: EntryId, rev: u64) -> StoreResult<Vec<ChunkRef>> {
-        self.rows(
-            "SELECT chunk_id, encrypted_len FROM revision_chunks \
+        self.0
+            .rows(
+                "SELECT chunk_id, encrypted_len FROM revision_chunks \
              WHERE entry_id = ? AND rev = ? ORDER BY position",
-            vec![blob(entry.as_bytes()), int(rev)],
-        )?
-        .iter()
-        .map(|r| {
-            Ok(ChunkRef {
-                id: ChunkId::from_bytes(r.bytes(0)?),
-                encrypted_len: u32::try_from(r.uint(1)?).map_err(err)?,
+                vec![blob(entry.as_bytes()), int(rev)],
+            )?
+            .iter()
+            .map(|r| {
+                Ok(ChunkRef {
+                    id: ChunkId::from_bytes(r.bytes(0)?),
+                    encrypted_len: u32::try_from(r.uint(1)?).map_err(err)?,
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 }
 
 impl NamespaceTx for DoTx {
     async fn commit(&mut self) -> StoreResult<()> {
-        self.committed = true;
+        self.0.commit();
         Ok(())
     }
 
     async fn entry(&mut self, entry: EntryId) -> StoreResult<Option<EntryRow>> {
-        self.row(
-            &format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE entry_id = ?"),
-            vec![blob(entry.as_bytes())],
-        )?
-        .map(|r| entry_row(&r))
-        .transpose()
+        self.0
+            .row(
+                &format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE entry_id = ?"),
+                vec![blob(entry.as_bytes())],
+            )?
+            .map(|r| entry_row(&r))
+            .transpose()
     }
 
     async fn revision(&mut self, entry: EntryId, rev: u64) -> StoreResult<Option<RevisionRow>> {
-        let Some(row) = self.row(
+        let Some(row) = self.0.row(
             &format!("SELECT {REVISION_COLUMNS} FROM revisions WHERE entry_id = ? AND rev = ?"),
             vec![blob(entry.as_bytes()), int(rev)],
         )?
@@ -278,7 +152,7 @@ impl NamespaceTx for DoTx {
     }
 
     async fn live_child_exists(&mut self, parent: EntryId) -> StoreResult<bool> {
-        let row = self.row(
+        let row = self.0.row(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE parent_id = ? AND deleted = 0)",
             vec![blob(parent.as_bytes())],
         )?;
@@ -292,7 +166,7 @@ impl NamespaceTx for DoTx {
         except: Option<EntryId>,
     ) -> StoreResult<bool> {
         let except = except.map_or(V::Null, |e| blob(e.as_bytes()));
-        let row = self.row(
+        let row = self.0.row(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE parent_id = ?1 AND name_tag = ?2 \
              AND deleted = 0 AND (?3 IS NULL OR entry_id != ?3))",
             vec![blob(parent.as_bytes()), blob(name_tag.as_bytes()), except],
@@ -301,17 +175,18 @@ impl NamespaceTx for DoTx {
     }
 
     async fn next_seq(&mut self) -> StoreResult<u64> {
-        self.write("UPDATE state SET seq = seq + 1 WHERE id = 1", vec![])?;
+        self.0
+            .write("UPDATE state SET seq = seq + 1 WHERE id = 1", vec![])?;
         self.seq().await
     }
 
     async fn seq(&mut self) -> StoreResult<u64> {
-        let row = self.row("SELECT seq FROM state WHERE id = 1", vec![])?;
+        let row = self.0.row("SELECT seq FROM state WHERE id = 1", vec![])?;
         Ok(row.map(|r| r.uint(0)).transpose()?.unwrap_or(0))
     }
 
     async fn put_entry(&mut self, entry: &EntryRow) -> StoreResult<()> {
-        self.write(
+        self.0.write(
             "INSERT INTO entries (entry_id, parent_id, kind, name_tag, rev, deleted, seq) \
              VALUES (?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT (entry_id) DO UPDATE SET parent_id = excluded.parent_id, \
@@ -330,7 +205,7 @@ impl NamespaceTx for DoTx {
     }
 
     async fn insert_revision(&mut self, revision: &RevisionRow) -> StoreResult<()> {
-        self.write(
+        self.0.write(
             "INSERT INTO revisions (entry_id, rev, seq, parent_id, kind, name_tag, deleted, \
              encrypted_metadata, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
@@ -347,7 +222,7 @@ impl NamespaceTx for DoTx {
             ],
         )?;
         for (position, chunk) in revision.chunks.iter().enumerate() {
-            self.write(
+            self.0.write(
                 "INSERT INTO revision_chunks (entry_id, rev, position, chunk_id, encrypted_len) \
                  VALUES (?, ?, ?, ?, ?)",
                 vec![
@@ -358,7 +233,7 @@ impl NamespaceTx for DoTx {
                     int(u64::from(chunk.encrypted_len)),
                 ],
             )?;
-            self.write(
+            self.0.write(
                 "UPDATE chunks SET referenced = 1 WHERE chunk_id = ?",
                 vec![blob(chunk.id.as_bytes())],
             )?;
@@ -367,17 +242,18 @@ impl NamespaceTx for DoTx {
     }
 
     async fn changed_entries(&mut self, since: u64, limit: u32) -> StoreResult<Vec<EntryRow>> {
-        self.rows(
-            &format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE seq > ? ORDER BY seq LIMIT ?"),
-            vec![int(since), int(u64::from(limit))],
-        )?
-        .iter()
-        .map(entry_row)
-        .collect()
+        self.0
+            .rows(
+                &format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE seq > ? ORDER BY seq LIMIT ?"),
+                vec![int(since), int(u64::from(limit))],
+            )?
+            .iter()
+            .map(entry_row)
+            .collect()
     }
 
     async fn revisions_since(&mut self, since: u64, limit: u32) -> StoreResult<Vec<RevisionRow>> {
-        let rows = self.rows(
+        let rows = self.0.rows(
             &format!("SELECT {REVISION_COLUMNS} FROM revisions WHERE seq > ? ORDER BY seq LIMIT ?"),
             vec![int(since), int(u64::from(limit))],
         )?;
@@ -396,7 +272,7 @@ impl NamespaceTx for DoTx {
             if sizes.contains_key(id) {
                 continue;
             }
-            if let Some(row) = self.row(
+            if let Some(row) = self.0.row(
                 "SELECT size FROM chunks WHERE chunk_id = ?",
                 vec![blob(id.as_bytes())],
             )? {
@@ -407,7 +283,7 @@ impl NamespaceTx for DoTx {
     }
 
     async fn chunk_name(&mut self, id: ChunkId) -> StoreResult<Option<BlobName>> {
-        let row = self.row(
+        let row = self.0.row(
             "SELECT blob_name FROM chunks WHERE chunk_id = ?",
             vec![blob(id.as_bytes())],
         )?;
@@ -421,7 +297,7 @@ impl NamespaceTx for DoTx {
         created_at: i64,
         name: &BlobName,
     ) -> StoreResult<()> {
-        self.write(
+        self.0.write(
             "INSERT INTO chunks (chunk_id, size, created_at, blob_name) VALUES (?, ?, ?, ?)",
             vec![
                 blob(id.as_bytes()),
@@ -433,7 +309,7 @@ impl NamespaceTx for DoTx {
     }
 
     async fn delete_chunk(&mut self, id: ChunkId) -> StoreResult<()> {
-        self.write(
+        self.0.write(
             "DELETE FROM chunks WHERE chunk_id = ?",
             vec![blob(id.as_bytes())],
         )
@@ -443,7 +319,7 @@ impl NamespaceTx for DoTx {
         &mut self,
         created_before: i64,
     ) -> StoreResult<Vec<(ChunkId, u64, BlobName)>> {
-        self.rows(
+        self.0.rows(
             "SELECT chunk_id, size, blob_name FROM chunks WHERE referenced = 0 AND created_at < ?",
             vec![V::Integer(created_before)],
         )?
@@ -459,14 +335,16 @@ impl NamespaceTx for DoTx {
     }
 
     async fn add_usage(&mut self, delta: i64) -> StoreResult<()> {
-        self.write(
+        self.0.write(
             "UPDATE state SET usage_bytes = MAX(0, usage_bytes + ?) WHERE id = 1",
             vec![V::Integer(delta)],
         )
     }
 
     async fn usage(&mut self) -> StoreResult<u64> {
-        let row = self.row("SELECT usage_bytes FROM state WHERE id = 1", vec![])?;
+        let row = self
+            .0
+            .row("SELECT usage_bytes FROM state WHERE id = 1", vec![])?;
         Ok(row.map(|r| r.uint(0)).transpose()?.unwrap_or(0))
     }
 }

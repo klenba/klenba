@@ -2036,6 +2036,7 @@ version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "futures",
+ "getrandom 0.4.3",
  "klenba-core",
  "klenba-protocol",
  "klenba-rules",

@@ -9,7 +9,7 @@ use futures::FutureExt;
 use klenba_rules::error::{ApiError, ApiResult};
 use worker::{Error, Result, State};
 
-use crate::storage::{CallState, DoStore};
+use crate::sql::Sql;
 
 /// Runs `call` inside one storage transaction. It rolls back when the call abandons a
 /// transaction that wrote, and a call that otherwise succeeded then answers as an
@@ -24,19 +24,19 @@ use crate::storage::{CallState, DoStore};
 /// the call's own answer.
 pub async fn in_call<T: 'static>(
     state: &State,
-    store: &DoStore,
+    sql: &Sql,
     call: impl Future<Output = ApiResult<T>> + 'static,
 ) -> Result<ApiResult<T>> {
-    *store.call.lock().expect("not poisoned") = CallState::default();
+    sql.start_call();
     let slot: Rc<RefCell<Option<ApiResult<T>>>> = Rc::default();
-    let (out, call_state) = (slot.clone(), store.call.clone());
+    let (out, sql) = (slot.clone(), sql.clone());
     let finished = state
         .storage()
         .transaction(move |_transaction| async move {
             let result = call
                 .now_or_never()
                 .ok_or_else(|| Error::RustError("the rules waited inside a call".into()))?;
-            let abandoned = call_state.lock().expect("not poisoned").abandoned;
+            let abandoned = sql.abandoned();
             let result = match result {
                 Ok(_) if abandoned => {
                     worker::console_error!("a call abandoned a transaction that wrote");

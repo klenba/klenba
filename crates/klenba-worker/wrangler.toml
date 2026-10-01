@@ -12,9 +12,17 @@ command = "worker-build --release"
 name = "NAMESPACE"
 class_name = "NamespaceObject"
 
+[[durable_objects.bindings]]
+name = "ACCOUNTS"
+class_name = "AccountsObject"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["NamespaceObject"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["AccountsObject"]
 
 [env.test.build]
 command = "worker-build --release --features conformance"
@@ -22,3 +30,7 @@ command = "worker-build --release --features conformance"
 [[env.test.durable_objects.bindings]]
 name = "NAMESPACE"
 class_name = "NamespaceObject"
+
+[[env.test.durable_objects.bindings]]
+name = "ACCOUNTS"
+class_name = "AccountsObject"

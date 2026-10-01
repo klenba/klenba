@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 console_error_panic_hook = "0.1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
 klenba-core.workspace = true
 klenba-protocol.workspace = true
 klenba-rules.workspace = true
