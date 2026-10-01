@@ -37,8 +37,12 @@
 
 ## 4. CI
 
-- [ ] 4.1 Add the `worker` job (D8): the wasm target, `worker-build` 0.8.7 (cached), the wasm check, and the ignored tests under `wrangler dev`. Make `cargo-deny` pass with the new dependencies, adding a license to `deny.toml` only after reading it. Verify the job runs on CI and passes, and `check` passes `cargo-deny`.
+- [x] 4.1 Add the `worker` job (D8): the wasm target, `worker-build` 0.8.7 (cached), the wasm check, and the ignored tests under `wrangler dev`. Make `cargo-deny` pass with the new dependencies, adding a license to `deny.toml` only after reading it. Verify the job runs on CI and passes, and `check` passes `cargo-deny`.
+
+  Done: on run 656 (`3a60130`), `worker` passed all 9 tests in workerd in 16 minutes, and saved its cache. `check` passed `cargo-deny` (advisories, bans, licenses and sources), with no change to `deny.toml`. Two earlier runs failed: the first, on the runner's 20-minute limit (hence `needs: check`); the second, on a request `wrangler dev`'s proxy dropped (D7).
 
 ## 5. End to end
 
-- [ ] 5.1 Verify all four CI jobs pass on the last pushed commit, and record the Worker's compressed wasm size here.
+- [x] 5.1 Verify all four CI jobs pass on the last pushed commit, and record the Worker's compressed wasm size here.
+
+  Done: `check`, `worker`, `image` and `test-macos` all passed on run 656 (`3a60130`). The Worker from `worker-build --release` is 874 KB of wasm, 256 KB gzipped (the spike's was 228 KB), against Workers' 3 MB compressed limit on the free plan.
