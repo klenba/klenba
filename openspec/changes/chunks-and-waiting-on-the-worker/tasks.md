@@ -2,7 +2,7 @@
 
 ## 1. The rules
 
-- [ ] 1.1 Split `cleanup` and `sweep` (design D2):
+- [x] 1.1 Split `cleanup` and `sweep` (design D2):
   - `forget_stale_chunks(now)` and `unrecorded(blobs, now)` in `klenba-rules`;
   - `cleanup` and `sweep` composed of them and the byte work, in the same order as before;
   - the key `chunks/<namespace>/<file name>` moved into `klenba_rules::blob`, and used by the server's S3 store.

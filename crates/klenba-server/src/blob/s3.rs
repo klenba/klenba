@@ -12,9 +12,8 @@ use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 
 use super::{BlobName, BlobStore, StoredBlob};
 use crate::config::S3Settings;
+use klenba_rules::blob::{bucket_key, bucket_prefix, parse_bucket_key};
 
-/// Where chunks live in the bucket, so the bucket can hold other things too.
-const PREFIX: &str = "chunks/";
 /// Where backups of the database live, beside the chunks.
 const BACKUPS: &str = "backups/";
 /// How long a signed request stays valid: it is sent at once.
@@ -113,7 +112,7 @@ impl S3BlobStore {
     }
 
     fn key(namespace: NamespaceId, id: ChunkId, name: &BlobName) -> String {
-        format!("{PREFIX}{}/{}", namespace.to_hex(), name.file_name(id))
+        bucket_key(namespace, id, name)
     }
 
     /// Sends a request, trying again after connection errors, 5xx and 429, with backoff.
@@ -303,7 +302,7 @@ impl BlobStore for S3BlobStore {
     }
 
     async fn list(&self, namespace: NamespaceId) -> io::Result<Vec<StoredBlob>> {
-        let prefix = format!("{PREFIX}{}/", namespace.to_hex());
+        let prefix = bucket_prefix(namespace);
         Ok(self
             .list_keys(&prefix)
             .await?
@@ -319,10 +318,9 @@ impl BlobStore for S3BlobStore {
 
 /// A listed key back into a blob, if it is a chunk's.
 fn parse_key(key: &str, last_modified: &str) -> Option<StoredBlob> {
-    let (namespace, file) = key.strip_prefix(PREFIX)?.split_once('/')?;
-    let (id, name) = BlobName::parse(file)?;
+    let (namespace, id, name) = parse_bucket_key(key)?;
     Some(StoredBlob {
-        namespace: NamespaceId::from_hex(namespace)?,
+        namespace,
         id,
         name,
         stored_at: unix_seconds(last_modified)?,

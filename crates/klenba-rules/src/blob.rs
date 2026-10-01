@@ -65,6 +65,27 @@ impl BlobName {
     }
 }
 
+/// Where chunks live in a bucket, so the bucket can hold other things too.
+pub const BUCKET_PREFIX: &str = "chunks/";
+
+/// A chunk's key in a bucket: `chunks/<namespace>/<file name>`. The home server's S3
+/// store and the Worker's R2 use the same keys, so either reads what the other wrote.
+pub fn bucket_key(namespace: NamespaceId, id: ChunkId, name: &BlobName) -> String {
+    format!("{}{}", bucket_prefix(namespace), name.file_name(id))
+}
+
+/// What every key of `namespace`'s chunks starts with.
+pub fn bucket_prefix(namespace: NamespaceId) -> String {
+    format!("{BUCKET_PREFIX}{}/", namespace.to_hex())
+}
+
+/// A listed key back into its namespace, chunk and name, if it is a chunk's.
+pub fn parse_bucket_key(key: &str) -> Option<(NamespaceId, ChunkId, BlobName)> {
+    let (namespace, file) = key.strip_prefix(BUCKET_PREFIX)?.split_once('/')?;
+    let (id, name) = BlobName::parse(file)?;
+    Some((NamespaceId::from_hex(namespace)?, id, name))
+}
+
 /// A blob found by [`BlobStore::list`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredBlob {
@@ -106,4 +127,29 @@ pub trait BlobStore: Clone + Send + Sync + 'static {
     /// Removes the remains of writes a crash interrupted, from before `before` (Unix
     /// seconds). Returns how many.
     fn remove_interrupted(&self, before: i64) -> impl Future<Output = io::Result<usize>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bucket_keys_read_back() {
+        let (ns, id) = (NamespaceId::random(), ChunkId::from_bytes([7; 32]));
+        let name = BlobName::Suffix("0123456789abcdef".into());
+        let key = bucket_key(ns, id, &name);
+        assert_eq!(
+            key,
+            format!("chunks/{}/{}.0123456789abcdef", ns.to_hex(), id.to_hex())
+        );
+        assert!(key.starts_with(&bucket_prefix(ns)));
+        assert_eq!(parse_bucket_key(&key), Some((ns, id, name)));
+        for other in [
+            "backups/20261001T075724Z.klenba-backup",
+            "chunks/x/y",
+            "chunks/",
+        ] {
+            assert_eq!(parse_bucket_key(other), None, "{other}");
+        }
+    }
 }

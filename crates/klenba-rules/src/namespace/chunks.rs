@@ -7,7 +7,7 @@ use klenba_core::ChunkId;
 use klenba_core::NamespaceId;
 
 use super::Namespace;
-use crate::blob::{BlobName, BlobStore};
+use crate::blob::{BlobName, BlobStore, StoredBlob};
 use crate::error::ApiResult;
 use crate::notify::Notifier;
 use crate::store::{NamespaceStore, NamespaceTx};
@@ -93,45 +93,61 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
     /// Removes the chunks no committed revision references that were stored more than a
     /// day before `now`, then their bytes. Returns how many.
     pub async fn cleanup(&self, now: i64) -> ApiResult<usize> {
-        let stale = {
-            let mut tx = self.store.write_namespace(self.id).await?;
-            let stale = tx.unreferenced_chunks(now - UNCOMMITTED_TTL_SECS).await?;
-            if stale.is_empty() {
-                return Ok(0);
-            }
-            let mut freed = 0i64;
-            for (id, size, _) in &stale {
-                tx.delete_chunk(*id).await?;
-                freed += *size as i64;
-            }
-            tx.add_usage(-freed).await?;
-            tx.commit().await?;
-            stale
-        };
+        let stale = self.forget_stale_chunks(now).await?;
         // Without the lock: a new upload of the same chunk writes under a new name, so
         // these bytes can never be the ones a record points at again.
-        for (id, _, name) in &stale {
+        for (id, name) in &stale {
             discard(&self.blobs, self.id, *id, name).await;
         }
         Ok(stale.len())
     }
 
-    /// Removes this namespace's bytes that no chunk records and that were stored more
-    /// than a day before `now`: an upload interrupted between storing and recording, or a
+    /// [`cleanup`](Self::cleanup)'s database step, in one write transaction: removes the
+    /// chunks no committed revision references that were stored more than a day before
+    /// `now`, and returns their IDs and the names their bytes are under, to delete next.
+    pub async fn forget_stale_chunks(&self, now: i64) -> ApiResult<Vec<(ChunkId, BlobName)>> {
+        let mut tx = self.store.write_namespace(self.id).await?;
+        let stale = tx.unreferenced_chunks(now - UNCOMMITTED_TTL_SECS).await?;
+        if stale.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut freed = 0i64;
+        for (id, size, _) in &stale {
+            tx.delete_chunk(*id).await?;
+            freed += *size as i64;
+        }
+        tx.add_usage(-freed).await?;
+        tx.commit().await?;
+        Ok(stale.into_iter().map(|(id, _, name)| (id, name)).collect())
+    }
+
+    /// Removes this namespace's bytes that no chunk records and that were stored more than
+    /// a day before `now`: an upload interrupted between storing and recording, or a
     /// removal that failed. Bytes a chunk records are never removed. Returns how many.
     pub async fn sweep(&self, now: i64) -> ApiResult<usize> {
+        let leftovers = self
+            .unrecorded(self.blobs.list(self.id).await?, now)
+            .await?;
+        for blob in &leftovers {
+            self.blobs.delete(self.id, blob.id, &blob.name).await?;
+        }
+        Ok(leftovers.len())
+    }
+
+    /// [`sweep`](Self::sweep)'s database step, in one read transaction: of `blobs`, this
+    /// namespace's bytes as listed, those stored more than a day before `now` that no
+    /// chunk records, to delete next.
+    pub async fn unrecorded(&self, blobs: Vec<StoredBlob>, now: i64) -> ApiResult<Vec<StoredBlob>> {
         let cutoff = now - LEFTOVER_AGE_SECS;
-        let mut removed = 0;
-        for blob in self.blobs.list(self.id).await? {
-            if blob.stored_at >= cutoff {
-                continue;
-            }
-            if self.chunk_name(blob.id).await?.as_ref() != Some(&blob.name) {
-                self.blobs.delete(self.id, blob.id, &blob.name).await?;
-                removed += 1;
+        let mut tx = self.store.read_namespace(self.id).await?;
+        let mut unrecorded = Vec::new();
+        for blob in blobs {
+            if blob.stored_at < cutoff && tx.chunk_name(blob.id).await?.as_ref() != Some(&blob.name)
+            {
+                unrecorded.push(blob);
             }
         }
-        Ok(removed)
+        Ok(unrecorded)
     }
 }
 
