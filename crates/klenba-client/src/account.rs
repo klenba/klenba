@@ -19,6 +19,9 @@ use crate::password;
 use crate::prompt::Prompt;
 use crate::time::format_time;
 
+/// Bytes in binary units, e.g. `1.5 GiB`.
+pub use klenba_core::size::format_size;
+
 /// Where this device keeps its secrets, as chosen for `signup`, `login` or `recover`.
 #[derive(Clone)]
 pub struct Storage {
@@ -26,7 +29,9 @@ pub struct Storage {
     pub kind: KeyStorage,
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| Error::other(format!("internal error: {e}")))?
@@ -663,22 +668,6 @@ pub async fn status(
         background.join("\n")
     ));
     Ok(account)
-}
-
-/// Bytes in binary units, e.g. `1.5 GiB`.
-pub fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }
 
 #[cfg(test)]

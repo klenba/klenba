@@ -109,6 +109,32 @@ enum Command {
         #[arg(long)]
         allow_deletes: bool,
     },
+    /// For the server's owner: manage users, or move a home server's data in, through the
+    /// server's admin routes. Asks for its admin token once, and keeps it in the keychain.
+    Admin {
+        /// The server's address (default: the server this computer is signed in to).
+        #[arg(long, global = true)]
+        server: Option<String>,
+        #[command(subcommand)]
+        action: AdminAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdminAction {
+    /// Create a one-time invite code for a new user (valid for 7 days).
+    Invite { username: String },
+    /// List users with their status, usage, quota and devices.
+    Users,
+    /// Block a user from signing in and from all requests.
+    Disable { username: String },
+    /// Lift a block.
+    Enable { username: String },
+    /// Set a user's storage quota: a size such as 10GiB or 500MB, or `unlimited`.
+    Quota { username: String, size: String },
+    /// Load a home server's `klenba-server admin export` file into an empty server on
+    /// Cloudflare, then check that it holds everything in the file. Safe to run again.
+    Import { file: std::path::PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -335,6 +361,25 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                 return Err(klenba_client::Error::other(
                     "some files and folders were not synced (listed above)",
                 ));
+            }
+        }
+        Command::Admin { server, action } => {
+            use klenba_client::admin::{self, Admin};
+            let server = admin::server(&paths, server)?;
+            let admin = Admin::connect(&server, Arc::new(KeychainStore), &mut prompt).await?;
+            match action {
+                AdminAction::Invite { username } => admin.invite(&username, &mut prompt).await?,
+                AdminAction::Users => admin.users(&mut prompt).await?,
+                AdminAction::Disable { username } => {
+                    admin.set_disabled(&username, true, &mut prompt).await?
+                }
+                AdminAction::Enable { username } => {
+                    admin.set_disabled(&username, false, &mut prompt).await?
+                }
+                AdminAction::Quota { username, size } => {
+                    admin.set_quota(&username, &size, &mut prompt).await?
+                }
+                AdminAction::Import { file } => admin.import(&file, &mut prompt).await?,
             }
         }
     }

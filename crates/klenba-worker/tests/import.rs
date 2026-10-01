@@ -1,6 +1,7 @@
 //! Moving a home server's data into the Worker (the `server-admin` spec, "Moving to
 //! Cloudflare"): a home server in this process is exported, the file imported into the
-//! Worker under Miniflare, and the home server's device carries on against the Worker.
+//! Worker under Miniflare by `klenba admin import`'s code, and the home server's device
+//! carries on against the Worker.
 //!
 //! The bytes are not moved by the import: on Cloudflare they are already in the bucket
 //! under the same keys, which `klenba_rules::blob`'s key test covers.
@@ -8,17 +9,20 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use common::{namespace, worker};
 use klenba_api_conformance::Backend;
+use klenba_client::admin::Admin;
 use klenba_client::api::Client;
+use klenba_client::keystore::MemoryKeyStore;
+use klenba_client::prompt::ScriptedPrompt;
 use klenba_core::metadata::EntryKind;
 use klenba_core::{EntryId, NameTag, NamespaceId, UserId};
-use klenba_protocol::export::{AccountsImport, Export, ImportReport};
+use klenba_protocol::export::{Export, ImportReport};
 use klenba_protocol::{ChunkRef, Op, OpResult};
 use klenba_server::store::{AccountStore, AccountTx};
 use klenba_server::testing::TestServer;
-use serde_json::{Value, json};
 
 /// The home server, as the shared suite drives it.
 struct Home(TestServer);
@@ -68,54 +72,31 @@ impl Backend for Home {
     }
 }
 
-/// An admin request to the Worker's test instance `base`.
-async fn admin(method: reqwest::Method, url: String, body: Option<Value>) -> (u16, Value) {
-    let mut request = common::client()
-        .request(method, url)
-        .bearer_auth(common::admin_token());
-    if let Some(body) = body {
-        request = request.json(&body);
-    }
-    common::fetch(request).await.unwrap()
+/// The owner, at the terminal: answers only the admin token question.
+fn owner() -> ScriptedPrompt<impl FnMut(&str, &[String]) -> Option<String>> {
+    ScriptedPrompt::new(|label, _| label.starts_with("Admin token").then(common::admin_token))
 }
 
-/// Sends the file's accounts, then each namespace, as `klenba admin import` does, and
-/// returns what each part did.
-async fn import(base: &str, export: &Export) -> Vec<(u16, Value)> {
-    let accounts = AccountsImport {
-        secret: export.secret,
-        accounts: export.accounts.clone(),
-    };
-    let mut done = vec![
-        admin(
-            reqwest::Method::POST,
-            format!("{base}/v1/admin/import/accounts"),
-            Some(serde_json::to_value(accounts).unwrap()),
-        )
-        .await,
-    ];
-    for ns in &export.namespaces {
-        done.push(
-            admin(
-                reqwest::Method::POST,
-                format!("{base}/v1/admin/import/namespace/{}", ns.id),
-                Some(serde_json::to_value(ns).unwrap()),
-            )
-            .await,
-        );
-    }
-    done
+/// `klenba admin` for the Worker's test instance `base`, as the owner runs it.
+async fn admin(base: &str) -> Admin {
+    let tokens = Arc::new(MemoryKeyStore::default());
+    Admin::connect(base, tokens, &mut owner()).await.unwrap()
+}
+
+/// The home server's export, written to a file as `klenba-server admin export` writes it.
+async fn export(home: &Home, name: &str) -> (Export, PathBuf) {
+    let secret = *home.0.state.secret;
+    let export = klenba_server::admin::export(&home.0.state.store, &secret, 1_800_000_000)
+        .await
+        .unwrap();
+    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("export-{name}.json"));
+    klenba_server::admin::write_export(&file, &export).unwrap();
+    (export, file)
 }
 
 async fn report(base: &str) -> ImportReport {
-    let (status, report) = admin(
-        reqwest::Method::GET,
-        format!("{base}/v1/admin/import/report"),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200, "{report}");
-    serde_json::from_value(report).unwrap()
+    let client = Client::new(base).unwrap().with_token(common::admin_token());
+    client.import_report().await.unwrap()
 }
 
 #[tokio::test]
@@ -153,14 +134,29 @@ async fn a_home_servers_device_carries_on_against_the_worker() {
         assert!(matches!(results[0], OpResult::Ok { .. }), "{results:?}");
     }
 
-    let secret = *home.0.state.secret;
-    let export = klenba_server::admin::export(&home.0.state.store, &secret, 1_800_000_000)
-        .await
-        .unwrap();
-    let base = format!("{}/__test/{}", w.url, namespace());
-    for (status, done) in import(&base, &export).await {
-        assert_eq!((status, &done), (200, &json!("imported")), "{done}");
-    }
+    let instance = namespace();
+    let (export, file) = export(&home, &instance).await;
+    let base = format!("{}/__test/{instance}", w.url);
+    let admin = admin(&base).await;
+    let mut prompt = owner();
+    admin.import(&file, &mut prompt).await.unwrap();
+    let said = prompt.transcript();
+    assert_eq!(prompt.said[1], "Accounts: imported.", "{said}");
+    assert_eq!(prompt.said[2], format!("Namespace 1/1 ({ns}): imported."));
+    assert!(prompt.said[3].starts_with("Accounts: "), "{said}");
+    assert!(prompt.said[3].ends_with(", as in the file."), "{said}");
+    assert!(
+        prompt.said[4].starts_with(&format!("Namespace {ns}: sequence value 2, ")),
+        "{said}"
+    );
+    assert!(
+        prompt.said[4].ends_with("1 entry, 2 revisions and 1 chunk, as in the file."),
+        "{said}"
+    );
+    assert!(
+        prompt.said[5].starts_with("Everything in the file is there."),
+        "{said}"
+    );
     assert_eq!(report(&base).await, export.expected_report());
 
     // Bob's first device, still signed in, against the Worker.
@@ -192,42 +188,34 @@ async fn a_home_servers_device_carries_on_against_the_worker() {
         serde_json::to_value(bob.client.devices().await.unwrap()).unwrap()
     );
 
-    // Run again: everything is already there.
-    for (status, done) in import(&base, &export).await {
-        assert_eq!((status, &done), (200, &json!("already_there")), "{done}");
-    }
+    // Run again: everything is already there, and still agrees.
+    let mut again = owner();
+    admin.import(&file, &mut again).await.unwrap();
+    assert_eq!(again.said[1], "Accounts: already there.");
+    assert_eq!(
+        again.said[2],
+        format!("Namespace 1/1 ({ns}): already there.")
+    );
+    assert!(again.said[5].starts_with("Everything in the file is there."));
 }
 
 #[tokio::test]
 #[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn an_import_over_other_accounts_is_refused() {
     let w = worker().await;
-    let base = format!("{}/__test/{}", w.url, namespace());
-    let (status, invite) = admin(
-        reqwest::Method::POST,
-        format!("{base}/v1/admin/invites"),
-        Some(json!({ "username": "dora" })),
-    )
-    .await;
-    assert_eq!(status, 200, "{invite}");
+    let instance = namespace();
+    let base = format!("{}/__test/{instance}", w.url);
+    let admin = admin(&base).await;
+    admin.invite("dora", &mut owner()).await.unwrap();
     let before = report(&base).await;
 
     let home = Home(TestServer::start().await);
     home.signup("bob", "pw").await;
-    let secret = *home.0.state.secret;
-    let export = klenba_server::admin::export(&home.0.state.store, &secret, 1_800_000_000)
-        .await
-        .unwrap();
-    let accounts = AccountsImport {
-        secret: export.secret,
-        accounts: export.accounts,
-    };
-    let (status, refused) = admin(
-        reqwest::Method::POST,
-        format!("{base}/v1/admin/import/accounts"),
-        Some(serde_json::to_value(accounts).unwrap()),
-    )
-    .await;
-    assert_eq!(status, 400, "{refused}");
+    let (_, file) = export(&home, &instance).await;
+    let refused = admin.import(&file, &mut owner()).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("already holds other accounts"),
+        "{refused}"
+    );
     assert_eq!(report(&base).await, before, "nothing changed");
 }

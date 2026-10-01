@@ -1,10 +1,11 @@
-//! The klenba client: the protocol client and the account commands' logic.
+//! The klenba client: the protocol client, and the account and admin commands' logic.
 //!
 //! Everything here is a library, so the flows can be tested without a terminal or a
 //! desktop keyring; the `klenba` binary only parses arguments and picks the real
 //! terminal and keychain.
 
 pub mod account;
+pub mod admin;
 pub mod api;
 pub mod config;
 pub mod daemon;

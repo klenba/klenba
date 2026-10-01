@@ -26,7 +26,7 @@
 
 ## 4. The client
 
-- [ ] 4.1 Add the admin calls to the API client and `klenba admin` (D4), with the token in the keychain under the server's URL, and `--server`. Verify:
+- [x] 4.1 Add the admin calls to the API client and `klenba admin` (D4), with the token in the keychain under the server's URL, and `--server`. Verify:
   - tests against the Worker under Miniflare for invite, users, disable, enable and quota;
   - a refused token is forgotten;
   - `klenba admin --help` lists every command.

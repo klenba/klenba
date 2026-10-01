@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use klenba_core::{ChunkId, NamespaceId};
+use klenba_protocol::export::{AccountsImport, ImportReport, Imported, NamespaceExport};
 use klenba_protocol::*;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
@@ -307,6 +308,50 @@ impl Client {
         Self::json::<WaitResponse>(self.post("/v1/wait", &body))
             .await
             .map(|r| r.changed)
+    }
+
+    // ---- Admin: signed in with the server's admin token, not a device token ----------
+
+    pub async fn admin_invite(&self, username: &str) -> ApiResult<AdminInviteResponse> {
+        let body = AdminInviteRequest {
+            username: username.to_owned(),
+        };
+        Self::json(self.post("/v1/admin/invites", &body)).await
+    }
+
+    pub async fn admin_users(&self) -> ApiResult<Vec<AdminUser>> {
+        Self::json::<AdminUsersResponse>(self.request(Method::GET, "/v1/admin/users"))
+            .await
+            .map(|r| r.users)
+    }
+
+    pub async fn admin_set_disabled(&self, username: &str, disabled: bool) -> ApiResult<()> {
+        let path = format!("/v1/admin/users/{username}/disabled");
+        let body = AdminDisabledRequest { disabled };
+        Self::empty(self.request(Method::PUT, &path).json(&body)).await
+    }
+
+    /// None: unlimited.
+    pub async fn admin_set_quota(&self, username: &str, quota_bytes: Option<u64>) -> ApiResult<()> {
+        let path = format!("/v1/admin/users/{username}/quota");
+        let body = AdminQuotaRequest { quota_bytes };
+        Self::empty(self.request(Method::PUT, &path).json(&body)).await
+    }
+
+    /// A home server's accounts and secret, into the Worker's Accounts object.
+    pub async fn import_accounts(&self, import: &AccountsImport) -> ApiResult<Imported> {
+        Self::json(self.post("/v1/admin/import/accounts", import)).await
+    }
+
+    /// One of a home server's namespaces, into its object on the Worker.
+    pub async fn import_namespace(&self, rows: &NamespaceExport) -> ApiResult<Imported> {
+        let path = format!("/v1/admin/import/namespace/{}", rows.id);
+        Self::json(self.post(&path, rows)).await
+    }
+
+    /// What the Worker holds, to compare with the file.
+    pub async fn import_report(&self) -> ApiResult<ImportReport> {
+        Self::json(self.request(Method::GET, "/v1/admin/import/report")).await
     }
 }
 

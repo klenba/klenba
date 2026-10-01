@@ -2,6 +2,9 @@
 //!
 //! The OS keychain by default; a file readable only by the user when they explicitly
 //! choose it (headless machines); memory for tests.
+//!
+//! The keychain also keeps a server owner's admin token for each server, for `klenba
+//! admin` ([`TokenStore`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -20,6 +23,9 @@ use crate::error::{Error, ErrorKind, Result};
 
 /// The keychain service name every item is stored under.
 pub const SERVICE: &str = "klenba";
+
+/// The keychain service admin tokens are stored under, each named by its server's address.
+pub const ADMIN_SERVICE: &str = "klenba-admin";
 
 /// What a device needs to act without asking for the password. Erased on drop.
 #[derive(Clone, PartialEq, Eq)]
@@ -116,12 +122,21 @@ pub trait KeyStore: Send + Sync {
     fn delete(&self, account: &str) -> Result<()>;
 }
 
+/// Keeps the server owner's admin token for each server, by the server's address. Calls
+/// may block, as [`KeyStore`]'s do.
+pub trait TokenStore: Send + Sync {
+    fn save_token(&self, server: &str, token: &str) -> Result<()>;
+    fn load_token(&self, server: &str) -> Result<Option<Zeroizing<String>>>;
+    fn delete_token(&self, server: &str) -> Result<()>;
+}
+
 // ---- Memory (tests) ----------------------------------------------------------------------
 
 /// For tests. `unavailable()` behaves like a machine with no keyring.
 #[derive(Clone, Default)]
 pub struct MemoryKeyStore {
     items: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    tokens: Arc<Mutex<HashMap<String, Zeroizing<String>>>>,
     unavailable: bool,
 }
 
@@ -168,6 +183,27 @@ impl KeyStore for MemoryKeyStore {
 
     fn delete(&self, account: &str) -> Result<()> {
         self.items.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+impl TokenStore for MemoryKeyStore {
+    fn save_token(&self, server: &str, token: &str) -> Result<()> {
+        self.probe()?;
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(server.to_owned(), Zeroizing::new(token.to_owned()));
+        Ok(())
+    }
+
+    fn load_token(&self, server: &str) -> Result<Option<Zeroizing<String>>> {
+        self.probe()?;
+        Ok(self.tokens.lock().unwrap().get(server).cloned())
+    }
+
+    fn delete_token(&self, server: &str) -> Result<()> {
+        self.tokens.lock().unwrap().remove(server);
         Ok(())
     }
 }
@@ -288,6 +324,35 @@ impl KeyStore for KeychainStore {
     }
 }
 
+impl TokenStore for KeychainStore {
+    fn save_token(&self, server: &str, token: &str) -> Result<()> {
+        let entry = keyring::Entry::new(ADMIN_SERVICE, server).map_err(keychain_error)?;
+        entry.set_secret(token.as_bytes()).map_err(keychain_error)
+    }
+
+    fn load_token(&self, server: &str) -> Result<Option<Zeroizing<String>>> {
+        let entry = keyring::Entry::new(ADMIN_SERVICE, server).map_err(keychain_error)?;
+        match entry.get_secret() {
+            Ok(bytes) => {
+                let token = String::from_utf8(bytes).map_err(|_| {
+                    Error::new(ErrorKind::KeyStore, "the stored admin token is damaged")
+                })?;
+                Ok(Some(Zeroizing::new(token)))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(keychain_error(e)),
+        }
+    }
+
+    fn delete_token(&self, server: &str) -> Result<()> {
+        let entry = keyring::Entry::new(ADMIN_SERVICE, server).map_err(keychain_error)?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(keychain_error(e)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use klenba_core::NamespaceId;
@@ -366,6 +431,44 @@ mod tests {
         assert_eq!(store.load(&account).unwrap().unwrap(), s);
         store.delete(&account).unwrap();
         assert!(store.load(&account).unwrap().is_none());
+    }
+
+    fn exercise_tokens(store: &dyn TokenStore, server: &str) {
+        assert!(store.load_token(server).unwrap().is_none());
+        store.save_token(server, "admin-123").unwrap();
+        assert_eq!(
+            store.load_token(server).unwrap().unwrap().as_str(),
+            "admin-123"
+        );
+        assert!(
+            store
+                .load_token("https://other.example.org")
+                .unwrap()
+                .is_none()
+        );
+        store.delete_token(server).unwrap();
+        assert!(store.load_token(server).unwrap().is_none());
+        store.delete_token(server).unwrap();
+    }
+
+    #[test]
+    fn admin_tokens_by_server() {
+        let store = MemoryKeyStore::default();
+        exercise_tokens(&store, "https://files.example.org");
+        store.save_token("https://files.example.org", "t").unwrap();
+        assert!(store.is_empty(), "apart from the device keys");
+        let gone = MemoryKeyStore::unavailable();
+        assert_eq!(
+            gone.save_token("https://files.example.org", "t")
+                .unwrap_err()
+                .kind,
+            ErrorKind::KeyStore
+        );
+        let keychain = KeychainStore;
+        if keychain.probe().is_ok() {
+            let server = format!("https://klenba-test-{}.localhost", UserId::random());
+            exercise_tokens(&keychain, &server);
+        }
     }
 
     #[test]
