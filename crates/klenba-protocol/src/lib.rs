@@ -284,6 +284,52 @@ pub struct DevicesResponse {
     pub devices: Vec<DeviceInfo>,
 }
 
+// ---- Admin --------------------------------------------------------------------------
+//
+// The owner's routes, for a server with no machine to run `klenba-server admin` on. They
+// take an admin token, not a device token.
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminInviteRequest {
+    pub username: String,
+}
+
+/// A one-time invite code for a new user.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminInviteResponse {
+    pub code: String,
+    /// Unix seconds.
+    pub expires_at: i64,
+}
+
+/// A user as the owner sees them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUser {
+    pub username: String,
+    pub disabled: bool,
+    /// The total of the namespaces the user owns.
+    pub usage_bytes: u64,
+    /// None: unlimited.
+    pub quota_bytes: Option<u64>,
+    pub devices: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUsersResponse {
+    pub users: Vec<AdminUser>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminDisabledRequest {
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminQuotaRequest {
+    /// None: unlimited.
+    pub quota_bytes: Option<u64>,
+}
+
 // Keep secrets out of debug output.
 macro_rules! redacted_debug {
     ($($t:ty),*) => {$(
@@ -304,7 +350,8 @@ redacted_debug!(
     RecoverBundleRequest,
     RecoverBundleResponse,
     PasswordChangeRequest,
-    RecoveryKeyChangeRequest
+    RecoveryKeyChangeRequest,
+    AdminInviteResponse
 );
 
 // ---- Chunks -------------------------------------------------------------------------

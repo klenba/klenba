@@ -50,7 +50,10 @@
 - **The server's account tables, unchanged:** users, invites, devices, namespaces (with their owner), mounts. Also the failed sign-ins (D4), and a one-row table for the server secret. The secret is made from the operating system's random numbers the first time prelogin needs it. Change 4 replaces it with the home server's, so the fake salts of unknown usernames stay the same across the move.
 - **`DoAccountStore` and `DoAccountTx` implement `AccountStore` and `AccountTx`** the way change 1's `DoStore` does: pass-through transactions, rows read through raw cursors, and the same mark for a transaction that wrote and was dropped. The helpers both stores use for rows and values move to one module.
 - **Each call runs in `in_call`.** There is one call per accounts rule: invite lookup, signup, prelogin, login, recover, recovery bundle, authenticate, account, the two changes, devices, revoke, owned namespaces, and the admin rules (D7). Each takes the protocol's request type where there is one, plus `now` and the client's address where the rule uses them.
-- **The accounts conformance suite runs inside workerd,** each case in a fresh object at `/__conformance/accounts/<case>`, as change 1 does for namespaces. That covers the 9 cases there are now, and D4's new ones.
+- **The accounts conformance suite runs inside workerd,** each case in a fresh object at `/__conformance/accounts/<case>`, as change 1 does for namespaces. 8 of its 11 cases run this way.
+- **The other 3 are checked between requests, as in change 1:**
+  - `writes_are_serialized` races threads; on the Worker, 20 concurrent invites for one username give exactly one code;
+  - `uncommitted_writes_roll_back` and `a_failed_signup_leaves_nothing` drop a write and then read it within one case; the Accounts object gets change 1's rollback routes (fail, abandon, and D3's commit-then-fail), checked through invite lookups.
 
 ### D3. A call keeps what it committed
 
@@ -90,7 +93,7 @@
 ### D7. Admin routes
 
 ```text
-POST /v1/admin/invites                 {username}            -> {code, user_id, namespace_id, expires_at}
+POST /v1/admin/invites                 {username}            -> {code, expires_at}
 GET  /v1/admin/users                                         -> [{username, disabled, usage_bytes, quota_bytes, devices}]
 PUT  /v1/admin/users/<username>/disabled  {disabled}         -> 204
 PUT  /v1/admin/users/<username>/quota     {quota_bytes|null} -> 204

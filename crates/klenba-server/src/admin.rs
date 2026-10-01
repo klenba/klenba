@@ -1,18 +1,15 @@
-//! What the `klenba-server admin` commands do, on the same store the server uses.
-//! Safe to run while the server is serving: changes apply from its next request.
+//! What the `klenba-server admin` commands do, on the same store the server uses: the
+//! shared rules in [`klenba_rules::admin`], with messages for the terminal. Safe to run
+//! while the server is serving: changes apply from its next request.
 
-use crate::accounts;
+use klenba_protocol::AdminUser;
+use klenba_rules::admin;
+
 use crate::error::ApiError;
-use crate::store::{AccountStore, AccountTx, NamespaceStore, NamespaceTx};
+use crate::store::{AccountStore, NamespaceStore, NamespaceTx};
 
-/// What `admin users` shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserSummary {
-    pub username: String,
-    pub disabled: bool,
-    pub usage_bytes: u64,
-    pub quota_bytes: Option<u64>,
-    pub devices: u64,
+fn message(e: ApiError) -> String {
+    e.message
 }
 
 pub async fn invite<S: AccountStore>(
@@ -20,25 +17,19 @@ pub async fn invite<S: AccountStore>(
     username: &str,
     now: i64,
 ) -> Result<(String, i64), String> {
-    accounts::create_invite(store, username, now)
-        .await
-        .map_err(|e: ApiError| e.message)
+    admin::invite(store, username, now).await.map_err(message)
 }
 
 /// Every user with their usage: the total of the namespaces they own.
-pub async fn users<S: AccountStore + NamespaceStore>(
-    store: &S,
-) -> Result<Vec<UserSummary>, String> {
-    let text = |e: crate::store::StoreError| e.to_string();
-    let mut accounts = store.read_accounts().await.map_err(text)?;
-    let mut summaries = Vec::new();
-    for user in accounts.user_listings().await.map_err(text)? {
+pub async fn users<S: AccountStore + NamespaceStore>(store: &S) -> Result<Vec<AdminUser>, String> {
+    let mut users = Vec::new();
+    for (user, owned) in admin::users(store).await.map_err(message)? {
         let mut usage_bytes = 0;
-        for ns in accounts.owned_namespaces(user.id).await.map_err(text)? {
-            let mut tx = store.read_namespace(ns).await.map_err(text)?;
-            usage_bytes += tx.usage().await.map_err(text)?;
+        for ns in owned {
+            let mut tx = store.read_namespace(ns).await.map_err(|e| e.to_string())?;
+            usage_bytes += tx.usage().await.map_err(|e| e.to_string())?;
         }
-        summaries.push(UserSummary {
+        users.push(AdminUser {
             username: user.username,
             disabled: user.disabled,
             usage_bytes,
@@ -46,7 +37,7 @@ pub async fn users<S: AccountStore + NamespaceStore>(
             devices: user.devices,
         });
     }
-    Ok(summaries)
+    Ok(users)
 }
 
 pub async fn set_disabled<S: AccountStore>(
@@ -54,15 +45,9 @@ pub async fn set_disabled<S: AccountStore>(
     username: &str,
     disabled: bool,
 ) -> Result<(), String> {
-    let mut tx = store.write_accounts().await.map_err(|e| e.to_string())?;
-    if !tx
-        .set_disabled(username, disabled)
+    admin::set_disabled(store, username, disabled)
         .await
-        .map_err(|e| e.to_string())?
-    {
-        return Err(format!("no user named `{username}`"));
-    }
-    tx.commit().await.map_err(|e| e.to_string())
+        .map_err(message)
 }
 
 pub async fn set_quota<S: AccountStore>(
@@ -70,15 +55,9 @@ pub async fn set_quota<S: AccountStore>(
     username: &str,
     quota: Option<u64>,
 ) -> Result<(), String> {
-    let mut tx = store.write_accounts().await.map_err(|e| e.to_string())?;
-    if !tx
-        .set_quota(username, quota)
+    admin::set_quota(store, username, quota)
         .await
-        .map_err(|e| e.to_string())?
-    {
-        return Err(format!("no user named `{username}`"));
-    }
-    tx.commit().await.map_err(|e| e.to_string())
+        .map_err(message)
 }
 
 /// `unlimited`, a byte count, or a number with a unit: `KB`/`MB`/`GB`/`TB` (powers of

@@ -1,0 +1,18 @@
+{
+  "users": [
+    {
+      "username": "alice",
+      "disabled": false,
+      "usage_bytes": 1048576,
+      "quota_bytes": 10737418240,
+      "devices": 2
+    },
+    {
+      "username": "bob",
+      "disabled": true,
+      "usage_bytes": 0,
+      "quota_bytes": null,
+      "devices": 0
+    }
+  ]
+}

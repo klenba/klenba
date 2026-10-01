@@ -1,6 +1,6 @@
 //! The klenba server's rules, without the server: the storage traits and their row types,
-//! blob names and the blob store trait, the errors the API returns, the namespace service
-//! and the accounts service.
+//! blob names and the blob store trait, the errors the API returns, the namespace service,
+//! the accounts service and the owner's admin rules.
 //!
 //! Nothing here does I/O of its own. Storage, chunk bytes and waiting arrive through
 //! traits, so the same rules run on the home server (SQLite, a disk or an S3 bucket) and
@@ -9,6 +9,7 @@
 //! machine (files, sockets, a tokio runtime, a database driver) belongs in the server.
 
 pub mod accounts;
+pub mod admin;
 pub mod blob;
 #[cfg(feature = "conformance")]
 pub mod conformance;

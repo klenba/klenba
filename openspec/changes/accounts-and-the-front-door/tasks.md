@@ -14,8 +14,8 @@
   - the server's throttle tests pass unchanged;
   - a new server test shows a throttled username still throttled after `TestServer::restart`;
   - `cargo check -p klenba-rules --target wasm32-unknown-unknown` succeeds.
-- [ ] 1.2 Move the admin rules into `klenba_rules::admin` (D7): username checks before an invite, the user listing with owned namespaces, disabling and quotas, with `ApiError`s. Make `klenba-server admin` use them. Verify the server's admin tests pass, and `admin invite`, `users`, `disable`, `enable` and `quota` print what they printed before.
-- [ ] 1.3 Add the admin routes' request and response types to `klenba-protocol` (D7). Verify a JSON round-trip test for each.
+- [x] 1.2 Move the admin rules into `klenba_rules::admin` (D7): username checks before an invite, the user listing with owned namespaces, disabling and quotas, with `ApiError`s. Make `klenba-server admin` use them. Verify the server's admin tests pass, and `admin invite`, `users`, `disable`, `enable` and `quota` print what they printed before.
+- [x] 1.3 Add the admin routes' request and response types to `klenba-protocol` (D7). Verify a JSON round-trip test for each.
 
 ## 2. One API suite
 
@@ -41,9 +41,13 @@
   - `DoAccountStore` and `DoAccountTx` for every `AccountTx` method;
   - the schema, with the failed sign-ins and the secret's table;
   - the `ACCOUNTS` binding and `wrangler.toml`'s second migration;
-  - `/__conformance/accounts/<case>`.
+  - `/__conformance/accounts/<case>`;
+  - the Accounts object's rollback routes: fail, abandon, and commit-then-fail.
 
-  Verify every accounts case, 1.1's included, passes inside workerd, and the crate checks for wasm32 with no warnings.
+  Verify:
+  - the 8 accounts cases that need no threads or in-case rollback pass inside workerd, 1.1's included;
+  - the rollback routes roll back, or keep, as D2 says;
+  - the crate checks for wasm32 with no warnings.
 - [ ] 3.3 Add the Accounts object's calls, one per accounts and admin rule, each in `in_call`, and the typed `AccountsStub` and `NamespaceStub` (D6). Verify the crate builds natively and for wasm32 with no warnings. The calls' behaviour is verified through group 4.
 
 ## 4. The front door
@@ -62,7 +66,8 @@
 - [ ] 4.4 Add the test builds' instances, clock and admin token (D9), and `tests/api.rs`, which runs `api_conformance!` against the Worker under `wrangler dev`. Verify all 16 cases pass, three times in a row locally.
 - [ ] 4.5 Add D10's workerd tests. Verify each passes:
   - a burst of requests turned away early, each with a body, beside good requests: every good request is answered;
-  - the admin routes refuse a missing or wrong token.
+  - the admin routes refuse a missing or wrong token;
+  - 20 concurrent invites for one username give exactly one code (D2).
 
 ## 5. End to end
 

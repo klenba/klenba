@@ -65,6 +65,54 @@ where
 }
 
 #[test]
+fn admin_samples() {
+    check(
+        "admin_invite_request",
+        AdminInviteRequest {
+            username: "bob".into(),
+        },
+    );
+    check(
+        "admin_invite_response",
+        AdminInviteResponse {
+            code: "0123456789abcdef0123456789abcdef".into(),
+            expires_at: 1_700_604_800,
+        },
+    );
+    check(
+        "admin_users",
+        AdminUsersResponse {
+            users: vec![
+                AdminUser {
+                    username: "alice".into(),
+                    disabled: false,
+                    usage_bytes: 1_048_576,
+                    quota_bytes: Some(10_737_418_240),
+                    devices: 2,
+                },
+                AdminUser {
+                    username: "bob".into(),
+                    disabled: true,
+                    usage_bytes: 0,
+                    quota_bytes: None,
+                    devices: 0,
+                },
+            ],
+        },
+    );
+    check(
+        "admin_disabled_request",
+        AdminDisabledRequest { disabled: true },
+    );
+    check(
+        "admin_quota_request",
+        AdminQuotaRequest {
+            quota_bytes: Some(10_737_418_240),
+        },
+    );
+}
+
+#[test]
 fn account_samples() {
     check(
         "error",
