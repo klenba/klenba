@@ -18,9 +18,11 @@
 pub mod account_store;
 pub mod accounts;
 pub mod call;
+pub mod cleanup;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod front;
+pub mod r2;
 pub mod routes;
 pub mod sql;
 pub mod storage;
@@ -31,9 +33,9 @@ use worker::*;
 
 use klenba_core::NamespaceId;
 use klenba_rules::error::ApiError;
-use klenba_rules::memory::MemoryBlobs;
 use klenba_rules::namespace::Namespace;
 use klenba_rules::notify::LocalNotifier;
+use r2::NoBytes;
 use sql::Sql;
 use storage::{DoStore, SCHEMA};
 
@@ -213,17 +215,17 @@ mod tests {
     }
 }
 
-/// One namespace: its storage, chunk bytes and waiters.
+/// One namespace: its storage and its waiters. Its chunk bytes are in R2.
 #[durable_object]
 pub struct NamespaceObject {
     state: State,
+    env: Env,
     store: DoStore,
-    blobs: MemoryBlobs,
     notifier: LocalNotifier,
 }
 
 impl DurableObject for NamespaceObject {
-    fn new(state: State, _env: Env) -> Self {
+    fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
         let sql = Sql::new(state.storage().sql());
         // Nothing here can fail but the database itself, and then every call will too.
@@ -233,7 +235,7 @@ impl DurableObject for NamespaceObject {
         NamespaceObject {
             store: DoStore(sql),
             state,
-            blobs: MemoryBlobs::default(),
+            env,
             notifier: LocalNotifier::default(),
         }
     }
@@ -251,12 +253,7 @@ impl DurableObject for NamespaceObject {
         let Some(id) = NamespaceId::from_hex(id) else {
             return Response::error("not found", 404);
         };
-        let namespace = Namespace::new(
-            self.store.clone(),
-            self.blobs.clone(),
-            self.notifier.clone(),
-            id,
-        );
+        let namespace = Namespace::new(self.store.clone(), NoBytes, self.notifier.clone(), id);
         #[cfg(feature = "conformance")]
         if let ["__rollback", how] = call {
             // Read the body, unused, before answering: an answer sent with a request body
@@ -265,6 +262,7 @@ impl DurableObject for NamespaceObject {
             req.bytes().await?;
             return conformance::rollback(&self.state, &self.store, id, how).await;
         }
-        routes::handle(&self.state, &self.store, namespace, req, call).await
+        let chunks = r2::Chunks::new(&self.env)?;
+        routes::handle(&self.state, &self.store, &chunks, namespace, req, call).await
     }
 }

@@ -16,6 +16,12 @@ class_name = "NamespaceObject"
 name = "ACCOUNTS"
 class_name = "AccountsObject"
 
+# Chunk bytes, under the home server's keys. Change 4 names the home server's bucket here;
+# until then this one does not exist, so nothing can be deployed against it.
+[[r2_buckets]]
+binding = "CHUNKS"
+bucket_name = "klenba-chunks-not-yet-chosen"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["NamespaceObject"]
@@ -39,3 +45,8 @@ class_name = "NamespaceObject"
 [[env.test.durable_objects.bindings]]
 name = "ACCOUNTS"
 class_name = "AccountsObject"
+
+# Under `wrangler dev`, a local bucket of wrangler's own.
+[[env.test.r2_buckets]]
+binding = "CHUNKS"
+bucket_name = "klenba-test"

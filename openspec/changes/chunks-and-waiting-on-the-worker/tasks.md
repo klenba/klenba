@@ -27,7 +27,7 @@
 
 ## 3. The Worker
 
-- [ ] 3.1 Add the Worker's R2 access (D1, D7):
+- [x] 3.1 Add the Worker's R2 access (D1, D7):
   - the `r2` module (put, get, delete, list by prefix with upload times);
   - the `CHUNKS` binding in both of `wrangler.toml`'s environments;
   - a namespace object whose `Namespace` refuses every use of bytes.

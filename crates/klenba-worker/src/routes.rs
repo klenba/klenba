@@ -9,19 +9,20 @@ use klenba_protocol::{
 };
 use klenba_rules::blob::BlobName;
 use klenba_rules::error::{ApiError, ApiResult};
-use klenba_rules::memory::MemoryBlobs;
 use klenba_rules::namespace::{Namespace, QuotaLimit, RecordOutcome};
 use klenba_rules::notify::LocalNotifier;
 use serde::{Deserialize, Serialize};
 use worker::{Method, Request, Response, Result, State};
 
 use crate::call::in_call;
+use crate::cleanup;
+use crate::r2::{Chunks, NoBytes};
 use crate::storage::DoStore;
 use crate::wire::{answer, error};
 
-/// A namespace on its object: storage on the object's SQLite; chunk bytes and waiters in
-/// its memory until R2 and alarms arrive.
-pub type ObjectNamespace = Namespace<DoStore, MemoryBlobs, LocalNotifier>;
+/// A namespace on its object: storage on the object's SQLite. Its chunk bytes are in R2,
+/// reached outside calls ([`crate::r2`]).
+pub type ObjectNamespace = Namespace<DoStore, NoBytes, LocalNotifier>;
 
 /// `POST commit`: the device committing and the time, with the operations.
 #[derive(Serialize, Deserialize)]
@@ -83,6 +84,7 @@ fn chunk_id(text: &str) -> ApiResult<ChunkId> {
 pub async fn handle(
     state: &State,
     store: &DoStore,
+    chunks: &Chunks,
     ns: ObjectNamespace,
     mut req: Request,
     call: &[&str],
@@ -166,11 +168,11 @@ pub async fn handle(
         }
         (Method::Post, ["cleanup"]) => {
             let Now { now } = req.json().await?;
-            answer(in_call(state, &store.0, async move { ns.cleanup(now).await }).await?)
+            answer(cleanup::cleanup(state, store, chunks, &ns, now).await?)
         }
         (Method::Post, ["sweep"]) => {
             let Now { now } = req.json().await?;
-            answer(in_call(state, &store.0, async move { ns.sweep(now).await }).await?)
+            answer(cleanup::sweep(state, store, chunks, &ns, now).await?)
         }
         _ => error(ApiError::not_found()),
     }
