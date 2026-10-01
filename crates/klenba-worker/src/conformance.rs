@@ -296,3 +296,58 @@ pub async fn add_mount(store: &DoAccountStore, body: &[u8]) -> Result<Response> 
     };
     answer(added.await)
 }
+
+// ---- A namespace object's cleanup alarm --------------------------------------------------
+
+/// The test routes of a namespace object's alarm.
+pub struct Upkeep<'a> {
+    pub state: &'a State,
+    pub store: &'a DoStore,
+    pub chunks: &'a crate::r2::Chunks,
+    pub notifier: &'a klenba_rules::notify::LocalNotifier,
+}
+
+#[derive(Deserialize)]
+struct At {
+    now: i64,
+}
+
+#[derive(Deserialize)]
+struct Leftover {
+    #[serde(with = "klenba_protocol::codec::hex")]
+    id: klenba_core::ChunkId,
+}
+
+impl Upkeep<'_> {
+    /// - `GET __alarm_time`: when the alarm is set, in Unix milliseconds, or `null`.
+    /// - `POST __alarm {now}`: the alarm's work as if at `now`, as when it fires: the
+    ///   alarm is no longer set while it runs.
+    /// - `POST __leftover {id}`: bytes stored in R2 for the chunk under a new name, with
+    ///   no record; answers the name.
+    /// - `GET __stored`: the file names in R2 for this namespace.
+    pub async fn route(&self, test: &str, ns: NamespaceId, body: &[u8]) -> Result<Response> {
+        match test {
+            "__alarm_time" => Response::from_json(&self.state.storage().get_alarm().await?),
+            "__alarm" => {
+                let At { now } = serde_json::from_slice(body)?;
+                self.state.storage().delete_alarm().await?;
+                let removed =
+                    crate::upkeep::run(self.state, self.store, self.chunks, self.notifier, now)
+                        .await?;
+                Response::from_json(&removed)
+            }
+            "__leftover" => {
+                let Leftover { id } = serde_json::from_slice(body)?;
+                let bytes = worker::js_sys::Uint8Array::from(&[7u8; 64][..]);
+                let name = self.chunks.put(ns, id, &bytes).await?;
+                Response::from_json(&name.as_db())
+            }
+            "__stored" => {
+                let stored = self.chunks.list(ns).await?;
+                let names: Vec<String> = stored.iter().map(|b| b.name.file_name(b.id)).collect();
+                Response::from_json(&names)
+            }
+            _ => Response::error("not found", 404),
+        }
+    }
+}

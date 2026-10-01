@@ -34,7 +34,7 @@
 
   Verify the crate builds natively and for wasm32 with no warnings, and every existing workerd test still passes.
 - [x] 3.2 Add the Accounts call for a namespace owner's quota, and the chunk upload and download routes (D1), with the same statuses as the home server. Verified by 3.5.
-- [ ] 3.3 Add the namespace object's alarm (D3), its test-only routes (`__alarm`, `__leftover`, `__alarm_time`), and the workerd tests of D6. Verify each passes:
+- [x] 3.3 Add the namespace object's alarm (D3), its test-only routes (`__alarm`, `__leftover`, `__alarm_time`, `__stored`), and the workerd tests of D6. Verify each passes:
   - an upload arms the alarm about 25 hours ahead;
   - run 2 days later, it removes an uncommitted chunk and a leftover, and keeps a committed chunk;
   - with no recent upload, it does not set itself again.

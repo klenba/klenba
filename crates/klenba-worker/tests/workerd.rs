@@ -443,3 +443,119 @@ async fn racing_invites_for_one_username_make_one() {
         "{statuses:?}"
     );
 }
+
+// ---- Cleanup by alarm ------------------------------------------------------------------
+
+fn unix_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// Stores bytes for chunk `n` in R2 with no record, and returns their name.
+async fn leftover(w: &common::Worker, ns: &str, n: u8) -> String {
+    let id = ChunkId::from_bytes([n; 32]).to_hex();
+    let (status, name) = w
+        .post(&format!("/ns/{ns}/__leftover"), json!({ "id": id }))
+        .await;
+    assert_eq!(status, 200, "{name}");
+    name.as_str().unwrap().to_owned()
+}
+
+/// Records chunk `n` under `name`, as an upload does once its bytes are stored.
+async fn record(w: &common::Worker, ns: &str, n: u8, name: &str) {
+    let id = ChunkId::from_bytes([n; 32]).to_hex();
+    let now = unix_millis() / 1000;
+    let body = json!({ "id": id, "size": 10, "name": name, "now": now });
+    let (status, recorded) = w.post(&format!("/ns/{ns}/record"), body).await;
+    assert_eq!((status, &recorded["outcome"]), (200, &json!("recorded")));
+}
+
+async fn alarm_time(w: &common::Worker, ns: &str) -> Option<i64> {
+    let (status, at) = w.get(&format!("/ns/{ns}/__alarm_time")).await;
+    assert_eq!(status, 200, "{at}");
+    at.as_i64()
+}
+
+/// An upload arms the namespace's cleanup alarm, a day and an hour ahead.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn an_upload_arms_the_cleanup_alarm() {
+    let w = worker().await;
+    let ns = namespace();
+    assert_eq!(alarm_time(w, &ns).await, None, "nothing uploaded yet");
+    let before = unix_millis();
+    record(w, &ns, 1, "a1").await;
+    let at = alarm_time(w, &ns).await.expect("armed by the upload");
+    let ahead = 25 * 60 * 60 * 1000;
+    assert!(
+        at >= before + ahead - 60_000 && at <= unix_millis() + ahead + 60_000,
+        "{at} is not a day and an hour after {before}"
+    );
+}
+
+/// Run two days later, the alarm removes a chunk never committed (its record and bytes)
+/// and bytes nothing records, keeps a committed chunk, and sets itself again, since there
+/// were uploads after it was armed.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn the_alarm_removes_uncommitted_chunks_and_leftovers() {
+    let w = worker().await;
+    let ns = namespace();
+    let (uncommitted, committed, unrecorded) = (1u8, 2u8, 3u8);
+    let name = leftover(w, &ns, uncommitted).await;
+    record(w, &ns, uncommitted, &name).await;
+    let kept = leftover(w, &ns, committed).await;
+    record(w, &ns, committed, &kept).await;
+    assert_eq!(commit(w, &ns, vec![create(1, 1)]).await[0].0, "ok");
+    let chunks = vec![ChunkRef {
+        id: ChunkId::from_bytes([committed; 32]),
+        len: 10,
+    }];
+    assert_eq!(commit(w, &ns, vec![update(1, 1, chunks)]).await[0].0, "ok");
+    leftover(w, &ns, unrecorded).await;
+
+    let two_days_on = unix_millis() / 1000 + 2 * 24 * 60 * 60;
+    let (status, removed) = w
+        .post(&format!("/ns/{ns}/__alarm"), json!({ "now": two_days_on }))
+        .await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(removed, json!({ "chunks": 1, "leftovers": 1 }));
+
+    let ids = [uncommitted, committed].map(|n| ChunkId::from_bytes([n; 32]).to_hex());
+    let (_, missing) = w
+        .post(&format!("/ns/{ns}/missing"), json!({ "ids": ids }))
+        .await;
+    assert_eq!(
+        missing["missing"],
+        json!([ids[0]]),
+        "only the uncommitted one is gone"
+    );
+    let (_, stored) = w.get(&format!("/ns/{ns}/__stored")).await;
+    let committed_file = format!("{}.{kept}", ChunkId::from_bytes([committed; 32]).to_hex());
+    assert_eq!(
+        stored,
+        json!([committed_file]),
+        "only the committed chunk's bytes are left"
+    );
+    assert!(
+        alarm_time(w, &ns).await.is_some(),
+        "set again after recent uploads"
+    );
+}
+
+/// With no upload since it was armed, the alarm does not set itself again.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn the_alarm_stops_once_a_namespace_is_quiet() {
+    let w = worker().await;
+    let ns = namespace();
+    record(w, &ns, 1, "a1").await;
+    let now = unix_millis() / 1000;
+    let (status, removed) = w
+        .post(&format!("/ns/{ns}/__alarm"), json!({ "now": now }))
+        .await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(alarm_time(w, &ns).await, None);
+}

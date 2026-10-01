@@ -116,7 +116,8 @@
 - **Test-only routes on the namespace object:**
   - `__alarm {now}` runs the alarm's work as if at `now`;
   - `__leftover` stores bytes in R2 with no record;
-  - `__alarm_time` says when the alarm is set.
+  - `__alarm_time` says when the alarm is set;
+  - `__stored` lists the namespace's bytes in R2.
 - **The tests:**
   - after an upload, an alarm is set about 25 hours ahead;
   - run 2 days later, it removes an uncommitted chunk (its record and its bytes) and a leftover, and keeps a committed chunk;

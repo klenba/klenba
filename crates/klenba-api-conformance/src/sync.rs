@@ -248,7 +248,8 @@ pub async fn wait_returns_at_once_when_already_behind<B: Backend>(server: B) {
         .await
         .unwrap();
     assert_eq!(changed, vec![bob.namespace_id]);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    // At once: well before the first check, 10 seconds on, with room for a busy server.
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 pub async fn wait_is_woken_by_another_devices_commit<B: Backend>(server: B) {

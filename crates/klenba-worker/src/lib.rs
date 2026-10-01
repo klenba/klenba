@@ -28,6 +28,7 @@ pub mod routes;
 pub mod sql;
 pub mod storage;
 pub mod stubs;
+pub mod upkeep;
 pub mod wire;
 
 use worker::*;
@@ -237,7 +238,10 @@ impl DurableObject for NamespaceObject {
         console_error_panic_hook::set_once();
         let sql = Sql::new(state.storage().sql());
         // Nothing here can fail but the database itself, and then every call will too.
-        if let Err(e) = sql.apply(SCHEMA) {
+        if let Err(e) = sql
+            .apply(SCHEMA)
+            .and_then(|()| sql.apply(&[upkeep::SCHEMA]))
+        {
             console_error!("the namespace schema did not apply: {e}");
         }
         NamespaceObject {
@@ -271,6 +275,40 @@ impl DurableObject for NamespaceObject {
             return conformance::rollback(&self.state, &self.store, id, how).await;
         }
         let chunks = r2::Chunks::new(&self.env)?;
-        routes::handle(&self.state, &self.store, &chunks, namespace, req, call).await
+        #[cfg(feature = "conformance")]
+        if let [test @ ("__alarm" | "__alarm_time" | "__leftover" | "__stored")] = call {
+            let mut req = req;
+            let body = req.bytes().await?;
+            let at = conformance::Upkeep {
+                state: &self.state,
+                store: &self.store,
+                chunks: &chunks,
+                notifier: &self.notifier,
+            };
+            return at.route(test, id, &body).await;
+        }
+        // An upload is coming, or was recorded: the alarm will clean up after it.
+        let upload = match call {
+            ["missing"] => Some(false),
+            ["record"] => Some(true),
+            _ => None,
+        };
+        if upload == Some(false) {
+            upkeep::note_upload(&self.state, &self.store, id, false).await;
+        }
+        let answer = routes::handle(&self.state, &self.store, &chunks, namespace, req, call).await;
+        if upload == Some(true) {
+            upkeep::note_upload(&self.state, &self.store, id, true).await;
+        }
+        answer
+    }
+
+    async fn alarm(&self) -> Result<Response> {
+        let chunks = r2::Chunks::new(&self.env)?;
+        let removed = upkeep::run(&self.state, &self.store, &chunks, &self.notifier, now()).await?;
+        Response::ok(format!(
+            "removed {} chunks and {} leftovers",
+            removed.chunks, removed.leftovers
+        ))
     }
 }
