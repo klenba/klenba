@@ -163,6 +163,7 @@ PUT  /v1/admin/users/<username>/quota     {quota_bytes|null} -> 204
 - **[D3 keeps an error-answering call's committed writes]** → That matches SQLite. The one remaining difference (D3) is in the store contract, and the conformance cases run on both backends.
 - **[The `worker` job nears its 20-minute limit]** → Its cache is warm after run 656. If it still runs long, the suite binary and the failing-case binary can share a build step.
 - **[The home server's migration blocks running an older image]** → See the migration plan.
+- **[`wrangler dev`'s proxy drops requests under load on CI]** (found in CI) → The harness resends a dropped request, and so does the front door's burst test. The shared suite's Worker run goes through the real API client, which does not, so a slow run could still fail it; it passed in every CI run while this change was built. If it starts failing, the tests should reach the Worker without wrangler's proxy rather than resend more.
 
 ## Migration Plan
 
