@@ -67,6 +67,8 @@ macro_rules! accounts_conformance {
             owners_and_their_quota,
             a_signed_in_device_brings_its_mounts,
             a_failed_signup_leaves_nothing,
+            failed_sign_ins_are_kept_per_key,
+            ten_failed_sign_ins_throttle_until_the_window_passes,
         );
     };
 }

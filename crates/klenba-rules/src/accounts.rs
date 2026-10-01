@@ -16,7 +16,7 @@ use subtle::ConstantTimeEq;
 
 use crate::error::{ApiError, ApiResult};
 use crate::store::{AccountStore, AccountTx, DeviceRow, InviteRow, UserRow};
-use crate::throttle::Throttle;
+use crate::throttle;
 
 /// How long an invite can be used.
 pub const INVITE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
@@ -233,22 +233,34 @@ pub async fn prelogin<S: AccountStore>(
     })
 }
 
-fn throttle_check(throttle: &Throttle, username: &str, ip: IpAddr, now: i64) -> ApiResult<()> {
-    throttle
-        .check(Some(username), ip, now)
-        .map_err(ApiError::throttled)
+/// Counts a failed attempt, commits it, and returns `error` for the caller to answer.
+async fn failed<T: AccountTx>(
+    mut tx: T,
+    username: &str,
+    ip: IpAddr,
+    now: i64,
+    error: ApiError,
+) -> ApiError {
+    let recorded = async {
+        throttle::record_failure(&mut tx, username, ip, now).await?;
+        tx.commit().await?;
+        ApiResult::Ok(())
+    };
+    match recorded.await {
+        Ok(()) => error,
+        Err(e) => e,
+    }
 }
 
 pub async fn login<S: AccountStore>(
     store: &S,
-    throttle: &Throttle,
     ip: IpAddr,
     request: &LoginRequest,
     now: i64,
 ) -> ApiResult<LoginResponse> {
-    throttle_check(throttle, &request.username, ip, now)?;
-    validate_device_name(&request.device_name)?;
     let mut tx = store.write_accounts().await?;
+    throttle::check(&mut tx, &request.username, ip, now).await?;
+    validate_device_name(&request.device_name)?;
     let user = tx.user_by_username(&request.username).await?;
     let verified = match &user {
         Some(u) => matches(&u.password_verifier, &request.password_auth_key),
@@ -259,11 +271,8 @@ pub async fn login<S: AccountStore>(
         }
     };
     let Some(user) = user.filter(|_| verified) else {
-        throttle.record_failure(Some(&request.username), ip, now);
-        return Err(ApiError::new(
-            ErrorCode::Unauthenticated,
-            "wrong username or password",
-        ));
+        let wrong = ApiError::new(ErrorCode::Unauthenticated, "wrong username or password");
+        return Err(failed(tx, &request.username, ip, now, wrong).await);
     };
     if user.disabled {
         return Err(ApiError::forbidden("this account is disabled"));
@@ -465,7 +474,6 @@ enum Slot {
 #[allow(clippy::too_many_arguments)]
 async fn change_slot<S: AccountStore>(
     store: &S,
-    throttle: &Throttle,
     ip: IpAddr,
     user: &UserRow,
     current_password_auth_key: &[u8; 32],
@@ -475,18 +483,15 @@ async fn change_slot<S: AccountStore>(
     slot: Slot,
     now: i64,
 ) -> ApiResult<BundleUpdated> {
-    throttle_check(throttle, &user.username, ip, now)?;
     let mut tx = store.write_accounts().await?;
+    throttle::check(&mut tx, &user.username, ip, now).await?;
     let stored = tx
         .user(user.id)
         .await?
         .ok_or_else(ApiError::unauthenticated)?;
     if !matches(&stored.password_verifier, current_password_auth_key) {
-        throttle.record_failure(Some(&stored.username), ip, now);
-        return Err(ApiError::new(
-            ErrorCode::Unauthenticated,
-            "the current password is wrong",
-        ));
+        let wrong = ApiError::new(ErrorCode::Unauthenticated, "the current password is wrong");
+        return Err(failed(tx, &stored.username, ip, now, wrong).await);
     }
     if bundle_rev != stored.bundle_rev {
         return Err(ApiError::new(
@@ -531,7 +536,6 @@ async fn change_slot<S: AccountStore>(
 
 pub async fn change_password<S: AccountStore>(
     store: &S,
-    throttle: &Throttle,
     ip: IpAddr,
     user: &UserRow,
     request: &PasswordChangeRequest,
@@ -539,7 +543,6 @@ pub async fn change_password<S: AccountStore>(
 ) -> ApiResult<BundleUpdated> {
     change_slot(
         store,
-        throttle,
         ip,
         user,
         &request.current_password_auth_key,
@@ -554,7 +557,6 @@ pub async fn change_password<S: AccountStore>(
 
 pub async fn change_recovery_key<S: AccountStore>(
     store: &S,
-    throttle: &Throttle,
     ip: IpAddr,
     user: &UserRow,
     request: &RecoveryKeyChangeRequest,
@@ -562,7 +564,6 @@ pub async fn change_recovery_key<S: AccountStore>(
 ) -> ApiResult<BundleUpdated> {
     change_slot(
         store,
-        throttle,
         ip,
         user,
         &request.current_password_auth_key,
@@ -575,16 +576,16 @@ pub async fn change_recovery_key<S: AccountStore>(
     .await
 }
 
-/// The user whose recovery auth key this is. Unknown usernames and wrong keys fail the
-/// same way, count as failed attempts, and take the same time. Disabled users get 403.
+/// The user whose recovery auth key this is, checked in the write transaction `tx` and
+/// handed back with it. Unknown usernames and wrong keys fail the same way, count as
+/// failed attempts, and take the same time. Disabled users get 403.
 async fn verify_recovery_key<T: AccountTx>(
-    tx: &mut T,
-    throttle: &Throttle,
+    mut tx: T,
     ip: IpAddr,
     username: &str,
     recovery_auth_key: &[u8; 32],
     now: i64,
-) -> ApiResult<UserRow> {
+) -> ApiResult<(T, UserRow)> {
     let user = tx.user_by_username(username).await?;
     let verified = match &user {
         Some(u) => matches(&u.recovery_verifier, recovery_auth_key),
@@ -594,38 +595,27 @@ async fn verify_recovery_key<T: AccountTx>(
         }
     };
     let Some(user) = user.filter(|_| verified) else {
-        throttle.record_failure(Some(username), ip, now);
-        return Err(ApiError::new(
-            ErrorCode::Unauthenticated,
-            "wrong username or recovery key",
-        ));
+        let wrong = ApiError::new(ErrorCode::Unauthenticated, "wrong username or recovery key");
+        return Err(failed(tx, username, ip, now, wrong).await);
     };
     if user.disabled {
         return Err(ApiError::forbidden("this account is disabled"));
     }
-    Ok(user)
+    Ok((tx, user))
 }
 
 /// The key bundle, for a device recovering an account: it has neither the password nor
 /// the bundle, only the recovery key.
 pub async fn recovery_bundle<S: AccountStore>(
     store: &S,
-    throttle: &Throttle,
     ip: IpAddr,
     request: &RecoverBundleRequest,
     now: i64,
 ) -> ApiResult<RecoverBundleResponse> {
-    throttle_check(throttle, &request.username, ip, now)?;
-    let mut tx = store.read_accounts().await?;
-    let user = verify_recovery_key(
-        &mut tx,
-        throttle,
-        ip,
-        &request.username,
-        &request.recovery_auth_key,
-        now,
-    )
-    .await?;
+    let mut tx = store.write_accounts().await?;
+    throttle::check(&mut tx, &request.username, ip, now).await?;
+    let (_, user) =
+        verify_recovery_key(tx, ip, &request.username, &request.recovery_auth_key, now).await?;
     Ok(RecoverBundleResponse {
         bundle: user.bundle,
         bundle_rev: user.bundle_rev,
@@ -634,23 +624,15 @@ pub async fn recovery_bundle<S: AccountStore>(
 
 pub async fn recover<S: AccountStore>(
     store: &S,
-    throttle: &Throttle,
     ip: IpAddr,
     request: &RecoverRequest,
     now: i64,
 ) -> ApiResult<DeviceSession> {
-    throttle_check(throttle, &request.username, ip, now)?;
-    validate_device_name(&request.device_name)?;
     let mut tx = store.write_accounts().await?;
-    let user = verify_recovery_key(
-        &mut tx,
-        throttle,
-        ip,
-        &request.username,
-        &request.recovery_auth_key,
-        now,
-    )
-    .await?;
+    throttle::check(&mut tx, &request.username, ip, now).await?;
+    validate_device_name(&request.device_name)?;
+    let (mut tx, user) =
+        verify_recovery_key(tx, ip, &request.username, &request.recovery_auth_key, now).await?;
     let old = decode_bundle(&user.bundle)?;
     let new = decode_bundle(&request.new_bundle)?;
     if !only_password_changed(&old, &new) {

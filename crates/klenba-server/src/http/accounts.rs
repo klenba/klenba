@@ -88,15 +88,9 @@ pub async fn login(
     ClientIp(ip): ClientIp,
     ApiJson(request): ApiJson<LoginRequest>,
 ) -> ApiResult<Json<LoginResponse>> {
-    accounts::login(
-        &state.store,
-        &state.throttle,
-        ip,
-        &request,
-        state.clock.now(),
-    )
-    .await
-    .map(Json)
+    accounts::login(&state.store, ip, &request, state.clock.now())
+        .await
+        .map(Json)
 }
 
 pub async fn recover(
@@ -104,15 +98,9 @@ pub async fn recover(
     ClientIp(ip): ClientIp,
     ApiJson(request): ApiJson<RecoverRequest>,
 ) -> ApiResult<Json<DeviceSession>> {
-    accounts::recover(
-        &state.store,
-        &state.throttle,
-        ip,
-        &request,
-        state.clock.now(),
-    )
-    .await
-    .map(Json)
+    accounts::recover(&state.store, ip, &request, state.clock.now())
+        .await
+        .map(Json)
 }
 
 pub async fn recovery_bundle(
@@ -120,15 +108,9 @@ pub async fn recovery_bundle(
     ClientIp(ip): ClientIp,
     ApiJson(request): ApiJson<RecoverBundleRequest>,
 ) -> ApiResult<Json<RecoverBundleResponse>> {
-    accounts::recovery_bundle(
-        &state.store,
-        &state.throttle,
-        ip,
-        &request,
-        state.clock.now(),
-    )
-    .await
-    .map(Json)
+    accounts::recovery_bundle(&state.store, ip, &request, state.clock.now())
+        .await
+        .map(Json)
 }
 
 pub async fn account(
@@ -150,16 +132,9 @@ pub async fn change_password(
     auth: AuthDevice,
     ApiJson(request): ApiJson<PasswordChangeRequest>,
 ) -> ApiResult<Json<BundleUpdated>> {
-    accounts::change_password(
-        &state.store,
-        &state.throttle,
-        ip,
-        &auth.user,
-        &request,
-        state.clock.now(),
-    )
-    .await
-    .map(Json)
+    accounts::change_password(&state.store, ip, &auth.user, &request, state.clock.now())
+        .await
+        .map(Json)
 }
 
 pub async fn change_recovery_key(
@@ -168,16 +143,9 @@ pub async fn change_recovery_key(
     auth: AuthDevice,
     ApiJson(request): ApiJson<RecoveryKeyChangeRequest>,
 ) -> ApiResult<Json<BundleUpdated>> {
-    accounts::change_recovery_key(
-        &state.store,
-        &state.throttle,
-        ip,
-        &auth.user,
-        &request,
-        state.clock.now(),
-    )
-    .await
-    .map(Json)
+    accounts::change_recovery_key(&state.store, ip, &auth.user, &request, state.clock.now())
+        .await
+        .map(Json)
 }
 
 pub async fn devices(

@@ -25,7 +25,6 @@ use crate::clock::Clock;
 use crate::error::{ApiError, ApiResult};
 use crate::notify::LocalNotifier;
 use crate::store::{AccountStore, AccountTx, SqliteStore};
-use crate::throttle::Throttle;
 
 /// Everything a request handler can reach. Handlers sign the device in through the
 /// accounts, check the namespace is mounted, then call the namespace
@@ -38,7 +37,6 @@ pub struct AppState {
     pub notifier: LocalNotifier,
     pub clock: Clock,
     pub secret: Arc<[u8; 32]>,
-    pub throttle: Throttle,
     pub trusted_proxies: Arc<Vec<IpAddr>>,
     /// Where backups go, when the server has a backup key.
     pub backups: Option<Backups>,

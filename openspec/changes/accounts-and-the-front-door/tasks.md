@@ -2,7 +2,7 @@
 
 ## 1. The rules and the home server
 
-- [ ] 1.1 Count failed sign-ins in the accounts store (design D4):
+- [x] 1.1 Count failed sign-ins in the accounts store (design D4):
   - the three `AccountTx` methods;
   - the throttle as check and record over a write transaction, with the failure committed before the 401;
   - the new accounts conformance cases;

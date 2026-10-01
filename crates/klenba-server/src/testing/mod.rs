@@ -128,6 +128,19 @@ impl TestServer {
         self.serving = Some(serving);
     }
 
+    /// A new server process on the same data directory, at a new address: whatever was
+    /// kept only in memory starts again, as after a restart. Chunks on disk, and no
+    /// trusted proxies.
+    pub async fn reopen(mut self) -> TestServer {
+        self.stop().await;
+        let dir = std::mem::replace(
+            &mut self.dir,
+            tempfile::tempdir().expect("temporary directory"),
+        );
+        drop(self);
+        Self::start_on_dir(dir, Vec::new(), ChunkStore::Disk).await
+    }
+
     /// What `klenba-server admin invite` does: returns the invite code.
     pub async fn invite(&self, username: &str) -> String {
         crate::admin::invite(&self.state.store, username, self.clock.now())

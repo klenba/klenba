@@ -208,15 +208,63 @@ pub async fn uncommitted_writes_roll_back<S: AccountStore>(store: S) {
     assert_eq!(read.user_by_username("user1").await.unwrap(), None);
 }
 
+pub async fn failed_sign_ins_are_kept_per_key<S: AccountStore>(store: S) {
+    let mut tx = store.write_accounts().await.unwrap();
+    for at in 100..=104 {
+        tx.record_auth_failure("user:bob", at).await.unwrap();
+    }
+    tx.record_auth_failure("ip:203.0.113.5", 100).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut read = store.read_accounts().await.unwrap();
+    assert_eq!(
+        read.auth_failures("user:bob", 101).await.unwrap(),
+        vec![102, 103, 104],
+        "those after the time given, oldest first"
+    );
+    assert_eq!(
+        read.auth_failures("ip:203.0.113.5", 0).await.unwrap(),
+        vec![100]
+    );
+    assert!(
+        read.auth_failures("user:alice", 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(read);
+
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.forget_auth_failures(102).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let mut read = store.read_accounts().await.unwrap();
+    assert_eq!(
+        read.auth_failures("user:bob", 0).await.unwrap(),
+        vec![103, 104],
+        "only the old are forgotten"
+    );
+    assert!(
+        read.auth_failures("ip:203.0.113.5", 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 // ---- The accounts service over the store --------------------------------------------
 
+use std::net::IpAddr;
+
 use klenba_core::keys::{Argon2Params, create_account};
-use klenba_protocol::{ErrorCode, SignupRequest};
+use klenba_protocol::{ErrorCode, LoginRequest, SignupRequest};
 
 use crate::accounts::{
-    OwnerQuota, authenticate, create_invite, invite_info, namespace_quota, namespaces,
+    OwnerQuota, authenticate, create_invite, invite_info, login, namespace_quota, namespaces,
     owned_namespaces, signup,
 };
+use crate::throttle::WINDOW_SECS;
 
 /// A signup request for the invite `code`, as a client would make it.
 pub async fn signup_request<S: AccountStore>(
@@ -320,4 +368,45 @@ pub async fn a_failed_signup_leaves_nothing<S: AccountStore>(store: S) {
     invite_info(&store, &code, 0)
         .await
         .expect("the invite is still unused");
+}
+
+pub async fn ten_failed_sign_ins_throttle_until_the_window_passes<S: AccountStore>(store: S) {
+    let (code, _) = create_invite(&store, "erin", 0).await.unwrap();
+    let (request, _, _) = signup_request(&store, &code).await;
+    signup(&store, &request, 0).await.unwrap();
+    let here: IpAddr = "203.0.113.5".parse().unwrap();
+    let elsewhere: IpAddr = "198.51.100.1".parse().unwrap();
+    let attempt = |username: &str, key: [u8; 32]| LoginRequest {
+        username: username.into(),
+        password_auth_key: key,
+        device_name: "phone".into(),
+    };
+    let right = attempt("erin", request.password_auth_key);
+
+    for t in 0..10 {
+        let err = login(&store, here, &attempt("erin", [0; 32]), t)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthenticated, "attempt {t}");
+    }
+    let err = login(&store, here, &right, 10).await.unwrap_err();
+    assert_eq!(
+        (err.code, err.retry_after),
+        (ErrorCode::Throttled, Some(890)),
+        "even with the right key, until the first failure is 15 minutes old"
+    );
+    let err = login(&store, elsewhere, &right, 10).await.unwrap_err();
+    assert_eq!(
+        err.code,
+        ErrorCode::Throttled,
+        "the username, from anywhere"
+    );
+    let err = login(&store, here, &attempt("someone", [0; 32]), 10)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Throttled, "anyone, from this address");
+
+    login(&store, here, &right, WINDOW_SECS)
+        .await
+        .expect("allowed again once the first failure is 15 minutes old");
 }

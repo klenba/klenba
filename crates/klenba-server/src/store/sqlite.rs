@@ -679,6 +679,33 @@ impl AccountTx for SqliteAccountTx {
             .await?;
         Ok(())
     }
+
+    async fn record_auth_failure(&mut self, key: &str, at: i64) -> StoreResult<()> {
+        sqlx::query("INSERT INTO auth_failures (key, at) VALUES (?, ?)")
+            .bind(key)
+            .bind(at)
+            .execute(self.conn()?)
+            .await?;
+        Ok(())
+    }
+
+    async fn auth_failures(&mut self, key: &str, since: i64) -> StoreResult<Vec<i64>> {
+        Ok(
+            sqlx::query_scalar("SELECT at FROM auth_failures WHERE key = ? AND at > ? ORDER BY at")
+                .bind(key)
+                .bind(since)
+                .fetch_all(self.conn()?)
+                .await?,
+        )
+    }
+
+    async fn forget_auth_failures(&mut self, before: i64) -> StoreResult<()> {
+        sqlx::query("DELETE FROM auth_failures WHERE at <= ?")
+            .bind(before)
+            .execute(self.conn()?)
+            .await?;
+        Ok(())
+    }
 }
 
 /// A transaction on one namespace.

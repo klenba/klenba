@@ -31,7 +31,6 @@ use klenba_core::NamespaceId;
 use namespace::Namespace;
 use notify::LocalNotifier;
 use store::SqliteStore;
-use throttle::Throttle;
 
 impl AppState {
     /// State for an opened data directory.
@@ -44,7 +43,6 @@ impl AppState {
             notifier: LocalNotifier::default(),
             clock,
             secret,
-            throttle: Throttle::default(),
             trusted_proxies: Arc::new(config.trusted_proxies.clone()),
         }
     }
@@ -58,7 +56,6 @@ impl AppState {
             notifier: LocalNotifier::default(),
             clock: Clock::manual(0),
             secret: Arc::new([0; 32]),
-            throttle: Throttle::default(),
             trusted_proxies: Arc::new(Vec::new()),
             backups: None,
         }

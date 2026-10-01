@@ -566,6 +566,27 @@ async fn ten_failures_throttle_the_username_until_the_window_passes() {
     );
 }
 
+#[tokio::test]
+async fn a_restart_does_not_reset_the_count() {
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    for _ in 0..10 {
+        let err = server
+            .client()
+            .login(&login_request(&bob, [0; 32]))
+            .await
+            .unwrap_err();
+        assert_eq!(status(&err), 401);
+    }
+    let server = server.reopen().await;
+    let err = server
+        .client()
+        .login(&login_request(&bob, bob.password_auth()))
+        .await
+        .unwrap_err();
+    assert_eq!(status(&err), 429, "still throttled after a restart");
+}
+
 async fn raw_login(server: &TestServer, username: &str, forwarded_for: &str) -> u16 {
     reqwest::Client::new()
         .post(format!("{}/v1/login", server.url))

@@ -274,6 +274,23 @@ pub trait AccountTx: Send {
         device: DeviceId,
         at: i64,
     ) -> impl Future<Output = StoreResult<()>> + Send;
+
+    // Failed authentication attempts, for throttling. A key names a username or an IP.
+
+    fn record_auth_failure(
+        &mut self,
+        key: &str,
+        at: i64,
+    ) -> impl Future<Output = StoreResult<()>> + Send;
+    /// The times of `key`'s failed attempts after `since`, oldest first.
+    fn auth_failures(
+        &mut self,
+        key: &str,
+        since: i64,
+    ) -> impl Future<Output = StoreResult<Vec<i64>>> + Send;
+    /// Forgets every failed attempt, for every key, at or before `before`.
+    fn forget_auth_failures(&mut self, before: i64)
+    -> impl Future<Output = StoreResult<()>> + Send;
 }
 
 /// Opens transactions on one namespace. See the module docs for the contract.

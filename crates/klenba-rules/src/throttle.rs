@@ -1,92 +1,55 @@
 //! Throttling of failed authentication attempts, per username and per client IP.
 //!
-//! In memory: per process, and reset on restart. A deployment with several server
-//! processes would move this into the shared database.
+//! The attempts are kept in the accounts store, inside the sign-in's own write
+//! transaction: restarting the server, or unloading the object that holds the accounts,
+//! does not reset them, and concurrent attempts are counted one after another.
 
-use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+
+use crate::error::{ApiError, ApiResult};
+use crate::store::AccountTx;
 
 /// Failures that trigger throttling...
 pub const MAX_FAILURES: usize = 10;
 /// ...within this many seconds.
 pub const WINDOW_SECS: i64 = 15 * 60;
 
-#[derive(Clone, Default)]
-pub struct Throttle {
-    failures: Arc<Mutex<HashMap<String, VecDeque<i64>>>>,
+fn keys(username: &str, ip: IpAddr) -> [String; 2] {
+    [format!("ip:{ip}"), format!("user:{username}")]
 }
 
-fn keys(username: Option<&str>, ip: IpAddr) -> Vec<String> {
-    let mut keys = vec![format!("ip:{ip}")];
-    if let Some(u) = username {
-        keys.push(format!("user:{u}"));
-    }
-    keys
-}
-
-impl Throttle {
-    /// `Err(seconds)` when the username or IP must wait before trying again.
-    pub fn check(&self, username: Option<&str>, ip: IpAddr, now: i64) -> Result<(), u64> {
-        let mut failures = self.failures.lock().expect("throttle lock poisoned");
-        let mut wait = 0;
-        for key in keys(username, ip) {
-            if let Some(times) = failures.get_mut(&key) {
-                while times.front().is_some_and(|&t| t <= now - WINDOW_SECS) {
-                    times.pop_front();
-                }
-                if times.len() >= MAX_FAILURES {
-                    let oldest = *times.front().expect("non-empty");
-                    wait = wait.max(oldest + WINDOW_SECS - now);
-                }
-            }
+/// 429, with how long to wait, when the username or the IP must wait before trying again.
+pub async fn check<T: AccountTx>(
+    tx: &mut T,
+    username: &str,
+    ip: IpAddr,
+    now: i64,
+) -> ApiResult<()> {
+    let mut wait = 0;
+    for key in keys(username, ip) {
+        let times = tx.auth_failures(&key, now - WINDOW_SECS).await?;
+        if let Some(oldest) = times.len().checked_sub(MAX_FAILURES).map(|i| times[i]) {
+            wait = wait.max(oldest + WINDOW_SECS - now);
         }
-        if wait > 0 { Err(wait as u64) } else { Ok(()) }
     }
-
-    /// Records a failed attempt against the username (if any) and the IP.
-    pub fn record_failure(&self, username: Option<&str>, ip: IpAddr, now: i64) {
-        let mut failures = self.failures.lock().expect("throttle lock poisoned");
-        for key in keys(username, ip) {
-            let times = failures.entry(key).or_default();
-            times.push_back(now);
-            while times.len() > MAX_FAILURES {
-                times.pop_front();
-            }
-        }
+    if wait > 0 {
+        Err(ApiError::throttled(wait as u64))
+    } else {
+        Ok(())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const IP: &str = "203.0.113.5";
-
-    #[test]
-    fn ten_failures_block_the_username_until_the_window_passes() {
-        let throttle = Throttle::default();
-        let ip: IpAddr = IP.parse().unwrap();
-        for t in 0..10 {
-            assert!(throttle.check(Some("bob"), ip, t).is_ok());
-            throttle.record_failure(Some("bob"), ip, t);
-        }
-        assert_eq!(throttle.check(Some("bob"), ip, 10), Err(890));
-        // Another address is still blocked for this username.
-        assert!(
-            throttle
-                .check(Some("bob"), "198.51.100.1".parse().unwrap(), 10)
-                .is_err()
-        );
-        // Another username from this address is blocked by the IP counter too.
-        assert!(throttle.check(Some("alice"), ip, 10).is_err());
-        // An unrelated user from elsewhere is fine.
-        assert!(
-            throttle
-                .check(Some("alice"), "198.51.100.1".parse().unwrap(), 10)
-                .is_ok()
-        );
-        // Once the first failure is 15 minutes old, one attempt is allowed again.
-        assert!(throttle.check(Some("bob"), ip, WINDOW_SECS).is_ok());
+/// Records a failed attempt against the username and the IP, and forgets the attempts too
+/// old to count. The caller commits, then answers with its error.
+pub async fn record_failure<T: AccountTx>(
+    tx: &mut T,
+    username: &str,
+    ip: IpAddr,
+    now: i64,
+) -> ApiResult<()> {
+    tx.forget_auth_failures(now - WINDOW_SECS).await?;
+    for key in keys(username, ip) {
+        tx.record_auth_failure(&key, now).await?;
     }
+    Ok(())
 }
