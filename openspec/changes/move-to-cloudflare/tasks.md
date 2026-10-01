@@ -1,0 +1,54 @@
+# Tasks
+
+## 1. Shared pieces
+
+- [ ] 1.1 Add the export format to `klenba-protocol` (design D1), and move `parse_size` and `format_size` to `klenba-core`. Verify:
+  - a JSON round-trip test of the format, against a committed sample;
+  - the sizes' existing tests pass in their new home;
+  - `klenba-server admin quota` and `users` behave as before.
+
+## 2. The home server
+
+- [ ] 2.1 Add `klenba-server admin export <file>` (D2): one read snapshot, the server secret, mode 600. Verify a test that exports a `TestServer` holding a user, a second device, commits and chunk records, and reads back every row, the sequence value, the usage and the secret.
+
+## 3. The Worker
+
+- [ ] 3.1 Add the import routes (D3): accounts, a namespace, and the report, each imported only into an empty object, skipped when identical and refused otherwise. Add the location hint `oc` on every stub (D5). Verify D8's export-then-import test passes under Miniflare.
+- [ ] 3.2 Prepare deploying (D5, D6):
+  - pin wrangler in `package.json`;
+  - add `wrangler.toml`'s production settings and its `cloudtest` environment;
+  - let the harness run against `KLENBA_WORKER_URL`;
+  - let `Backend::stored_files` return none.
+
+  Verify:
+  - every Worker test still passes under Miniflare;
+  - `npx wrangler deploy --dry-run` succeeds for both environments.
+
+## 4. The client
+
+- [ ] 4.1 Add the admin calls to the API client and `klenba admin` (D4), with the token in the keychain under the server's URL, and `--server`. Verify:
+  - tests against the Worker under Miniflare for invite, users, disable, enable and quota;
+  - a refused token is forgotten;
+  - `klenba admin --help` lists every command.
+
+## 5. Documentation
+
+- [ ] 5.1 Add "Running on Cloudflare" and "Moving from a home server" to `docs/server.md`: deploying, the admin token, `klenba admin`, and D7's switch and rollback as numbered steps. Verify each command in it against the code.
+
+## 6. CI
+
+- [ ] 6.1 Push, and verify all four CI jobs pass on the last pushed commit.
+
+## 7. With the owner
+
+- [ ] 7.1 The test deployment (D6): create the `klenba-test` bucket, deploy `cloudtest`, and run the shared suite, the Worker's tests and the failing case against it. Record the results here, then delete the deployment and the bucket.
+- [ ] 7.2 Deploy the production Worker (D5): log in, name the home server's bucket, set the admin token as a secret, deploy. Verify `/v1/health` answers at its `workers.dev` address.
+- [ ] 7.3 The switch (D7):
+  1. stop the home server;
+  2. export;
+  3. `klenba admin import` into the Worker, with the report agreeing;
+  4. attach the custom domain, and turn `workers.dev` off;
+  5. check `klenba status`, then one small edit synced and seen in `klenba history`.
+
+  Record each result here.
+- [ ] 7.4 When the owner is satisfied, retire the home server (D7): remove the container, keep the volume and its backups, remove the proxy host. Record the date here.
