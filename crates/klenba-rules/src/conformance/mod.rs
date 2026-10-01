@@ -6,7 +6,8 @@
 //! is a public, generic `async fn case<S: ...>(store: S)`. A backend's tests run them all
 //! with [`accounts_conformance!`](crate::accounts_conformance) and
 //! [`namespace_conformance!`](crate::namespace_conformance), and the backend is done when
-//! both suites pass. Native only: the cases use tokio's runtime.
+//! both suites pass. The cases that race threads need tokio's runtime, natively; the rest
+//! also run inside a Worker, which `klenba-worker`'s tests do.
 
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::future::Future;
@@ -16,12 +17,8 @@ pub(crate) use klenba_core::types::ChunkRef;
 pub(crate) use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId, UserId};
 pub(crate) use klenba_protocol::DeviceId;
 
-use std::io;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 pub(crate) use crate::blob::BlobName;
-use crate::blob::{BlobStore, StoredBlob};
+pub use crate::memory::{MemoryBlobs, now};
 pub(crate) use crate::store::*;
 
 pub mod accounts;
@@ -53,77 +50,6 @@ pub async fn user_with_namespace<S: AccountStore>(store: &S, n: u8) -> (UserId, 
 pub trait FreshNamespace: NamespaceStore {
     /// A namespace nothing has been written to, a different one for each `n`.
     fn fresh_namespace(&self, n: u8) -> impl Future<Output = NamespaceId> + Send;
-}
-
-/// Chunk bytes in memory: the blob store contract with neither a disk nor a bucket, for
-/// the namespace suite.
-#[derive(Clone, Default)]
-pub struct MemoryBlobs {
-    stored: Arc<Mutex<Blobs>>,
-}
-
-/// Each blob, by its namespace, chunk and name: its bytes, and when they were stored.
-type Blobs = HashMap<(NamespaceId, ChunkId, BlobName), (Vec<u8>, i64)>;
-
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("after 1970")
-        .as_secs() as i64
-}
-
-impl BlobStore for MemoryBlobs {
-    async fn put(
-        &self,
-        namespace: NamespaceId,
-        id: ChunkId,
-        bytes: Vec<u8>,
-    ) -> io::Result<BlobName> {
-        let name = BlobName::random();
-        self.stored
-            .lock()
-            .expect("not poisoned")
-            .insert((namespace, id, name.clone()), (bytes, unix_now()));
-        Ok(name)
-    }
-
-    async fn get(
-        &self,
-        namespace: NamespaceId,
-        id: ChunkId,
-        name: &BlobName,
-    ) -> io::Result<Option<Vec<u8>>> {
-        let stored = self.stored.lock().expect("not poisoned");
-        Ok(stored
-            .get(&(namespace, id, name.clone()))
-            .map(|(bytes, _)| bytes.clone()))
-    }
-
-    async fn delete(&self, namespace: NamespaceId, id: ChunkId, name: &BlobName) -> io::Result<()> {
-        self.stored
-            .lock()
-            .expect("not poisoned")
-            .remove(&(namespace, id, name.clone()));
-        Ok(())
-    }
-
-    async fn list(&self, namespace: NamespaceId) -> io::Result<Vec<StoredBlob>> {
-        let stored = self.stored.lock().expect("not poisoned");
-        Ok(stored
-            .iter()
-            .filter(|((ns, _, _), _)| *ns == namespace)
-            .map(|((ns, id, name), (_, at))| StoredBlob {
-                namespace: *ns,
-                id: *id,
-                name: name.clone(),
-                stored_at: *at,
-            })
-            .collect())
-    }
-
-    async fn remove_interrupted(&self, _before: i64) -> io::Result<usize> {
-        Ok(0) // A write here is whole or absent.
-    }
 }
 
 /// Runs the accounts suite against a backend. `$make` is an async expression giving the

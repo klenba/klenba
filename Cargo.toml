@@ -12,6 +12,7 @@ publish = false
 klenba-core = { path = "crates/klenba-core" }
 klenba-protocol = { path = "crates/klenba-protocol" }
 klenba-rules = { path = "crates/klenba-rules" }
+klenba-worker = { path = "crates/klenba-worker" }
 klenba-client = { path = "crates/klenba-client" }
 klenba-server = { path = "crates/klenba-server" }
 

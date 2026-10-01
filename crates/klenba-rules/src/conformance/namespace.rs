@@ -905,10 +905,7 @@ pub async fn sweeping_leftovers<S: FreshNamespace>(store: S) {
     use crate::namespace::LEFTOVER_AGE_SECS;
 
     let f = Fixture::new(store).await;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    let now = super::now();
     let elsewhere = NamespaceId::from_bytes([0xee; 16]);
     let (recorded, leftover) = (ChunkId::from_bytes([1; 32]), ChunkId::from_bytes([2; 32]));
     let kept = f.blobs.put(f.ns, recorded, vec![1; 10]).await.unwrap();

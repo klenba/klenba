@@ -27,9 +27,22 @@
 //! An accounts backend must serialize its write transactions with each other and give
 //! each read transaction one snapshot.
 //!
-//! SQLite meets both with one writer for everything and `BEGIN IMMEDIATE`; a Durable
-//! Object meets the namespace contract by running each transaction to completion before
-//! the next.
+//! SQLite meets both with one writer for everything and `BEGIN IMMEDIATE`.
+//!
+//! # Per transaction, or per call
+//!
+//! On SQLite, isolation and rollback are per transaction: a read transaction keeps its
+//! snapshot while a write commits elsewhere, and a write transaction dropped without
+//! [`NamespaceTx::commit`] rolls back alone, mid-call. A Durable Object cannot run
+//! `BEGIN`: it runs one call at a time, inside `storage.transaction()`, so isolation and
+//! rollback are per call. Nothing else can run during a call, and a call that fails, or
+//! abandons a transaction that wrote, rolls back whole.
+//!
+//! Every rule runs as one call that either commits or fails, so the per-call guarantee
+//! is all the rules need. The conformance cases that check the per-transaction form
+//! within one call (`reads_see_one_snapshot`, `uncommitted_writes_roll_back`, and those
+//! racing threads on one store) are SQLite's. A Durable Object's backend checks the same
+//! guarantees between calls instead.
 
 use std::collections::HashMap;
 use std::fmt;

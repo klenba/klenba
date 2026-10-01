@@ -1,0 +1,24 @@
+# klenba as a Cloudflare Worker: not deployable yet (no sign-in). `wrangler dev` runs it
+# locally; `wrangler dev --env test` adds the test-only routes the tests in
+# tests/workerd.rs use.
+name = "klenba"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-09-01"
+
+[build]
+command = "worker-build --release"
+
+[[durable_objects.bindings]]
+name = "NAMESPACE"
+class_name = "NamespaceObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["NamespaceObject"]
+
+[env.test.build]
+command = "worker-build --release --features conformance"
+
+[[env.test.durable_objects.bindings]]
+name = "NAMESPACE"
+class_name = "NamespaceObject"

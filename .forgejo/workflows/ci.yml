@@ -91,6 +91,87 @@ jobs:
             target
           key: cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
 
+  # klenba as a Cloudflare Worker, run in workerd under `wrangler dev`: klenba-rules'
+  # namespace cases inside it, and what a Durable Object guarantees per call, between
+  # requests (crates/klenba-worker/tests). Beside `check`, so its time adds nothing there.
+  worker:
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1.98.1
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      NODE_VERSION: "24.15.0"
+      NODE_SHA256: 472655581fb851559730c48763e0c9d3bc25975c59d518003fc0849d3e4ba0f6
+    steps:
+      # A pinned Node.js from nodejs.org, checked: the checkout and cache actions run on
+      # it, and wrangler wants a recent one. zstd packs the cache quickly.
+      - name: Install Node.js and zstd
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends xz-utils zstd
+          curl -sSfL -o /tmp/node.tar.xz \
+            "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+          node --version
+
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain and the WebAssembly target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      # Crates, compiled dependencies, worker-build and wrangler's npm download.
+      - name: Restore the cache
+        id: cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            /usr/local/cargo/bin/worker-build
+            /root/.npm
+            target
+          key: worker-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            worker-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - name: Install worker-build
+        run: command -v worker-build || cargo install --locked worker-build@0.8.7
+
+      - name: Check the Worker for WebAssembly
+        run: cargo check -p klenba-worker --target wasm32-unknown-unknown
+
+      - name: Test the Worker in workerd
+        run: cargo test -p klenba-worker -- --ignored
+
+      - name: Trim the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo clean -p klenba-core -p klenba-protocol -p klenba-rules -p klenba-worker
+          cargo clean -p klenba-core -p klenba-protocol -p klenba-rules -p klenba-worker \
+            --target wasm32-unknown-unknown
+
+      - name: Save the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            /usr/local/cargo/bin/worker-build
+            /root/.npm
+            target
+          key: worker-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+
   # Builds the server image to prove the Dockerfile works. Nothing is published.
   # Needs the runner to give job containers access to a Docker daemon.
   image:

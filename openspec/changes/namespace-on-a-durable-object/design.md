@@ -107,6 +107,9 @@ These are native tests over HTTP against the same Worker:
 - **`crates/klenba-worker/tests/workerd.rs` holds the tests, each `#[ignore = "needs worker-build and wrangler: run with --ignored"]`.**
 - **A fixture starts `wrangler dev` once per test binary,** with the `conformance` feature, on a free local port. It waits until the Worker answers, and stops it, and its child processes, when the tests end. It runs `npx wrangler@4` through Node.js, and fails with a clear message when the tools are missing.
 - **So a plain `cargo test --workspace` skips them:** on the Mac runner, in `check`, and here without the tools.
+- **The deliberately failing case runs alone, in its own test binary (`tests/failing_case.rs`) and so its own Worker.** A panic in a Worker kills the future that would answer, so its request never answers, and it leaves the WebAssembly instance unusable until workerd replaces it. Run beside the other tests, it failed them. Cargo runs test binaries one at a time, and each stops its `wrangler` when it exits.
+- **Every request the tests make has a timeout,** and one that never answers counts as a failed case.
+- **The `sh` wrapper around wrangler also stops it on TERM, INT or HUP,** not only when its input closes. A timeout around the tests otherwise left wrangler and workerd running.
 
 ### D8. CI: a `worker` job
 
@@ -125,6 +128,8 @@ These are native tests over HTTP against the same Worker:
 - **[Panics as the failure signal]** → They also reset the object, which is harmless here since every case gets a fresh one. The harness checks that a known-failing case reports failure, so a broken harness cannot pass silently.
 - **[Per-call atomicity, if a future rule needs per-transaction semantics within a call]** → The contract states it, D3's polling check catches waits, and the call-level tests would fail on such a rule.
 - **[The routes are unauthenticated]** → They are never deployed. Change 2 puts the accounts object and sign-in in front, before change 4 deploys.
+- **[A panic in a Worker stalls the requests around it]** (found while building the harness) → Its request never answers, and the instance is unusable until workerd replaces it. The Worker's request paths must not panic. That matters most for change 2's front door, and for `expect`s that could fire on bad input.
+- **[Answering without reading a request body disrupts other requests]** (found while building the harness) → workerd raises "Can't read from request stream after response has been sent", resets the Worker, and drops requests in flight with it. Every route here reads its body before answering. Change 2's front door must too, above all when it turns an upload away early (a bad token, over quota): it reads or discards the body first.
 
 ## Migration Plan
 

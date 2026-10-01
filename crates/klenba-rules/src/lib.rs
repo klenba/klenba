@@ -13,6 +13,7 @@ pub mod blob;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod error;
+pub mod memory;
 pub mod namespace;
 pub mod notify;
 pub mod store;

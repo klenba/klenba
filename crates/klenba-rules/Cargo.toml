@@ -18,16 +18,18 @@ subtle = "2"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = "0.1"
 
-# Randomness from the JavaScript host when built for a Worker.
+# Randomness, and the clock in `memory`, from the JavaScript host when built for a Worker.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
+js-sys = "0.3"
 
 [features]
 # `ApiError` as an axum response, for the server's HTTP layer. Native only: axum does not
 # build for wasm32.
 axum = ["dep:axum"]
-# The conformance suites, for any backend's tests: native only.
-conformance = ["tokio/rt", "tokio/rt-multi-thread", "tokio/macros", "tokio/time"]
+# The conformance suites, for any backend's tests. Builds for wasm too: only tokio's
+# single-threaded runtime and timer, which the cases that race threads use natively.
+conformance = ["tokio/rt", "tokio/time"]
 
 [lints]
 workspace = true
