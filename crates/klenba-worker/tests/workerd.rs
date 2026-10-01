@@ -1,6 +1,7 @@
-//! The Worker in workerd, under `wrangler dev --env test`: klenba-rules' namespace cases
-//! run inside it, and the guarantees a Durable Object gives per call are tested between
-//! requests.
+//! The Worker in workerd, under `wrangler dev --env test`: klenba-rules' namespace and
+//! accounts cases run inside it, the guarantees a Durable Object gives per call are
+//! tested between requests, and so is what only the Worker's front door does. The API
+//! itself is tested by the shared suite, in `api.rs`.
 //!
 //! These need Node.js (for `npx wrangler`) and `worker-build`, so they are ignored unless
 //! asked for: `cargo test -p klenba-worker -- --ignored`.
@@ -315,4 +316,132 @@ async fn namespaces_are_kept_apart() {
         )
         .await;
     assert_eq!(missing["missing"], json!([chunk.to_hex()]));
+}
+
+// ---- The front door -----------------------------------------------------------------------
+
+/// The admin token `wrangler.toml`'s test environment sets.
+const ADMIN_TOKEN: &str = "test-admin-token";
+
+/// Requests turned away before their body matters (no token, no such route, too large)
+/// get their answers, and the requests beside them get theirs.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn requests_turned_away_early_leave_the_others_answered() {
+    let w = worker().await;
+    let base = format!("{}/__test/{}", w.url, namespace());
+    let commit = format!("{base}/v1/namespaces/{}/commit", namespace());
+    let body = vec![b'x'; 64 * 1024];
+    let too_large = vec![b'x'; klenba_protocol::limits::MAX_JSON_BODY + 1];
+    let mut refused = Vec::new();
+    for n in 0..20 {
+        let (url, body, expected) = match n % 4 {
+            0 => (commit.clone(), body.clone(), 401),
+            1 => (format!("{base}/v1/no/such/route"), body.clone(), 404),
+            2 => (format!("{base}/v1/admin/invites"), body.clone(), 401),
+            _ if n < 8 => (format!("{base}/v1/login"), too_large.clone(), 413),
+            _ => (commit.clone(), body.clone(), 401),
+        };
+        refused.push(tokio::spawn(async move {
+            let response = common::client()
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .send()
+                .await;
+            (response.map(|r| r.status().as_u16()), expected)
+        }));
+    }
+    let mut good = Vec::new();
+    for n in 0..20 {
+        let base = base.clone();
+        good.push(tokio::spawn(async move {
+            let client = common::client();
+            let response = if n % 2 == 0 {
+                client.get(format!("{base}/v1/health")).send().await
+            } else {
+                client
+                    .post(format!("{base}/v1/prelogin"))
+                    .json(&json!({ "username": format!("someone{n}") }))
+                    .send()
+                    .await
+            };
+            response.map(|r| r.status().as_u16())
+        }));
+    }
+    for answer in good {
+        assert_eq!(answer.await.unwrap().ok(), Some(200), "\n{}", w.log_tail());
+    }
+    for answer in refused {
+        let (status, expected) = answer.await.unwrap();
+        assert_eq!(status.ok(), Some(expected), "\n{}", w.log_tail());
+    }
+}
+
+/// The admin routes take the admin token and nothing else.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn the_admin_routes_refuse_a_missing_or_wrong_token() {
+    let w = worker().await;
+    let base = format!("{}/__test/{}", w.url, namespace());
+    for token in [None, Some("not the token"), Some("")] {
+        let mut request = common::client()
+            .post(format!("{base}/v1/admin/invites"))
+            .json(&json!({ "username": "bob" }));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let status = request.send().await.unwrap().status().as_u16();
+        assert_eq!(status, 401, "{token:?}");
+        let mut request = common::client().get(format!("{base}/v1/admin/users"));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        assert_eq!(request.send().await.unwrap().status().as_u16(), 401);
+    }
+    let users = common::client()
+        .get(format!("{base}/v1/admin/users"))
+        .bearer_auth(ADMIN_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(users.status().as_u16(), 200);
+}
+
+/// Accounts writes are serialized, as namespace writes are: of 20 invites for one
+/// username at once, exactly one is made.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn racing_invites_for_one_username_make_one() {
+    let w = worker().await;
+    let base = format!("{}/__test/{}", w.url, namespace());
+    let invites: Vec<_> = (0..20)
+        .map(|_| {
+            let url = format!("{base}/v1/admin/invites");
+            tokio::spawn(async move {
+                common::client()
+                    .post(url)
+                    .bearer_auth(ADMIN_TOKEN)
+                    .json(&json!({ "username": "dora" }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            })
+        })
+        .collect();
+    let mut statuses = Vec::new();
+    for invite in invites {
+        statuses.push(invite.await.unwrap());
+    }
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 200).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.iter().all(|s| *s == 200 || *s == 400),
+        "{statuses:?}"
+    );
 }

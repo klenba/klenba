@@ -76,7 +76,11 @@
 
 ### D5. The front door
 
-- **The body comes first, on every route and every answer, including 404, 401 and 413.** The Worker reads the whole body before it routes. A body over the protocol's limit is still read to its end, then answered 413. Nothing after that touches the request stream, so no answer can go out while the client is still sending.
+- **The body comes first, on every route and every answer, including 404, 401 and 413.** The Worker reads the whole body before it routes. A body over the protocol's limit is still read to its end, then answered 413. The objects only ever get bodies the Worker built in memory, never a client's stream.
+- **What the rule guards against, as found while building this change:**
+  - The Worker answering before reading a body is harmless in workerd: the experiment, a tokenless commit or an oversized body turned away unread, left every request answered.
+  - The hazard is an object answering before reading a body streamed to it through the Worker. workerd then logs "Can't read from request stream after response has been sent", and that request fails with a 500. That is how change 1 met it.
+  - Reading first keeps the Worker clear of both, and it matters most in change 3, whose uploads must not stream a client's body into an object that may refuse it.
 - **The routes are the home server's `/v1` routes, minus chunk bytes and `wait`.** They take the same inputs and give the same statuses and bodies. An unknown route answers a JSON 404.
 - **Sign-in:** `Authorization: Bearer <token>` goes to the Accounts object's authenticate call. That gives the same 401 for a missing, unknown or revoked token, and 403 for a disabled user. Then the mounted check gives 403, as `AuthDevice::check_mounted` does.
 - **The client's address** comes from `CF-Connecting-IP`. When the header is missing, which only happens outside Cloudflare, it is the unspecified address, so all such requests share one throttle count.
