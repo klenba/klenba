@@ -78,7 +78,13 @@
   - `check` and `test-macos` ran the suite against the home server, 16 of 16 each, and `check` passed `cargo-deny`.
   - The run before it failed on the stored-secrets case: a SQLite journal under `wrangler dev`'s shared storage vanished between listing and reading. The case now skips such a file.
 
-- [ ] 5.2 With the owner, upgrade the home server following the design's migration plan: a backup first, the current image kept under a tag, then the new image. Verify:
+- [x] 5.2 With the owner, upgrade the home server following the design's migration plan: a backup first, the current image kept under a tag, then the new image. Verify:
   - the log shows migration 4 applied;
   - `admin users` lists everyone;
   - the owner's clients still sync.
+
+  Done, 2026-10-01, on the owner's server (192.168.1.116):
+  - `admin backup` took `20261001T075724Z` (413,785 bytes) first. The previous image is kept as `klenba-server:before-auth-failures`, and the new one was built from `2a9e1c6`.
+  - The server does not log migrations by name. It applies them before serving and refuses to start if one fails. It started normally: `listening on http://0.0.0.0:8080`, then `backups on; the newest is 20261001T075724Z`.
+  - `admin users` still says `yuritomanek  active  1.2 GiB of unlimited, 1 device`.
+  - The owner's Linux client read its account from the upgraded server (`klenba status`), and its background sync ran at 17:54 local time, after the 17:50 restart, with no errors.
