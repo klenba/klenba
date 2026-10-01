@@ -3,6 +3,7 @@
 //! back as the API's JSON `ErrorBody`.
 
 use klenba_core::ChunkId;
+use klenba_protocol::export::NamespaceExport;
 use klenba_protocol::{
     ChangesResponse, CommitResponse, DeviceId, MissingChunksRequest, MissingChunksResponse, Op,
     RevisionsResponse,
@@ -173,6 +174,18 @@ pub async fn handle(
         (Method::Post, ["sweep"]) => {
             let Now { now } = req.json().await?;
             answer(cleanup::sweep(state, store, chunks, &ns, now).await?)
+        }
+        (Method::Post, ["import"]) => {
+            let export: NamespaceExport = req.json().await?;
+            if export.id != ns.id() {
+                return error(ApiError::malformed("the rows are another namespace's"));
+            }
+            let imported = crate::import::import_namespace(store.clone(), export);
+            answer(in_call(state, &store.0, imported).await?)
+        }
+        (Method::Get, ["report"]) => {
+            let report = crate::import::namespace_report(store.clone(), ns.id());
+            answer(in_call(state, &store.0, report).await?)
         }
         _ => error(ApiError::not_found()),
     }

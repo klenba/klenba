@@ -23,6 +23,7 @@ pub mod cleanup;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 pub mod front;
+pub mod import;
 pub mod r2;
 pub mod routes;
 pub mod sql;

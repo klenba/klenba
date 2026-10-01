@@ -10,6 +10,7 @@ use std::net::IpAddr;
 
 use klenba_core::{NamespaceId, UserId};
 use klenba_protocol::codec::{hex, hex_vec};
+use klenba_protocol::export::AccountsImport;
 use klenba_protocol::*;
 use klenba_rules::error::{ApiError, ApiResult};
 use klenba_rules::store::{AccountStore, AccountTx, UserRow};
@@ -114,6 +115,22 @@ pub enum AccountsCall {
         username: String,
         quota_bytes: Option<u64>,
     },
+    /// Loads a home server's accounts into an empty object (`crate::import`).
+    ImportAccounts {
+        import: AccountsImport,
+    },
+    /// What the object holds, for an import's report: an [`AccountsReport`].
+    ImportReport,
+}
+
+/// The accounts' share of an import's report.
+#[derive(Serialize, Deserialize)]
+pub struct AccountsReport {
+    pub users: u64,
+    pub invites: u64,
+    pub devices: u64,
+    #[serde(with = "hex_vec")]
+    pub namespaces: Vec<NamespaceId>,
 }
 
 /// A signed-in device: whose it is, and the namespaces mounted for its user.
@@ -318,6 +335,18 @@ impl AccountsObject {
             } => {
                 run!(admin::set_quota(&s, &username, quota_bytes).await)
             }
+            AccountsCall::ImportAccounts { import } => {
+                run!(crate::import::import_accounts(s, import).await)
+            }
+            AccountsCall::ImportReport => run!({
+                let rows = s.export_rows()?;
+                Ok(AccountsReport {
+                    users: rows.users.len() as u64,
+                    invites: rows.invites.len() as u64,
+                    devices: rows.devices.len() as u64,
+                    namespaces: rows.owners.iter().map(|o| o.namespace).collect(),
+                })
+            }),
         }
     }
 }

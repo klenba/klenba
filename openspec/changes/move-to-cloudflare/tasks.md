@@ -13,7 +13,7 @@
 
 ## 3. The Worker
 
-- [ ] 3.1 Add the import routes (D3): accounts, a namespace, and the report, each imported only into an empty object, skipped when identical and refused otherwise. Add the location hint `oc` on every stub (D5). Verify D8's export-then-import test passes under Miniflare.
+- [x] 3.1 Add the import routes (D3): accounts, a namespace, and the report, each imported only into an empty object, skipped when identical and refused otherwise. Add the location hint `oc` on every stub (D5). Verify D8's export-then-import test passes under Miniflare.
 - [ ] 3.2 Prepare deploying (D5, D6):
   - pin wrangler in `package.json`;
   - add `wrangler.toml`'s production settings and its `cloudtest` environment;

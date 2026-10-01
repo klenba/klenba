@@ -10,6 +10,7 @@ use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId};
 use klenba_protocol::DeviceId;
 use worker::SqlStorageValue as V;
 
+use klenba_protocol::export::{ExportedChunk, ExportedEntry, ExportedRevision, NamespaceExport};
 use klenba_rules::blob::BlobName;
 use klenba_rules::store::{EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreResult};
 
@@ -120,6 +121,101 @@ impl DoTx {
                 })
             })
             .collect()
+    }
+}
+
+/// For the import from a home server (`crate::import`): what `NamespaceTx` does not set.
+impl DoTx {
+    /// The namespace's sequence value and usage, as the home server had them.
+    pub fn set_state(&mut self, seq: u64, usage_bytes: u64) -> StoreResult<()> {
+        self.0.write(
+            "UPDATE state SET seq = ?, usage_bytes = ?",
+            vec![int(seq), int(usage_bytes)],
+        )
+    }
+
+    pub fn set_referenced(&mut self, id: ChunkId, referenced: bool) -> StoreResult<()> {
+        self.0.write(
+            "UPDATE chunks SET referenced = ? WHERE chunk_id = ?",
+            vec![V::Integer(i64::from(referenced)), blob(id.as_bytes())],
+        )
+    }
+
+    /// Every row the namespace holds, in the order the home server's export lists them.
+    pub fn export_rows(&mut self, id: NamespaceId) -> StoreResult<NamespaceExport> {
+        let state = self
+            .0
+            .row("SELECT seq, usage_bytes FROM state WHERE id = 1", vec![])?
+            .ok_or_else(|| err("the namespace has no state row"))?;
+        let entries = self
+            .0
+            .rows(
+                &format!("SELECT {ENTRY_COLUMNS} FROM entries ORDER BY seq"),
+                vec![],
+            )?
+            .iter()
+            .map(|r| {
+                let e = entry_row(r)?;
+                Ok(ExportedEntry {
+                    entry_id: e.entry_id,
+                    parent_id: e.parent_id,
+                    kind: e.kind,
+                    name_tag: e.name_tag,
+                    rev: e.rev,
+                    deleted: e.deleted,
+                    seq: e.seq,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let rows = self.0.rows(
+            &format!("SELECT {REVISION_COLUMNS} FROM revisions ORDER BY seq"),
+            vec![],
+        )?;
+        let mut revisions = Vec::new();
+        for r in &rows {
+            let (entry, rev) = (EntryId::from_bytes(r.bytes(0)?), r.uint(1)?);
+            let chunks = self.chunks_of(entry, rev)?;
+            let rv = revision_row(r, chunks)?;
+            revisions.push(ExportedRevision {
+                entry_id: rv.entry_id,
+                rev: rv.rev,
+                seq: rv.seq,
+                parent_id: rv.parent_id,
+                kind: rv.kind,
+                name_tag: rv.name_tag,
+                deleted: rv.deleted,
+                encrypted_metadata: rv.encrypted_metadata,
+                device_id: rv.device_id,
+                created_at: rv.created_at,
+                chunks: rv.chunks.into_iter().map(Into::into).collect(),
+            });
+        }
+        let chunks = self
+            .0
+            .rows(
+                "SELECT chunk_id, size, created_at, blob_name, referenced FROM chunks \
+                 ORDER BY chunk_id",
+                vec![],
+            )?
+            .iter()
+            .map(|r| {
+                Ok(ExportedChunk {
+                    id: ChunkId::from_bytes(r.bytes(0)?),
+                    size: r.uint(1)?,
+                    created_at: r.int(2)?,
+                    blob_name: r.text(3)?,
+                    referenced: r.int(4)? != 0,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok(NamespaceExport {
+            id,
+            seq: state.uint(0)?,
+            usage_bytes: state.uint(1)?,
+            entries,
+            revisions,
+            chunks,
+        })
     }
 }
 

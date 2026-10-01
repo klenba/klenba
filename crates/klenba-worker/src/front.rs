@@ -10,6 +10,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use klenba_core::{ChunkId, NamespaceId, envelope};
+use klenba_protocol::export::{ImportReport, NamespaceExport};
 use klenba_protocol::limits::{MAX_CHUNK_BODY, MAX_JSON_BODY, WAIT_DEFAULT_SECS, WAIT_MAX_SECS};
 use klenba_protocol::*;
 use klenba_rules::accounts::sha256;
@@ -62,6 +63,9 @@ pub enum Route<'a> {
     AdminUsers,
     AdminDisabled(&'a str),
     AdminQuota(&'a str),
+    AdminImportAccounts,
+    AdminImportNamespace(&'a str),
+    AdminImportReport,
     NotFound,
 }
 
@@ -75,7 +79,13 @@ impl Route<'_> {
     fn is_admin(&self) -> bool {
         matches!(
             self,
-            Route::AdminInvite | Route::AdminUsers | Route::AdminDisabled(_) | Route::AdminQuota(_)
+            Route::AdminInvite
+                | Route::AdminUsers
+                | Route::AdminDisabled(_)
+                | Route::AdminQuota(_)
+                | Route::AdminImportAccounts
+                | Route::AdminImportNamespace(_)
+                | Route::AdminImportReport
         )
     }
 }
@@ -107,6 +117,11 @@ pub fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (Method::Get, ["v1", "admin", "users"]) => Route::AdminUsers,
         (Method::Put, ["v1", "admin", "users", name, "disabled"]) => Route::AdminDisabled(name),
         (Method::Put, ["v1", "admin", "users", name, "quota"]) => Route::AdminQuota(name),
+        (Method::Post, ["v1", "admin", "import", "accounts"]) => Route::AdminImportAccounts,
+        (Method::Post, ["v1", "admin", "import", "namespace", ns]) => {
+            Route::AdminImportNamespace(ns)
+        }
+        (Method::Get, ["v1", "admin", "import", "report"]) => Route::AdminImportReport,
         _ => Route::NotFound,
     }
 }
@@ -343,6 +358,31 @@ impl Front<'_> {
                     .await?;
                 no_content()
             }
+            Route::AdminImportAccounts => json(&accounts.import_accounts(self.json()?).await?),
+            Route::AdminImportNamespace(ns) => {
+                let export: NamespaceExport = self.json()?;
+                if export.id != namespace_id(ns)? {
+                    return Err(ApiError::malformed("the rows are another namespace's"));
+                }
+                json(
+                    &NamespaceStub::new(self.env, export.id)?
+                        .import(&export)
+                        .await?,
+                )
+            }
+            Route::AdminImportReport => {
+                let held = accounts.import_report().await?;
+                let mut namespaces = Vec::new();
+                for ns in held.namespaces {
+                    namespaces.push(NamespaceStub::new(self.env, ns)?.report().await?);
+                }
+                json(&ImportReport {
+                    users: held.users,
+                    invites: held.invites,
+                    devices: held.devices,
+                    namespaces,
+                })
+            }
             Route::NotFound => Err(ApiError::not_found()),
         }
     }
@@ -549,6 +589,11 @@ mod tests {
             route(&Method::Put, "/v1/admin/users/bob/quota"),
             Route::AdminQuota("bob")
         );
+        assert_eq!(
+            route(&Method::Post, &format!("/v1/admin/import/namespace/{ns}")),
+            Route::AdminImportNamespace(ns)
+        );
+        assert!(route(&Method::Get, "/v1/admin/import/report").is_admin());
         for path in ["/", "/v1", "/v1/health/", "/ns/x/seq", "/v2/health"] {
             assert_eq!(route(&Method::Get, path), Route::NotFound, "{path}");
         }

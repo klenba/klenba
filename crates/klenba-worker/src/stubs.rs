@@ -6,6 +6,7 @@
 use std::net::IpAddr;
 
 use klenba_core::{ChunkId, NamespaceId, UserId};
+use klenba_protocol::export::{AccountsImport, Imported, NamespaceExport, NamespaceReport};
 use klenba_protocol::*;
 use klenba_rules::blob::BlobName;
 use klenba_rules::error::{ApiError, ApiResult};
@@ -15,9 +16,13 @@ use serde::de::DeserializeOwned;
 use worker::wasm_bindgen::JsValue;
 use worker::{Env, Method, Request, RequestInit, Stub};
 
-use crate::accounts::{AccountsCall, ListedUser, QuotaInfo, Session};
+use crate::accounts::{AccountsCall, AccountsReport, ListedUser, QuotaInfo, Session};
 use crate::routes::{CommitCall, Quota, RecordCall, Recorded};
 use crate::wire::{internal, read_answer};
+
+/// Where objects are made: near the owner, in Oceania. A hint only applies when an object
+/// is first created, so it places each object once, for good.
+pub const LOCATION: &str = "oc";
 
 /// Sends `body` (if any) to `url` on the object, and reads its answer.
 async fn send<T: DeserializeOwned>(
@@ -44,7 +49,7 @@ impl AccountsStub {
     /// The object named `name`: `accounts`, or a test instance's.
     pub fn new(env: &Env, name: &str) -> ApiResult<AccountsStub> {
         env.durable_object("ACCOUNTS")
-            .and_then(|ns| ns.id_from_name(name)?.get_stub())
+            .and_then(|ns| ns.id_from_name(name)?.get_stub_with_location_hint(LOCATION))
             .map(AccountsStub)
             .map_err(internal)
     }
@@ -190,6 +195,14 @@ impl AccountsStub {
         })
         .await
     }
+
+    pub async fn import_accounts(&self, import: AccountsImport) -> ApiResult<Imported> {
+        self.call(&AccountsCall::ImportAccounts { import }).await
+    }
+
+    pub async fn import_report(&self) -> ApiResult<AccountsReport> {
+        self.call(&AccountsCall::ImportReport).await
+    }
 }
 
 /// A namespace's object.
@@ -204,7 +217,7 @@ impl NamespaceStub {
         let hex = id.to_hex();
         let stub = env
             .durable_object("NAMESPACE")
-            .and_then(|ns| ns.id_from_name(&hex)?.get_stub())
+            .and_then(|ns| ns.id_from_name(&hex)?.get_stub_with_location_hint(LOCATION))
             .map_err(internal)?;
         Ok(NamespaceStub {
             stub,
@@ -280,6 +293,14 @@ impl NamespaceStub {
 
     pub async fn seq(&self) -> ApiResult<u64> {
         self.get("seq").await
+    }
+
+    pub async fn import(&self, export: &NamespaceExport) -> ApiResult<Imported> {
+        self.post("import", export).await
+    }
+
+    pub async fn report(&self) -> ApiResult<NamespaceReport> {
+        self.get("report").await
     }
 }
 

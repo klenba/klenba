@@ -161,6 +161,14 @@ pub struct ExportedChunk {
     pub referenced: bool,
 }
 
+/// What `POST /v1/admin/import/accounts` takes: the accounts, and the server secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountsImport {
+    #[serde(with = "b64_array")]
+    pub secret: [u8; 32],
+    pub accounts: AccountsExport,
+}
+
 /// What `GET /v1/admin/import/report` answers: what the Worker holds, to compare with
 /// the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

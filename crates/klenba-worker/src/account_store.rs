@@ -4,6 +4,9 @@
 
 use klenba_core::{NamespaceId, UserId};
 use klenba_protocol::DeviceId;
+use klenba_protocol::export::{
+    AccountsExport, ExportedDevice, ExportedInvite, ExportedMount, ExportedOwner, ExportedUser,
+};
 use klenba_rules::store::{
     AccountStore, AccountTx, DeviceRow, InviteRow, StoreResult, UserListing, UserRow,
 };
@@ -66,6 +69,118 @@ impl DoAccountStore {
             .row("SELECT value FROM secret WHERE id = 1", vec![])?
             .ok_or_else(|| err("there is no server secret"))?
             .bytes(0)
+    }
+}
+
+/// For the import from a home server (`crate::import`).
+impl DoAccountStore {
+    /// Replaces the server secret with the home server's, so unknown usernames keep their
+    /// fake salts. Inside the import's call.
+    pub fn set_secret(&self, secret: &[u8; 32]) -> StoreResult<()> {
+        let mut tx = self.0.tx();
+        tx.write(
+            "INSERT OR REPLACE INTO secret (id, value) VALUES (1, ?)",
+            vec![blob(secret)],
+        )?;
+        tx.commit();
+        Ok(())
+    }
+
+    /// Every account row, in the order the home server's export lists them.
+    pub fn export_rows(&self) -> StoreResult<AccountsExport> {
+        let mut tx = self.0.tx();
+        let users = tx
+            .rows(
+                &format!("SELECT {USER_COLUMNS} FROM users ORDER BY username"),
+                vec![],
+            )?
+            .iter()
+            .map(|r| {
+                let u = user_row(r)?;
+                Ok(ExportedUser {
+                    id: u.id,
+                    username: u.username,
+                    disabled: u.disabled,
+                    quota_bytes: u.quota_bytes,
+                    created_at: u.created_at,
+                    password_verifier: u.password_verifier,
+                    recovery_verifier: u.recovery_verifier,
+                    bundle: u.bundle,
+                    bundle_rev: u.bundle_rev,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let invites = tx
+            .rows(
+                &format!("SELECT {INVITE_COLUMNS} FROM invites ORDER BY created_at, code_hash"),
+                vec![],
+            )?
+            .iter()
+            .map(|r| {
+                let i = invite_row(r)?;
+                Ok(ExportedInvite {
+                    code_hash: i.code_hash,
+                    username: i.username,
+                    user_id: i.user_id,
+                    namespace_id: i.namespace_id,
+                    created_at: i.created_at,
+                    expires_at: i.expires_at,
+                    used_at: i.used_at,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let devices = tx
+            .rows(
+                &format!("SELECT {DEVICE_COLUMNS} FROM devices ORDER BY created_at, id"),
+                vec![],
+            )?
+            .iter()
+            .map(|r| {
+                let d = device_row(r)?;
+                Ok(ExportedDevice {
+                    id: d.id,
+                    user_id: d.user_id,
+                    name: d.name,
+                    token_hash: d.token_hash,
+                    created_at: d.created_at,
+                    last_seen_at: d.last_seen_at,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let owners = tx
+            .rows(
+                "SELECT id, owner_user_id FROM namespaces ORDER BY id",
+                vec![],
+            )?
+            .iter()
+            .map(|r| {
+                Ok(ExportedOwner {
+                    namespace: NamespaceId::from_bytes(r.bytes(0)?),
+                    owner: UserId::from_bytes(r.bytes(1)?),
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let mounts = tx
+            .rows(
+                "SELECT user_id, namespace_id, path FROM mounts ORDER BY user_id, path",
+                vec![],
+            )?
+            .iter()
+            .map(|r| {
+                Ok(ExportedMount {
+                    user: UserId::from_bytes(r.bytes(0)?),
+                    namespace: NamespaceId::from_bytes(r.bytes(1)?),
+                    path: r.string(2)?,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok(AccountsExport {
+            users,
+            invites,
+            devices,
+            owners,
+            mounts,
+        })
     }
 }
 
