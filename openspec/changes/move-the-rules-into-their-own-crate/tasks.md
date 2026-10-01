@@ -35,8 +35,12 @@
 
 ## 3. Building for wasm
 
-- [ ] 3.1 Verify `cargo check -p klenba-rules --target wasm32-unknown-unknown` succeeds locally with the default features. Add the step to CI's `check` job (D5), and verify it runs there and passes.
+- [x] 3.1 Verify `cargo check -p klenba-rules --target wasm32-unknown-unknown` succeeds locally with the default features. Add the step to CI's `check` job (D5), and verify it runs there and passes.
+  - Locally, it succeeds with the default features. The `axum` feature does not build for wasm (axum needs tokio's networking), as expected: it is the server's, and `Cargo.toml` says so.
+  - CI's new step ("Build the rules for WebAssembly") ran on `305bf67`: it checked `klenba-rules` for `wasm32-unknown-unknown` after building `wasm-bindgen`, in 2 m 28 s, and passed.
 
 ## 4. End to end
 
-- [ ] 4.1 Verify the whole workspace passes on all three CI jobs, checked on the last pushed commit. The `image` job confirms the Dockerfile builds unchanged.
+- [x] 4.1 Verify the whole workspace passes on all three CI jobs, checked on the last pushed commit. The `image` job confirms the Dockerfile builds unchanged.
+  - `4245936`, the move, failed `check` on a test from the backup change: `a_server_rebuilt_from_its_bucket` assumed a 3 MB file always has several chunks, but where they are cut depends on the random chunking key. `305bf67` makes its files bigger than `MAX_CHUNK`; it passed five runs locally.
+  - CI then passed all three jobs on `305bf67`, the image build included.
