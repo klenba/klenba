@@ -149,7 +149,9 @@ async fn a_server_rebuilt_from_its_bucket() {
     let ns = bob.namespace_id;
     let mut files = Vec::new();
     for n in 0..3u8 {
-        let data = noise(3_000_000 + usize::from(n) * 1000, u64::from(n));
+        // Over the largest chunk, so every file has several, whatever the chunking key.
+        let size = klenba_core::chunking::MAX_CHUNK + 1 + usize::from(n) * 1000;
+        let data = noise(size, u64::from(n));
         let chunks = bob.encrypt_file(&data);
         for (id, envelope) in &chunks {
             bob.client
