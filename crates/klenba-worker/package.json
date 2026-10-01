@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "Runs the Worker under Miniflare for its tests: see tests/miniflare.mjs.",
+  "type": "module",
+  "devDependencies": {
+    "miniflare": "5.20260930.0-alpha"
+  }
+}

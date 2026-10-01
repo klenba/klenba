@@ -2,7 +2,7 @@
 
 ## 1. Miniflare
 
-- [ ] 1.1 Add `crates/klenba-worker/package.json` and `package-lock.json`, pinning `miniflare` at `5.20260930.0-alpha`, and `tests/miniflare.mjs` (design D1), with storage in the directory it is given. Verify: run by hand, it serves the conformance build, answers `/v1/health`, an admin invite and a namespace call, and keeps its files in that directory.
+- [x] 1.1 Add `crates/klenba-worker/package.json` and `package-lock.json`, pinning `miniflare` at `5.20260930.0-alpha`, and `tests/miniflare.mjs` (design D1), with storage in the directory it is given. Verify: run by hand, it serves the conformance build, answers `/v1/health`, an admin invite and a namespace call, and keeps its files in that directory.
 
 ## 2. The harness
 
