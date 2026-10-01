@@ -254,3 +254,45 @@ pub fn clock(store: &DoAccountStore, method: Method, body: &[u8]) -> Result<Resp
         Err(e) => crate::wire::error(internal(e)),
     }
 }
+
+#[derive(Deserialize)]
+struct NewNamespace {
+    #[serde(with = "klenba_protocol::codec::hex")]
+    namespace: NamespaceId,
+    #[serde(with = "klenba_protocol::codec::hex")]
+    owner: UserId,
+}
+
+#[derive(Deserialize)]
+struct NewMount {
+    #[serde(with = "klenba_protocol::codec::hex")]
+    user: UserId,
+    #[serde(with = "klenba_protocol::codec::hex")]
+    namespace: NamespaceId,
+    path: String,
+}
+
+/// `POST __namespace {namespace, owner}`: a namespace owned by `owner`, as a shared
+/// folder would be. Shared folders are not a feature yet, so only tests make them.
+pub async fn add_namespace(store: &DoAccountStore, body: &[u8]) -> Result<Response> {
+    let added = async {
+        let new: NewNamespace = serde_json::from_slice(body).map_err(internal)?;
+        let mut tx = store.write_accounts().await?;
+        tx.insert_namespace(new.namespace, new.owner).await?;
+        tx.commit().await?;
+        ApiResult::Ok(())
+    };
+    answer(added.await)
+}
+
+/// `POST __mount {user, namespace, path}`: `namespace` mounted for `user` at `path`.
+pub async fn add_mount(store: &DoAccountStore, body: &[u8]) -> Result<Response> {
+    let added = async {
+        let new: NewMount = serde_json::from_slice(body).map_err(internal)?;
+        let mut tx = store.write_accounts().await?;
+        tx.insert_mount(new.user, new.namespace, &new.path).await?;
+        tx.commit().await?;
+        ApiResult::Ok(())
+    };
+    answer(added.await)
+}

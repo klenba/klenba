@@ -7,20 +7,29 @@
 //! other requests in flight. Nothing here panics; every error is an `ErrorBody`.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::time::Duration;
 
-use klenba_core::NamespaceId;
-use klenba_protocol::limits::MAX_JSON_BODY;
+use klenba_core::{ChunkId, NamespaceId, envelope};
+use klenba_protocol::limits::{MAX_CHUNK_BODY, MAX_JSON_BODY, WAIT_DEFAULT_SECS, WAIT_MAX_SECS};
 use klenba_protocol::*;
 use klenba_rules::accounts::sha256;
 use klenba_rules::error::{ApiError, ApiResult};
+use klenba_rules::namespace::RecordOutcome;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
-use worker::{Env, Method, Request, Response};
+use worker::{Date, Delay, Env, Method, Request, Response, console_warn};
 
 use crate::accounts::Session;
+use crate::body::Body;
+use crate::r2::Chunks;
+use crate::routes::Quota;
 use crate::stubs::{AccountsStub, NamespaceStub, namespace_id};
 use crate::wire::internal;
+
+/// How often `wait` checks whether a namespace has moved past its cursor: a change
+/// reaches the other devices within about this long.
+pub const WAIT_CHECK: Duration = Duration::from_secs(10);
 
 /// The secret holding the admin token. Without it, the admin routes are not there.
 pub const ADMIN_TOKEN: &str = "KLENBA_ADMIN_TOKEN";
@@ -44,6 +53,9 @@ pub enum Route<'a> {
     Changes(&'a str),
     Revisions(&'a str),
     Commit(&'a str),
+    Upload(&'a str, &'a str),
+    Download(&'a str, &'a str),
+    Wait,
     AdminInvite,
     AdminUsers,
     AdminDisabled(&'a str),
@@ -52,6 +64,12 @@ pub enum Route<'a> {
 }
 
 impl Route<'_> {
+    /// Whether the route streams the request's body on, rather than having it read whole
+    /// first: an upload's goes into R2, so the Worker never holds up to 8 MiB at once.
+    pub fn streams_body(&self) -> bool {
+        matches!(self, Route::Upload(..))
+    }
+
     fn is_admin(&self) -> bool {
         matches!(
             self,
@@ -80,6 +98,9 @@ pub fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (Method::Get, ["v1", "namespaces", ns, "changes"]) => Route::Changes(ns),
         (Method::Get, ["v1", "namespaces", ns, "revisions"]) => Route::Revisions(ns),
         (Method::Post, ["v1", "namespaces", ns, "commit"]) => Route::Commit(ns),
+        (Method::Put, ["v1", "namespaces", ns, "chunks", id]) => Route::Upload(ns, id),
+        (Method::Get, ["v1", "namespaces", ns, "chunks", id]) => Route::Download(ns, id),
+        (Method::Post, ["v1", "wait"]) => Route::Wait,
         (Method::Post, ["v1", "admin", "invites"]) => Route::AdminInvite,
         (Method::Get, ["v1", "admin", "users"]) => Route::AdminUsers,
         (Method::Put, ["v1", "admin", "users", name, "disabled"]) => Route::AdminDisabled(name),
@@ -138,7 +159,7 @@ pub struct Front<'a> {
     pub env: &'a Env,
     pub req: &'a Request,
     pub path: &'a str,
-    pub body: &'a [u8],
+    pub body: &'a Body,
     pub accounts: &'a str,
     pub now: i64,
 }
@@ -236,6 +257,47 @@ impl Front<'_> {
                 let ns = self.namespace(&session, ns)?;
                 json(&ns.commit(session.device, now, request.ops).await?)
             }
+            Route::Upload(ns, id) => {
+                let session = self.signed_in(&accounts).await?;
+                // Turned away unread: harmless when the Worker answers, as opposed to an object.
+                if self.content_length()? > MAX_CHUNK_BODY as u64 {
+                    return Err(ApiError::new(ErrorCode::TooLarge, "chunk body too large"));
+                }
+                let stub = self.namespace(&session, ns)?;
+                self.upload(&accounts, &stub, namespace_id(ns)?, chunk_id(id)?)
+                    .await
+            }
+            Route::Download(ns, id) => {
+                let session = self.signed_in(&accounts).await?;
+                let stub = self.namespace(&session, ns)?;
+                let (ns, id) = (namespace_id(ns)?, chunk_id(id)?);
+                let name = stub.chunk_name(id).await?;
+                let chunks = Chunks::new(self.env).map_err(internal)?;
+                let Some(bytes) = chunks.get(ns, id, &name).await.map_err(internal)? else {
+                    let missing = format!("chunk {id} in namespace {ns} has a row but no bytes");
+                    return Err(internal(missing));
+                };
+                let mut response = Response::from_body(bytes).map_err(internal)?;
+                response
+                    .headers_mut()
+                    .set("Content-Type", "application/octet-stream")
+                    .map_err(internal)?;
+                Ok(response)
+            }
+            Route::Wait => {
+                let session = self.signed_in(&accounts).await?;
+                let request: WaitRequest = self.json()?;
+                if request
+                    .cursors
+                    .keys()
+                    .any(|ns| !session.mounts.contains(ns))
+                {
+                    return Err(ApiError::forbidden(
+                        "that namespace is not mounted for this user",
+                    ));
+                }
+                json(&self.wait(&request).await?)
+            }
             Route::AdminInvite => {
                 let request: AdminInviteRequest = self.json()?;
                 json(&accounts.admin_invite(request.username, now).await?)
@@ -275,6 +337,105 @@ impl Front<'_> {
         }
     }
 
+    /// Stores an uploaded chunk's bytes, streaming the body into R2, and records them in
+    /// the namespace against its owner's quota, as the home server's `chunks::upload`
+    /// does. Storing a chunk that is already stored changes nothing. Bytes that are not
+    /// an envelope are deleted again, and answered 400.
+    async fn upload(
+        &self,
+        accounts: &AccountsStub,
+        stub: &NamespaceStub,
+        ns: NamespaceId,
+        id: ChunkId,
+    ) -> ApiResult<Response> {
+        if stub.missing(vec![id]).await?.missing.is_empty() {
+            return no_content(); // Write-once: already stored.
+        }
+        let chunks = Chunks::new(self.env).map_err(internal)?;
+        let body = self.req.inner().body();
+        let (name, size) = chunks.put_stream(ns, id, body).await.map_err(internal)?;
+        let recorded = async {
+            // The envelope's header is at its start, and its length check needs no more
+            // than the overhead: read back that much of what was stored.
+            let head = chunks.prefix(ns, id, &name, envelope::OVERHEAD as u64, size);
+            envelope::parse_header(&head.await.map_err(internal)?)
+                .map_err(|e| ApiError::malformed(format!("not a chunk envelope: {e}")))?;
+            let quota = self.quota_for(accounts, ns).await?;
+            stub.record(id, size, &name, self.now, quota).await
+        }
+        .await;
+        if !matches!(recorded, Ok(RecordOutcome::Recorded)) {
+            // Not needed after all. A failed delete is left to the sweep.
+            if let Err(e) = chunks.delete(ns, id, &name).await {
+                console_warn!(
+                    "could not remove chunk {id}'s unrecorded bytes ({e}); the sweep will"
+                );
+            }
+        }
+        match recorded? {
+            RecordOutcome::Recorded | RecordOutcome::AlreadyStored => no_content(),
+            RecordOutcome::OverQuota => Err(ApiError::new(
+                ErrorCode::OverQuota,
+                "this upload would exceed the storage quota",
+            )),
+        }
+    }
+
+    /// Answers at once with the namespaces already past their cursors; otherwise checks
+    /// again every [`WAIT_CHECK`] until one is, or the timeout passes. The Worker is not
+    /// billed while it sleeps, as an object holding the request would be.
+    async fn wait(&self, request: &WaitRequest) -> ApiResult<WaitResponse> {
+        if request.cursors.is_empty() {
+            return Err(ApiError::malformed("give at least one namespace cursor"));
+        }
+        let timeout = request
+            .timeout_s
+            .unwrap_or(WAIT_DEFAULT_SECS)
+            .min(WAIT_MAX_SECS);
+        let deadline = Date::now().as_millis() + timeout * 1000;
+        loop {
+            let mut changed = Vec::new();
+            for (&ns, &cursor) in &request.cursors {
+                if NamespaceStub::new(self.env, ns)?.seq().await? > cursor {
+                    changed.push(ns);
+                }
+            }
+            let left = deadline.saturating_sub(Date::now().as_millis());
+            if !changed.is_empty() || left == 0 {
+                return Ok(WaitResponse { changed });
+            }
+            Delay::from(WAIT_CHECK.min(Duration::from_millis(left))).await;
+        }
+    }
+
+    /// The quota an upload to `ns` counts against: its owner's, with the usage of the
+    /// owner's other namespaces. None when the owner has no quota.
+    async fn quota_for(
+        &self,
+        accounts: &AccountsStub,
+        ns: NamespaceId,
+    ) -> ApiResult<Option<Quota>> {
+        let Some(owner) = accounts.namespace_quota(ns).await? else {
+            return Ok(None);
+        };
+        let mut used_elsewhere = 0;
+        for other in owner.other_namespaces {
+            used_elsewhere += NamespaceStub::new(self.env, other)?.usage().await?;
+        }
+        Ok(Some(Quota {
+            quota: owner.quota,
+            used_elsewhere,
+        }))
+    }
+
+    /// The body's length from `Content-Length`, which an upload must give: R2 stores a
+    /// stream only when it knows its length.
+    fn content_length(&self) -> ApiResult<u64> {
+        header(self.req, "Content-Length")
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| ApiError::malformed("an upload needs a Content-Length"))
+    }
+
     /// The body as JSON of type `T`: 413 when it is too large, and 400 for anything else,
     /// as the home server answers.
     fn json<T: DeserializeOwned>(&self) -> ApiResult<T> {
@@ -287,7 +448,7 @@ impl Front<'_> {
                 "Expected request with `Content-Type: application/json`",
             ));
         }
-        serde_json::from_slice(self.body).map_err(|e| {
+        serde_json::from_slice(&self.body.to_vec()).map_err(|e| {
             ApiError::malformed(format!(
                 "Failed to deserialize the JSON body into the target type: {e}"
             ))
@@ -327,6 +488,11 @@ impl Front<'_> {
         }
         Ok((since, limit))
     }
+}
+
+/// A chunk ID the front door could not read is simply not found.
+fn chunk_id(text: &str) -> ApiResult<ChunkId> {
+    ChunkId::from_hex(text).ok_or_else(ApiError::not_found)
 }
 
 fn json<T: Serialize>(value: &T) -> ApiResult<Response> {

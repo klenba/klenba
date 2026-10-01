@@ -7,14 +7,16 @@ use std::net::IpAddr;
 
 use klenba_core::{ChunkId, NamespaceId, UserId};
 use klenba_protocol::*;
+use klenba_rules::blob::BlobName;
 use klenba_rules::error::{ApiError, ApiResult};
+use klenba_rules::namespace::RecordOutcome;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use worker::wasm_bindgen::JsValue;
 use worker::{Env, Method, Request, RequestInit, Stub};
 
-use crate::accounts::{AccountsCall, ListedUser, Session};
-use crate::routes::CommitCall;
+use crate::accounts::{AccountsCall, ListedUser, QuotaInfo, Session};
+use crate::routes::{CommitCall, Quota, RecordCall, Recorded};
 use crate::wire::{internal, read_answer};
 
 /// Sends `body` (if any) to `url` on the object, and reads its answer.
@@ -111,6 +113,10 @@ impl AccountsStub {
         ids.iter()
             .map(|id| NamespaceId::from_hex(id).ok_or_else(|| internal("a malformed namespace ID")))
             .collect()
+    }
+
+    pub async fn namespace_quota(&self, namespace: NamespaceId) -> ApiResult<Option<QuotaInfo>> {
+        self.call(&AccountsCall::NamespaceQuota { namespace }).await
     }
 
     pub async fn account(&self, user: UserId, usage_bytes: u64) -> ApiResult<AccountResponse> {
@@ -235,6 +241,37 @@ impl NamespaceStub {
 
     pub async fn missing(&self, ids: Vec<ChunkId>) -> ApiResult<MissingChunksResponse> {
         self.post("missing", &MissingChunksRequest { ids }).await
+    }
+
+    /// The name a stored chunk's bytes are under: 404 if it is not stored.
+    pub async fn chunk_name(&self, id: ChunkId) -> ApiResult<BlobName> {
+        let name: Option<String> = self.get(&format!("chunk/{}", id.to_hex())).await?;
+        Ok(BlobName::from_db(name))
+    }
+
+    /// Records a chunk whose bytes are stored under `name`, against `quota` if any.
+    pub async fn record(
+        &self,
+        id: ChunkId,
+        size: u64,
+        name: &BlobName,
+        now: i64,
+        quota: Option<Quota>,
+    ) -> ApiResult<RecordOutcome> {
+        let call = RecordCall {
+            id,
+            size,
+            name: name.as_db().map(str::to_owned),
+            now,
+            quota,
+        };
+        let Recorded { outcome } = self.post("record", &call).await?;
+        match outcome.as_str() {
+            "recorded" => Ok(RecordOutcome::Recorded),
+            "already_stored" => Ok(RecordOutcome::AlreadyStored),
+            "over_quota" => Ok(RecordOutcome::OverQuota),
+            other => Err(internal(format!("an unknown record outcome: {other}"))),
+        }
     }
 
     pub async fn usage(&self) -> ApiResult<u64> {

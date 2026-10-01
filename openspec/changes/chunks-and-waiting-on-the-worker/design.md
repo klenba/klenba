@@ -42,9 +42,10 @@
 ### D1. Chunk bytes go between the Worker and R2, never through an object
 
 ```text
- PUT  .../chunks/<id> --> sign in, mounted? --> size, envelope
-        --> namespace object: missing? -- no --> 204
-        --> R2 put chunks/<ns>/<id>.<new suffix>
+ PUT  .../chunks/<id> --> sign in, Content-Length too large? --> mounted?
+        --> namespace object: missing? -- no --> 204 (body unread)
+        --> R2 put chunks/<ns>/<id>.<new suffix>, the request's stream as it is
+        --> read back the first 58 bytes: an envelope? -- no --> R2 delete, 400
         --> Accounts object: owner's quota --> namespace objects: usage elsewhere
         --> namespace object: record --> recorded: 204
                                      --> already stored: R2 delete, 204
@@ -56,8 +57,14 @@
 - **The same flow, statuses and errors as `chunks::upload` and `chunks::download`.** An upload's error after storing the bytes deletes them, and a failed delete is only logged, since the sweep removes leftovers.
 - **The key comes from one function.** `chunks/<namespace>/<file name>` moves from the server's S3 store to `klenba_rules::blob`, where both stores use it.
 - **R2 is called directly, through a small `r2` module in the Worker, not through `BlobStore`.** Its types are not `Send`. Also, nothing that touches bytes may run inside a call (D2), so the trait would buy nothing.
-- **The upload body is read whole before anything else, as every body is.** At most `MAX_CHUNK_BODY`, about 8 MiB, against the Worker's 128 MB. The bytes never go into an object. Change 2 found that an object answering before it has read a streamed body fails that request.
-- **A download streams R2's body to the client unread.** A record whose bytes are missing is a 500, logged, as on the home server.
+- **An upload's body streams into R2, and the Worker never holds it.** (Changed while building; the plan was to read it whole first, as every other body is.)
+  - R2 takes the incoming request's own stream. The request's `Content-Length` gives the length R2 needs, so an upload without one is 400. One over `MAX_CHUNK_BODY` is 413, turned away unread. That is harmless when the Worker answers, unlike when an object does.
+  - The envelope's header is then read back from what was stored: its first 58 bytes. Bytes that are not an envelope are deleted, and answered 400, so nothing is recorded.
+  - **Why:** an instance has 128 MB, and a client uploads up to 8 chunks of up to 8 MiB at once. While the suite ran concurrent uploads with bodies held whole, workerd stopped the instance. At first that took dozens of requests with it. With the bodies in JavaScript's memory rather than copied into WebAssembly's, it still failed about one run in four. Streamed, it passed every time.
+  - **One difference from the home server:** an upload of a chunk already stored is answered 204 before its envelope is checked. The home server checks the envelope first.
+  - Every other body is still read whole first, and kept in JavaScript's memory, never copied into WebAssembly's, which only grows. A JSON body is copied in only when parsed.
+  - The bytes never go into an object. Change 2 found that an object answering before it has read a streamed body fails that request.
+- **A download hands R2's body to the response unread,** so its bytes never pass through the Worker either. A record whose bytes are missing is a 500, logged, as on the home server.
 - **The quota needs a new Accounts call,** returning the namespace's owner's quota and other namespaces (`accounts::namespace_quota`), or none.
 - **The namespace object no longer keeps chunk bytes.** Its `Namespace` gets a blob store that refuses every use, so any rule that still reached for bytes would fail loudly.
 
@@ -125,7 +132,7 @@
 
 - **[`wrangler dev`'s proxy drops requests under load]** (change 2's risk) → The suite's uploads send multi-megabyte bodies, which made the proxy drop connections on CI before. If the suite fails that way, the harness should run the Worker under Miniflare directly, with no proxy in between, rather than resend more.
 - **[A change reaches other devices up to about 10 seconds later than at home]** → Accepted while exploring: nobody needs it faster.
-- **[An 8 MiB body held whole in the Worker's 128 MB]** → A Worker instance may serve several uploads at once. A handful fit easily. Clients upload a few chunks at a time.
+- **[Uploads and the Worker's 128 MB]** → Answered by streaming them (D1). A body held whole, 8 at a time from one client, made workerd stop the instance under test.
 - **[Two servers on one bucket]** (for change 4) → The home server's daily sweep deletes bytes its own database does not record, so once the Worker takes uploads it would delete theirs after a day. Change 4 must stop the home server, or at least its sweep, when the Worker goes live.
 - **[An alarm that keeps failing]** → Cloudflare stops retrying after a few attempts. The next upload arms it again, and leftovers wait until then, which is harmless.
 

@@ -33,13 +33,13 @@
   - a namespace object whose `Namespace` refuses every use of bytes.
 
   Verify the crate builds natively and for wasm32 with no warnings, and every existing workerd test still passes.
-- [ ] 3.2 Add the Accounts call for a namespace owner's quota, and the chunk upload and download routes (D1), with the same statuses as the home server. Verified by 3.5.
+- [x] 3.2 Add the Accounts call for a namespace owner's quota, and the chunk upload and download routes (D1), with the same statuses as the home server. Verified by 3.5.
 - [ ] 3.3 Add the namespace object's alarm (D3), its test-only routes (`__alarm`, `__leftover`, `__alarm_time`), and the workerd tests of D6. Verify each passes:
   - an upload arms the alarm about 25 hours ahead;
   - run 2 days later, it removes an uncommitted chunk and a leftover, and keeps a committed chunk;
   - with no recent upload, it does not set itself again.
-- [ ] 3.4 Add `wait` at the front door (D4): at once if any namespace is past its cursor, then every 10 seconds until the timeout, capped at 90. Verified by 3.5.
-- [ ] 3.5 Add the test-only route for namespaces and mounts on the instance's Accounts object, and the hooks in the Worker's `Backend`. Verify all 29 suite cases pass against the Worker under `wrangler dev`, three times in a row locally.
+- [x] 3.4 Add `wait` at the front door (D4): at once if any namespace is past its cursor, then every 10 seconds until the timeout, capped at 90. Verified by 3.5.
+- [x] 3.5 Add the test-only route for namespaces and mounts on the instance's Accounts object, and the hooks in the Worker's `Backend`. Verify all 29 suite cases pass against the Worker under `wrangler dev`, three times in a row locally.
 
 ## 4. End to end
 

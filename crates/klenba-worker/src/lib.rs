@@ -17,6 +17,7 @@
 
 pub mod account_store;
 pub mod accounts;
+pub mod body;
 pub mod call;
 pub mod cleanup;
 #[cfg(feature = "conformance")]
@@ -97,18 +98,25 @@ pub fn target(path: &str) -> Target<'_> {
 }
 
 #[event(fetch)]
-async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    // The body is read whole before anything else: an answer sent while the client is
-    // still sending makes workerd reset the Worker, failing requests in flight.
-    let body = match req.bytes().await {
-        Ok(body) => body,
-        Err(e) => {
-            let unread = format!("the request body could not be read: {e}");
-            return wire::error(ApiError::malformed(unread));
+async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    // Every body is read whole before anything else, except an upload's, which streams
+    // into R2 without the Worker holding it (`front`).
+    let path = req.path();
+    let target = target(&path);
+    let streamed = matches!(&target, Target::Front { path, .. }
+        if front::route(&req.method(), path).streams_body());
+    let body = if streamed {
+        body::Body::empty()
+    } else {
+        match body::Body::read(&req).await {
+            Ok(body) => body,
+            Err(e) => {
+                let unread = format!("the request body could not be read: {e}");
+                return wire::error(ApiError::malformed(unread));
+            }
         }
     };
-    let path = req.path();
-    match target(&path) {
+    match target {
         Target::Front { instance, path } => {
             let (accounts, now) = match instance {
                 None => (ACCOUNTS.to_owned(), now()),
@@ -170,12 +178,12 @@ pub fn now() -> i64 {
 
 /// Sends the request, its body already read, on to an object.
 #[cfg(feature = "conformance")]
-async fn forward(stub: Stub, req: &Request, body: &[u8]) -> Result<Response> {
+async fn forward(stub: Stub, req: &Request, body: &body::Body) -> Result<Response> {
     let mut init = RequestInit::new();
     init.with_method(req.method())
         .with_headers(req.headers().clone());
     if !body.is_empty() {
-        init.with_body(Some(js_sys::Uint8Array::from(body).into()));
+        init.with_body(Some(body.js().into()));
     }
     stub.fetch_with_request(Request::new_with_init(req.url()?.as_str(), &init)?)
         .await

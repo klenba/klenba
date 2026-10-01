@@ -63,6 +63,12 @@ pub enum AccountsCall {
         #[serde(with = "hex")]
         user: UserId,
     },
+    /// The quota an upload to `namespace` counts against: a [`QuotaInfo`], or `null`
+    /// when its owner has none. 404 for a namespace nobody owns.
+    NamespaceQuota {
+        #[serde(with = "hex")]
+        namespace: NamespaceId,
+    },
     Account {
         #[serde(with = "hex")]
         user: UserId,
@@ -121,6 +127,14 @@ pub struct Session {
     pub mounts: Vec<NamespaceId>,
 }
 
+/// The owner's quota, and the owner's other namespaces, whose usage counts against it.
+#[derive(Serialize, Deserialize)]
+pub struct QuotaInfo {
+    pub quota: u64,
+    #[serde(with = "hex_vec")]
+    pub other_namespaces: Vec<NamespaceId>,
+}
+
 /// A user in the admin listing, with the namespaces whose usage adds up to theirs.
 #[derive(Serialize, Deserialize)]
 pub struct ListedUser {
@@ -165,6 +179,12 @@ impl DurableObject for AccountsObject {
                     return conformance::accounts_rollback(&self.state, &self.store, how).await;
                 }
                 ["__test", _, "__invites"] => return conformance::invites(&self.store),
+                ["__test", _, "__namespace"] => {
+                    return conformance::add_namespace(&self.store, &body).await;
+                }
+                ["__test", _, "__mount"] => {
+                    return conformance::add_mount(&self.store, &body).await;
+                }
                 ["__test", _, "__clock"] => {
                     return conformance::clock(&self.store, req.method(), &body);
                 }
@@ -231,6 +251,13 @@ impl AccountsObject {
             AccountsCall::OwnedNamespaces { user: id } => run!({
                 let owned = accounts::owned_namespaces(&s, id).await?;
                 Ok(owned.iter().map(NamespaceId::to_hex).collect::<Vec<_>>())
+            }),
+            AccountsCall::NamespaceQuota { namespace } => run!({
+                let owner = accounts::namespace_quota(&s, namespace).await?;
+                Ok(owner.map(|o| QuotaInfo {
+                    quota: o.quota,
+                    other_namespaces: o.other_namespaces,
+                }))
             }),
             AccountsCall::Account {
                 user: id,
