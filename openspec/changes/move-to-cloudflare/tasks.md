@@ -68,4 +68,7 @@
   Results, 2026-10-02:
   1. The owner deployed with `api.klenba.app` as a custom domain (`klenba.app` is in the same Cloudflare account). `/v1/health` answered `{"status":"ok"}` there at once, and the admin routes 401 without the token. The `workers.dev` address answers 404.
      Built `klenba-server:export` from the home server's checkout at `0699ecc`; its `admin --help` lists `export`. The container still runs `klenba-server:latest`. Installed the new client on the owner's computer; `klenba admin` is there, and `klenba status` still answers from the home server.
+  2. Stopped the home server, at 07:56 ACST. Docker had to kill it after 10 seconds (exit 137): the server stops only on Ctrl-C, not on SIGTERM. A follow-up, not part of the move.
+  3. Exported in a one-off `klenba-server:export` container on the volume, with its settings and secret files: 1 user, 1 device and 1 namespace (162 entries, 176 revisions, 588 chunks). Copied to the owner's computer, readable only by them, and removed from the volume.
+  4. The owner ran `klenba admin import` into `https://api.klenba.app`. Accounts and the one namespace were imported, and the report agreed: 1 user, 1 invite and 1 device; sequence value 176, 1.2 GiB, 162 entries, 176 revisions and 588 chunks. The file was then deleted.
 - [ ] 7.4 When the owner is satisfied, retire the home server (D7): remove the container, keep the volume and its backups, remove the proxy host. Record the date here.
