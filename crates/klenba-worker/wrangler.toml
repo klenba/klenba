@@ -22,11 +22,9 @@ name = "ACCOUNTS"
 class_name = "AccountsObject"
 
 # Chunk bytes, in the home server's bucket and under its keys, so the move copies none.
-# The deploy names that bucket here (docs/server.md); until then this one does not
-# exist, so nothing can be deployed against it.
 [[r2_buckets]]
 binding = "CHUNKS"
-bucket_name = "klenba-chunks-not-yet-chosen"
+bucket_name = "klenba-local"
 
 # The admin token is a secret, never written here: `npx wrangler secret put
 # KLENBA_ADMIN_TOKEN`. Without it, the admin routes are not there.
