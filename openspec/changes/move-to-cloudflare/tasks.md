@@ -42,6 +42,12 @@
 ## 7. With the owner
 
 - [ ] 7.1 The test deployment (D6): create the `klenba-test` bucket, deploy `cloudtest`, and run the shared suite, the Worker's tests and the failing case against it. Record the results here, then delete the deployment and the bucket.
+
+  Results, 2026-10-02, at `klenba-cloudtest.wellstocked.workers.dev` from Adelaide (edge `ADL`):
+  - The first run failed one case, `an_interrupted_upload_stores_nothing`. It wrote its half upload to a raw TCP socket, which cannot reach an HTTPS address. It now stops the upload through reqwest, with a body that fails halfway, and passes on the home server, under Miniflare and on Cloudflare.
+  - Then all passed: admin 2, api 29 (the shared suite), import 2, workerd 17.
+  - The failing case passed, run last and on its own, and the Worker answered normally afterwards.
+  - Placement: a call to an object adds about 10 to 25 ms to a request that reaches none. Objects in North America would add about 150 ms or more, so they are in Oceania.
 - [ ] 7.2 Deploy the production Worker (D5): log in, name the home server's bucket, set the admin token as a secret, deploy. Verify `/v1/health` answers at its `workers.dev` address.
 - [ ] 7.3 The switch (D7):
   1. stop the home server;

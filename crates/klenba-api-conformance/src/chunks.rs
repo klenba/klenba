@@ -6,9 +6,8 @@ use std::time::Duration;
 use klenba_core::{ChunkId, NamespaceId};
 use klenba_protocol::limits::MAX_CHUNK_BODY;
 use klenba_protocol::*;
-use tokio::io::AsyncWriteExt;
 
-use crate::{Backend, host_and_prefix, pseudo_random, status};
+use crate::{Backend, pseudo_random, status};
 
 pub async fn upload_resume_download_and_write_once<B: Backend>(server: B) {
     let bob = server.signup("bob", "pw").await;
@@ -111,21 +110,23 @@ pub async fn bad_uploads_are_refused_and_store_nothing<B: Backend>(server: B) {
 pub async fn an_interrupted_upload_stores_nothing<B: Backend>(server: B) {
     let bob = server.signup("bob", "pw").await;
     let (id, envelope) = bob.encrypt_file(&pseudo_random(100_000, 2)).remove(0);
-    let (address, prefix) = host_and_prefix(&server.url());
-    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-    let head = format!(
-        "PUT {prefix}/v1/namespaces/{}/chunks/{id} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\n\
-         Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
-        bob.namespace_id,
-        bob.session.device_token,
-        envelope.len()
+    // The whole envelope's length, half its bytes, then the connection fails: a client
+    // that went away mid-upload.
+    let half = envelope[..envelope.len() / 2].to_vec();
+    let body = futures::stream::iter([Ok(half), Err(std::io::Error::other("gone away"))]);
+    let url = format!(
+        "{}/v1/namespaces/{}/chunks/{id}",
+        server.url(),
+        bob.namespace_id
     );
-    stream.write_all(head.as_bytes()).await.unwrap();
-    stream
-        .write_all(&envelope[..envelope.len() / 2])
-        .await
-        .unwrap();
-    drop(stream);
+    let _unfinished = reqwest::Client::new()
+        .put(url)
+        .bearer_auth(&bob.session.device_token)
+        .header("Content-Type", "application/octet-stream")
+        .header("Content-Length", envelope.len())
+        .body(reqwest::Body::wrap_stream(body))
+        .send()
+        .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         bob.client

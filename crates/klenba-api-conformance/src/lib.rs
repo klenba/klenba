@@ -186,16 +186,6 @@ pub fn file_op(entry: EntryId, name: u8, chunks: &[(ChunkId, Vec<u8>)]) -> Op {
     }
 }
 
-/// A server URL's `host:port`, and its path prefix (empty for none), for a test that
-/// writes HTTP by hand.
-pub fn host_and_prefix(url: &str) -> (String, String) {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    match rest.split_once('/') {
-        Some((host, path)) => (host.to_owned(), format!("/{}", path.trim_end_matches('/'))),
-        None => (rest.to_owned(), String::new()),
-    }
-}
-
 /// The HTTP status of an API error.
 pub fn status(e: &ApiError) -> u16 {
     e.status().expect("an HTTP error status")
