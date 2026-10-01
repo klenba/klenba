@@ -56,11 +56,12 @@
   - Deployed `klenba` at `https://klenba.wellstocked.workers.dev`. For about 15 seconds it answered Cloudflare's `error code: 1042` while the new address spread. Then `/v1/health` answered `{"status":"ok"}`. The test routes are not there.
   - The owner set `KLENBA_ADMIN_TOKEN`, kept in their password manager. The admin routes answer 401 with no token, and with a wrong one.
 - [ ] 7.3 The switch (D7):
-  1. stop the home server;
-  2. export;
-  3. `klenba admin import` into the Worker, with the report agreeing;
-  4. attach the custom domain, and turn `workers.dev` off;
-  5. check `klenba status`, then one small edit synced and seen in `klenba history`.
+  1. before it: attach `api.klenba.app`, with `workers.dev` off, and check `/v1/health` there; build `klenba-server:export` from the home server's checkout; update the owner's client;
+  2. stop the home server;
+  3. export;
+  4. `klenba admin import` into `https://api.klenba.app`, with the report agreeing;
+  5. on the owner's computer: `klenba logout --force`, `klenba login https://api.klenba.app yuritomanek`, a sync, `klenba start`, and the imported copy of this device revoked;
+  6. check `klenba status`, then one small edit synced and seen in `klenba history`.
 
   Record each result here.
 - [ ] 7.4 When the owner is satisfied, retire the home server (D7): remove the container, keep the volume and its backups, remove the proxy host. Record the date here.

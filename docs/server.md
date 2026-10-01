@@ -326,7 +326,7 @@ Every command below runs in `crates/klenba-worker`.
 5. Give it your domain, whose DNS Cloudflare must already serve. In `wrangler.toml`,
    uncomment `routes` with your domain, set `workers_dev = false`, and deploy again.
    Cloudflare makes the domain's DNS record and certificate. When you are moving a home
-   server in, this is a step of the switch below, not now.
+   server in at its own address, this is a step of the switch below, not now.
 
 The Durable Objects are created in Oceania (`LOCATION` in `src/stubs.rs`). Elsewhere,
 change it before the first deploy: an object stays where it was first created.
@@ -428,6 +428,30 @@ If something is wrong, go back while you can:
 
 The way back is for the first days only. Anything written to the Worker since the
 switch is not on the home server.
+
+### To a new address
+
+The Worker can take a new address instead, such as `api.example.org`, while the home
+server keeps its own. Then nothing in DNS moves, but each computer signs in again at
+the switch, because its settings and keys are named after its server's address.
+
+- Give the Worker its domain straight away: step 5 of [Deploy](#deploy). Nothing at home
+  uses the new name.
+- In step 3, import at the new address.
+- Instead of steps 4 and 5, on each computer:
+
+  ```sh
+  klenba logout --force
+  klenba login https://api.example.org <username>
+  klenba sync
+  klenba start
+  ```
+
+  The account is the imported one, with the same password and recovery key. The first
+  sync merges the folder with the Worker, and uploads only what the Worker lacks. The
+  computer's old sign-in came over with the account, and still shows in `klenba
+  devices`: revoke it there.
+- To go back, start the home server, and sign each computer in at its old address again.
 
 Once everything has worked for a few days, retire the home server. Remove its
 container (`docker rm klenba`) and its reverse proxy's site. Keep its volume, and its

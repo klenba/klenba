@@ -4,11 +4,9 @@
 name = "klenba"
 main = "build/worker/shim.mjs"
 compatibility_date = "2025-09-01"
-# Reachable at its workers.dev address for the import, until the switch gives it
-# klenba.abeautifulplace.dev as a custom domain and turns this off.
-workers_dev = true
-# The domain, from the switch on (docs/server.md): uncomment this, with workers_dev = false.
-# routes = [{ pattern = "klenba.abeautifulplace.dev", custom_domain = true }]
+# Reachable only at its own domain: the home server keeps klenba.abeautifulplace.dev.
+workers_dev = false
+routes = [{ pattern = "api.klenba.app", custom_domain = true }]
 
 [build]
 command = "worker-build --release"
