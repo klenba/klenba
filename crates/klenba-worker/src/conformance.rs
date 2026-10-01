@@ -9,11 +9,14 @@ use klenba_rules::error::{ApiError, ApiResult};
 use klenba_rules::store::{
     AccountStore, AccountTx, EntryRow, InviteRow, NamespaceStore, NamespaceTx,
 };
-use worker::{Response, Result, State};
+use serde::Deserialize;
+use worker::{Env, Method, Response, Result, State};
 
 use crate::account_store::DoAccountStore;
 use crate::call::in_call;
 use crate::storage::DoStore;
+use crate::stubs::AccountsStub;
+use crate::wire::internal;
 
 /// The object is the namespace, so a case's one namespace is whichever ID it asks for.
 impl FreshNamespace for DoStore {
@@ -24,6 +27,7 @@ impl FreshNamespace for DoStore {
 
 /// Runs the namespace case `name` against this object's storage: 200 when it passes. A
 /// failing case panics, which fails the request, and the panic hook logs why.
+#[allow(clippy::panic)]
 pub async fn run_case(store: DoStore, name: &str) -> Result<Response> {
     macro_rules! cases {
         ($($case:ident),* $(,)?) => {
@@ -196,5 +200,57 @@ async fn write_invite_then(store: DoAccountStore, then: Then) -> ApiResult<()> {
             tx.commit().await?;
             Err(ApiError::internal())
         }
+    }
+}
+
+// ---- Test instances --------------------------------------------------------------------
+
+/// The Accounts object of the test instance `instance`: each test has its own users, and
+/// its own failed sign-ins, although every test comes from the same address.
+pub fn accounts_name(instance: &str) -> String {
+    format!("accounts/{instance}")
+}
+
+/// The Accounts object a test instance's requests use, and the time on its clock.
+pub async fn instance(env: &Env, instance: &str) -> ApiResult<(String, i64)> {
+    let name = accounts_name(instance);
+    let now = AccountsStub::new(env, &name)?.test_clock().await?;
+    Ok((name, now))
+}
+
+#[derive(Deserialize)]
+struct Advance {
+    advance: i64,
+}
+
+/// `GET __clock`: the time on the instance's clock, which stands still from its first
+/// use until a test moves it, as the home server's test clock does. `POST __clock
+/// {advance}` moves it forward by that many seconds.
+pub fn clock(store: &DoAccountStore, method: Method, body: &[u8]) -> Result<Response> {
+    let mut tx = store.0.tx();
+    let now = (|| {
+        tx.write(
+            "CREATE TABLE IF NOT EXISTS test_clock (id INTEGER PRIMARY KEY CHECK (id = 1), \
+             now INTEGER NOT NULL)",
+            vec![],
+        )?;
+        tx.write(
+            "INSERT OR IGNORE INTO test_clock (id, now) VALUES (1, ?)",
+            vec![worker::SqlStorageValue::Integer(crate::now())],
+        )?;
+        if method == Method::Post {
+            let Advance { advance } = serde_json::from_slice(body).map_err(crate::sql::err)?;
+            tx.write(
+                "UPDATE test_clock SET now = now + ?",
+                vec![worker::SqlStorageValue::Integer(advance)],
+            )?;
+        }
+        tx.row("SELECT now FROM test_clock", vec![])?
+            .map_or(Ok(0), |r| r.int(0))
+    })();
+    tx.commit();
+    match now {
+        Ok(now) => Response::from_json(&now),
+        Err(e) => crate::wire::error(internal(e)),
     }
 }

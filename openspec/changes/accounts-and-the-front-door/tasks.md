@@ -52,7 +52,7 @@
 
 ## 4. The front door
 
-- [ ] 4.1 Add the front door's frame (D5):
+- [x] 4.1 Add the front door's frame (D5):
   - the body read first on every route and answer, including 404, 401 and 413;
   - JSON errors;
   - the client's address from `CF-Connecting-IP`;
@@ -61,9 +61,9 @@
   - clippy's `unwrap_used`, `expect_used` and `panic` lints denied outside tests.
 
   Verify clippy passes with them, and a native unit test of the router's table shows a production build has no `/ns/` or test route.
-- [ ] 4.2 Add every JSON `/v1` route through the stubs (D1, D5): health, invite lookup, signup, prelogin, login, recover, recovery bundle, account, password and recovery-key changes, devices, revoke, changes, revisions, commit and missing chunks. Verified by 4.4.
-- [ ] 4.3 Add the admin routes behind `KLENBA_ADMIN_TOKEN` (D7), with the hash comparison in constant time, and 404 when no secret is set. Verify native unit tests of the token check: right, wrong and missing tokens, and no secret.
-- [ ] 4.4 Add the test builds' instances, clock and admin token (D9), and `tests/api.rs`, which runs `api_conformance!` against the Worker under `wrangler dev`. Verify all 16 cases pass, three times in a row locally.
+- [x] 4.2 Add every JSON `/v1` route through the stubs (D1, D5): health, invite lookup, signup, prelogin, login, recover, recovery bundle, account, password and recovery-key changes, devices, revoke, changes, revisions, commit and missing chunks. Verified by 4.4.
+- [x] 4.3 Add the admin routes behind `KLENBA_ADMIN_TOKEN` (D7), with the hash comparison in constant time, and 404 when no secret is set. Verify native unit tests of the token check: right, wrong and missing tokens, and no secret.
+- [x] 4.4 Add the test builds' instances, clock and admin token (D9), and `tests/api.rs`, which runs `api_conformance!` against the Worker under `wrangler dev`. Verify all 16 cases pass, three times in a row locally.
 - [ ] 4.5 Add D10's workerd tests. Verify each passes:
   - a burst of requests turned away early, each with a body, beside good requests: every good request is answered;
   - the admin routes refuse a missing or wrong token;

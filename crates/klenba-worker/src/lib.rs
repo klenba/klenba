@@ -1,18 +1,26 @@
-//! klenba's server as a Cloudflare Worker: each namespace on its own Durable Object, with
-//! its storage on the object's SQLite, running the rules from `klenba-rules`.
+//! klenba's server as a Cloudflare Worker: the API's front door ([`front`]), one Accounts
+//! object for the whole server ([`accounts`]), and each namespace on its own Durable
+//! Object, all on their objects' SQLite and running the rules from `klenba-rules`.
 //!
-//! Not deployable yet: there is no sign-in, no accounts object, no R2 and no alarms, and
-//! the routes below are the Worker-to-object calls that the client-facing front door will
-//! compose. `wrangler dev` runs it locally, and `tests/workerd.rs` tests it there.
+//! Not deployable yet: chunk bytes and `wait` are not served, chunks have no R2 and
+//! cleanup no alarms, and nothing deploys it. `wrangler dev` runs it locally, and the
+//! tests in `tests/` test it there.
 //!
 //! The crate builds natively too, for clippy and for those tests' sake, but only runs in
-//! workerd.
+//! workerd. A panic there leaves the instance unusable and its request unanswered, so
+//! the code that serves requests neither unwraps nor panics.
+
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod account_store;
 pub mod accounts;
 pub mod call;
 #[cfg(feature = "conformance")]
 pub mod conformance;
+pub mod front;
 pub mod routes;
 pub mod sql;
 pub mod storage;
@@ -22,49 +30,187 @@ pub mod wire;
 use worker::*;
 
 use klenba_core::NamespaceId;
+use klenba_rules::error::ApiError;
 use klenba_rules::memory::MemoryBlobs;
 use klenba_rules::namespace::Namespace;
 use klenba_rules::notify::LocalNotifier;
 use sql::Sql;
 use storage::{DoStore, SCHEMA};
 
-/// Passes `/ns/<namespace id>/<call>` to that namespace's object. With the
-/// `conformance` feature, `/__conformance/namespace/<case>` and
-/// `/__conformance/accounts/<case>` run a case in a new object, and
-/// `/__test/<instance>/__<call>` goes to that test instance's Accounts object.
-#[event(fetch)]
-async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let path = req.path();
+/// The Accounts object of the deployed Worker.
+pub const ACCOUNTS: &str = "accounts";
+
+/// Where a request goes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// The front door, with the path it routes by, and the test instance whose
+    /// Accounts object to use, if any.
+    Front {
+        instance: Option<&'a str>,
+        path: &'a str,
+    },
+    /// A klenba-rules accounts case, in a new Accounts object.
+    #[cfg(feature = "conformance")]
+    NewAccounts,
+    /// A klenba-rules namespace case, in a new namespace object.
+    #[cfg(feature = "conformance")]
+    NewNamespace,
+    /// A test instance's Accounts object, for the calls only tests make.
+    #[cfg(feature = "conformance")]
+    InstanceAccounts(&'a str),
+    /// A namespace object's own calls, as change 1's tests make them.
+    #[cfg(feature = "conformance")]
+    Namespace(&'a str),
+}
+
+/// Where the request for `path` goes. Without the `conformance` feature, everything goes
+/// to the front door.
+pub fn target(path: &str) -> Target<'_> {
     #[cfg(feature = "conformance")]
     {
         if path.starts_with("/__conformance/accounts/") {
-            let stub = env.durable_object("ACCOUNTS")?.unique_id()?.get_stub()?;
-            return stub.fetch_with_request(req).await;
+            return Target::NewAccounts;
         }
         if path.starts_with("/__conformance/") {
-            let stub = env.durable_object("NAMESPACE")?.unique_id()?.get_stub()?;
-            return stub.fetch_with_request(req).await;
+            return Target::NewNamespace;
         }
-        if let ["__test", instance, call, ..] =
-            path.trim_matches('/').split('/').collect::<Vec<_>>()[..]
-            && call.starts_with("__")
-        {
-            let stub = env
-                .durable_object("ACCOUNTS")?
-                .id_from_name(&format!("accounts/{instance}"))?
-                .get_stub()?;
-            return stub.fetch_with_request(req).await;
+        if let Some(rest) = path.strip_prefix("/__test/") {
+            let (instance, rest) = rest.split_once('/').unwrap_or((rest, ""));
+            if rest.starts_with("__") {
+                return Target::InstanceAccounts(instance);
+            }
+            return Target::Front {
+                instance: Some(instance),
+                path: rest,
+            };
+        }
+        if let Some(rest) = path.strip_prefix("/ns/") {
+            return Target::Namespace(rest.split('/').next().unwrap_or_default());
         }
     }
-    let mut parts = path.trim_matches('/').split('/');
-    let (Some("ns"), Some(id)) = (parts.next(), parts.next()) else {
-        return Response::error("not found", 404);
+    Target::Front {
+        instance: None,
+        path,
+    }
+}
+
+#[event(fetch)]
+async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    // The body is read whole before anything else: an answer sent while the client is
+    // still sending makes workerd reset the Worker, failing requests in flight.
+    let body = match req.bytes().await {
+        Ok(body) => body,
+        Err(e) => {
+            let unread = format!("the request body could not be read: {e}");
+            return wire::error(ApiError::malformed(unread));
+        }
     };
-    let stub = env
-        .durable_object("NAMESPACE")?
-        .id_from_name(id)?
-        .get_stub()?;
-    stub.fetch_with_request(req).await
+    let path = req.path();
+    match target(&path) {
+        Target::Front { instance, path } => {
+            let (accounts, now) = match instance {
+                None => (ACCOUNTS.to_owned(), now()),
+                #[cfg(feature = "conformance")]
+                Some(instance) => match conformance::instance(&env, instance).await {
+                    Ok(found) => found,
+                    Err(e) => return wire::error(e),
+                },
+                #[cfg(not(feature = "conformance"))]
+                Some(_) => return wire::error(ApiError::not_found()),
+            };
+            let front = front::Front {
+                env: &env,
+                req: &req,
+                path,
+                body: &body,
+                accounts: &accounts,
+                now,
+            };
+            match front.answer().await {
+                Ok(response) => Ok(response),
+                Err(e) => wire::error(e),
+            }
+        }
+        #[cfg(feature = "conformance")]
+        Target::NewAccounts => {
+            let stub = env.durable_object("ACCOUNTS")?.unique_id()?.get_stub()?;
+            forward(stub, &req, &body).await
+        }
+        #[cfg(feature = "conformance")]
+        Target::NewNamespace => {
+            let stub = env.durable_object("NAMESPACE")?.unique_id()?.get_stub()?;
+            forward(stub, &req, &body).await
+        }
+        #[cfg(feature = "conformance")]
+        Target::InstanceAccounts(instance) => {
+            let name = conformance::accounts_name(instance);
+            let stub = env
+                .durable_object("ACCOUNTS")?
+                .id_from_name(&name)?
+                .get_stub()?;
+            forward(stub, &req, &body).await
+        }
+        #[cfg(feature = "conformance")]
+        Target::Namespace(id) => {
+            let stub = env
+                .durable_object("NAMESPACE")?
+                .id_from_name(id)?
+                .get_stub()?;
+            forward(stub, &req, &body).await
+        }
+    }
+}
+
+/// The time, in whole seconds.
+pub fn now() -> i64 {
+    (Date::now().as_millis() / 1000) as i64
+}
+
+/// Sends the request, its body already read, on to an object.
+#[cfg(feature = "conformance")]
+async fn forward(stub: Stub, req: &Request, body: &[u8]) -> Result<Response> {
+    let mut init = RequestInit::new();
+    init.with_method(req.method())
+        .with_headers(req.headers().clone());
+    if !body.is_empty() {
+        init.with_body(Some(js_sys::Uint8Array::from(body).into()));
+    }
+    stub.fetch_with_request(Request::new_with_init(req.url()?.as_str(), &init)?)
+        .await
+}
+
+/// A build without the `conformance` feature sends everything to the front door, whose
+/// routes are only `/v1`'s.
+#[cfg(all(test, not(feature = "conformance")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_production_build_has_only_the_front_door() {
+        for path in [
+            "/v1/health",
+            "/ns/000102030405060708090a0b0c0d0e0f/seq",
+            "/__conformance/namespace/tree_rules",
+            "/__conformance/accounts/reachable",
+            "/__test/x/v1/health",
+            "/__test/x/__clock",
+        ] {
+            assert_eq!(
+                target(path),
+                Target::Front {
+                    instance: None,
+                    path
+                }
+            );
+            if path != "/v1/health" {
+                assert_eq!(
+                    front::route(&Method::Get, path),
+                    front::Route::NotFound,
+                    "{path}"
+                );
+            }
+        }
+    }
 }
 
 /// One namespace: its storage, chunk bytes and waiters.

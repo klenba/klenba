@@ -165,6 +165,9 @@ impl DurableObject for AccountsObject {
                     return conformance::accounts_rollback(&self.state, &self.store, how).await;
                 }
                 ["__test", _, "__invites"] => return conformance::invites(&self.store),
+                ["__test", _, "__clock"] => {
+                    return conformance::clock(&self.store, req.method(), &body);
+                }
                 _ => {}
             }
         }

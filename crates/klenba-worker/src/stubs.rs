@@ -51,6 +51,13 @@ impl AccountsStub {
         send(&self.0, Method::Post, "https://accounts/call", Some(call)).await
     }
 
+    /// The time on this test instance's clock.
+    #[cfg(feature = "conformance")]
+    pub async fn test_clock(&self) -> ApiResult<i64> {
+        let url = "https://accounts/__test/-/__clock";
+        send(&self.0, Method::Get, url, None::<&()>).await
+    }
+
     pub async fn ping(&self) -> ApiResult<()> {
         self.call(&AccountsCall::Ping).await
     }

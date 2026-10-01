@@ -130,11 +130,12 @@ pub fn status(e: &ApiError) -> u16 {
 }
 
 /// Runs every case against a backend. `$make` is an async expression giving a fresh
-/// backend for each case.
+/// backend for each case. Attributes after it go on every test, such as `#[ignore]` for
+/// a backend that needs tools a plain `cargo test` may not have.
 #[macro_export]
 macro_rules! api_conformance {
-    ($make:expr) => {
-        $crate::__api_cases!(accounts, $make;
+    ($make:expr $(, #[$attr:meta])* $(,)?) => {
+        $crate::__api_cases!(accounts, $make, [$(#[$attr])*];
             invites_can_be_looked_up_until_used_or_expired,
             invite_usernames_are_checked,
             signup_checks_the_bundle_against_the_invite,
@@ -150,7 +151,7 @@ macro_rules! api_conformance {
             wrong_recovery_keys_and_unknown_users_look_the_same,
             recovery_bundle_guessing_is_throttled_and_disabled_users_refused,
         );
-        $crate::__api_cases!(sync, $make;
+        $crate::__api_cases!(sync, $make, [$(#[$attr])*];
             revisions_come_in_pages_of_a_thousand,
             commit_limits,
         );
@@ -160,16 +161,23 @@ macro_rules! api_conformance {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __api_cases {
-    ($suite:ident, $make:expr; $($case:ident),* $(,)?) => {
+    ($suite:ident, $make:expr, $attrs:tt; $($case:ident),* $(,)?) => {
         mod $suite {
             #[allow(unused_imports)]
             use super::*;
-            $(
-                #[tokio::test]
-                async fn $case() {
-                    $crate::$suite::$case($make.await).await;
-                }
-            )*
+            $($crate::__api_case!($suite, $make, $attrs, $case);)*
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __api_case {
+    ($suite:ident, $make:expr, [$($attr:tt)*], $case:ident) => {
+        #[tokio::test]
+        $($attr)*
+        async fn $case() {
+            $crate::$suite::$case($make.await).await;
         }
     };
 }

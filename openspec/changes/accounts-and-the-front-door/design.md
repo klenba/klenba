@@ -128,7 +128,7 @@ PUT  /v1/admin/users/<username>/quota     {quota_bytes|null} -> 204
 ### D9. Test builds of the Worker
 
 - **Instances.** In test builds a base URL of `http://127.0.0.1:<port>/__test/<instance>` is accepted. The Worker strips the prefix, and the instance names the Accounts object, `accounts/<instance>`. Each test then has its own users and its own failed sign-in counts, although every test comes from `127.0.0.1`. Namespace objects need no prefix, since their IDs are random.
-- **The clock.** Each instance's Accounts object keeps a clock offset. `POST /__test/<instance>/clock {advance}` moves it, and the Worker takes the instance's `now` from it at the start of each request.
+- **The clock.** Each instance's Accounts object keeps the instance's own clock. It stands still from its first use until a test moves it, as the home server's test clock does, so a test's timings do not depend on how fast the requests go. `POST /__test/<instance>/__clock {advance}` moves it, and the Worker takes the instance's `now` from it at the start of each request.
 - **The admin token.** The test environment sets `KLENBA_ADMIN_TOKEN` as a plain variable, so the suite goes through the real admin routes.
 - **Stored files** are every file under the crate's `.wrangler/state/v3/do/`.
 - **All of this is behind the `conformance` feature;** production builds have none of it.
