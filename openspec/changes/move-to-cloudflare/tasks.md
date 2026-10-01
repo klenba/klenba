@@ -55,7 +55,7 @@
   - Logged in to the Cloudflare account that holds the home server's bucket. `bucket_name` is `klenba-local`, the home server's.
   - Deployed `klenba` at `https://klenba.wellstocked.workers.dev`. For about 15 seconds it answered Cloudflare's `error code: 1042` while the new address spread. Then `/v1/health` answered `{"status":"ok"}`. The test routes are not there.
   - The owner set `KLENBA_ADMIN_TOKEN`, kept in their password manager. The admin routes answer 401 with no token, and with a wrong one.
-- [ ] 7.3 The switch (D7):
+- [x] 7.3 The switch (D7):
   1. before it: attach `api.klenba.app`, with `workers.dev` off, and check `/v1/health` there; build `klenba-server:export` from the home server's checkout; update the owner's client;
   2. stop the home server;
   3. export;
@@ -71,4 +71,6 @@
   2. Stopped the home server, at 07:56 ACST. Docker had to kill it after 10 seconds (exit 137): the server stops only on Ctrl-C, not on SIGTERM. A follow-up, not part of the move.
   3. Exported in a one-off `klenba-server:export` container on the volume, with its settings and secret files: 1 user, 1 device and 1 namespace (162 entries, 176 revisions, 588 chunks). Copied to the owner's computer, readable only by them, and removed from the volume.
   4. The owner ran `klenba admin import` into `https://api.klenba.app`. Accounts and the one namespace were imported, and the report agreed: 1 user, 1 invite and 1 device; sequence value 176, 1.2 GiB, 162 entries, 176 revisions and 588 chunks. The file was then deleted.
+  5. The owner ran `klenba logout --force` and `klenba login https://api.klenba.app yuritomanek`. The new sign-in is `df37f655…`, and `klenba status` showed 1.2 GiB. The first `klenba sync` took under 2 seconds: "Everything is up to date", so nothing was uploaded. `klenba start` turned background sync back on. The imported sign-in, `5b34ef76…`, was revoked.
+  6. A new one-line file, `moved-to-cloudflare.txt`, synced within seconds, and `klenba history` shows it as v1, after the home server's history.
 - [ ] 7.4 When the owner is satisfied, retire the home server (D7): remove the container, keep the volume and its backups, remove the proxy host. Record the date here.
