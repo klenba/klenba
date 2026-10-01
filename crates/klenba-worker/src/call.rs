@@ -11,9 +11,10 @@ use worker::{Error, Result, State};
 
 use crate::storage::{CallState, DoStore};
 
-/// Runs `call` inside one storage transaction. It rolls back when the call returns an
-/// error, or abandons a transaction that wrote; the second answers as an internal error,
-/// since the call did not do what it said.
+/// Runs `call` inside one storage transaction. It rolls back when the call abandons a
+/// transaction that wrote, and a call that otherwise succeeded then answers as an
+/// internal error, since it did not do what it said. A call that answers an error keeps
+/// what it committed, as on SQLite: a failed sign-in commits its count, then answers 401.
 ///
 /// The call must finish without ever waiting: nothing in the rules does real I/O, and
 /// a wait would let another request in mid-call. So it is polled once, and a call that
@@ -43,11 +44,10 @@ pub async fn in_call<T: 'static>(
                 }
                 other => other,
             };
-            let failed = result.is_err();
             *out.borrow_mut() = Some(result);
-            if failed {
+            if abandoned {
                 Err(Error::RustError(
-                    "the call failed and was rolled back".into(),
+                    "the call abandoned a transaction that wrote, and was rolled back".into(),
                 ))
             } else {
                 Ok(())

@@ -32,7 +32,7 @@
 
 ## 3. The Worker's objects
 
-- [ ] 3.1 Make `in_call` roll back only a call that dropped a transaction it wrote (D3), update the store contract's paragraph, and add the commit-then-fail route under `conformance`. Verify, under `wrangler dev`:
+- [x] 3.1 Make `in_call` roll back only a call that dropped a transaction it wrote (D3), update the store contract's paragraph, and add the commit-then-fail route under `conformance`. Verify, under `wrangler dev`:
   - change 1's two rollback cases still roll back;
   - the new case keeps its write;
   - every other workerd test still passes.

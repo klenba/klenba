@@ -35,14 +35,19 @@
 //! snapshot while a write commits elsewhere, and a write transaction dropped without
 //! [`NamespaceTx::commit`] rolls back alone, mid-call. A Durable Object cannot run
 //! `BEGIN`: it runs one call at a time, inside `storage.transaction()`, so isolation and
-//! rollback are per call. Nothing else can run during a call, and a call that fails, or
-//! abandons a transaction that wrote, rolls back whole.
+//! rollback are per call. Nothing else can run during a call, and a call that abandons a
+//! transaction that wrote rolls back whole.
 //!
-//! Every rule runs as one call that either commits or fails, so the per-call guarantee
-//! is all the rules need. The conformance cases that check the per-transaction form
-//! within one call (`reads_see_one_snapshot`, `uncommitted_writes_roll_back`, and those
-//! racing threads on one store) are SQLite's. A Durable Object's backend checks the same
-//! guarantees between calls instead.
+//! A call that answers an error keeps what it committed, on both: a failed sign-in
+//! commits its count, then answers 401. The one difference left is a call that commits
+//! one transaction and then abandons another, which keeps the first on SQLite and loses
+//! both on a Durable Object. No rule does that.
+//!
+//! Every rule runs as one call, so the per-call guarantee is all the rules need. The
+//! conformance cases that check the per-transaction form within one call
+//! (`reads_see_one_snapshot`, `uncommitted_writes_roll_back`,
+//! `a_failed_signup_leaves_nothing`, and those racing threads on one store) are SQLite's.
+//! A Durable Object's backend checks the same guarantees between calls instead.
 
 use std::collections::HashMap;
 use std::fmt;

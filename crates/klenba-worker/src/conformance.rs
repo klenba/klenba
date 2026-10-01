@@ -49,27 +49,39 @@ pub async fn run_case(store: DoStore, name: &str) -> Result<Response> {
     Response::ok("passed")
 }
 
-/// `fail` writes, then fails; `abandon` writes, then drops its transaction uncommitted.
-/// Either way the call must roll back.
+/// A call that writes, then: `fail` answers an error with its transaction open, and
+/// `abandon` drops the transaction uncommitted, so either rolls back; `commit_then_fail`
+/// commits, then answers an error, and keeps its write.
 pub async fn rollback(
     state: &State,
     store: &DoStore,
     id: NamespaceId,
     how: &str,
 ) -> Result<Response> {
-    let abandon = match how {
-        "fail" => false,
-        "abandon" => true,
+    let then = match how {
+        "fail" => Then::Fail,
+        "abandon" => Then::Abandon,
+        "commit_then_fail" => Then::CommitAndFail,
         _ => return Response::error("not found", 404),
     };
-    let answer = in_call(state, store, write_then(store.clone(), id, abandon)).await?;
+    let answer = in_call(state, store, write_then(store.clone(), id, then)).await?;
     match answer {
         Ok(()) => Response::ok("the call succeeded"),
         Err(e) => Response::error(e.message, e.code.http_status()),
     }
 }
 
-async fn write_then(store: DoStore, id: NamespaceId, abandon: bool) -> ApiResult<()> {
+/// What a call does after it writes.
+enum Then {
+    /// Answers an error, the transaction still open: dropped, so rolled back.
+    Fail,
+    /// Drops the transaction and answers success: rolled back, and an internal error.
+    Abandon,
+    /// Commits, then answers an error: the write stays.
+    CommitAndFail,
+}
+
+async fn write_then(store: DoStore, id: NamespaceId, then: Then) -> ApiResult<()> {
     let mut tx = store.write_namespace(id).await?;
     let seq = tx.next_seq().await?;
     tx.put_entry(&EntryRow {
@@ -82,10 +94,15 @@ async fn write_then(store: DoStore, id: NamespaceId, abandon: bool) -> ApiResult
         seq,
     })
     .await?;
-    if abandon {
-        drop(tx);
-        Ok(())
-    } else {
-        Err(ApiError::internal())
+    match then {
+        Then::Fail => Err(ApiError::internal()),
+        Then::Abandon => {
+            drop(tx);
+            Ok(())
+        }
+        Then::CommitAndFail => {
+            tx.commit().await?;
+            Err(ApiError::internal())
+        }
     }
 }

@@ -196,6 +196,20 @@ async fn a_failed_or_abandoned_call_rolls_back() {
     }
 }
 
+/// A call that commits and then answers an error keeps what it committed, as on SQLite.
+#[tokio::test]
+#[ignore = "needs Node.js (npx) and worker-build: run with --ignored"]
+async fn a_call_that_commits_then_fails_keeps_its_write() {
+    let w = worker().await;
+    let ns = namespace();
+    assert_eq!(commit(w, &ns, vec![create(1, 1)]).await[0].0, "ok");
+    let (status, _) = w
+        .post(&format!("/ns/{ns}/__rollback/commit_then_fail"), json!({}))
+        .await;
+    assert_eq!(status, 500, "the call reports its failure");
+    assert_eq!(seq(w, &ns).await, 2, "what it committed remains");
+}
+
 /// No call sees part of another: feeds read during 100-operation commits always end on a
 /// whole commit.
 #[tokio::test]
