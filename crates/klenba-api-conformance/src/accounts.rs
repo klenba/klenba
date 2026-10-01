@@ -187,10 +187,15 @@ pub async fn the_server_stores_only_hashes_of_secrets<B: Backend>(server: B) {
         session.device_token.as_bytes().to_vec(),
         code.as_bytes().to_vec(),
     ];
-    let files = server.stored_files();
-    assert!(!files.is_empty(), "the backend keeps its data somewhere");
-    for path in files {
-        let bytes = std::fs::read(&path).unwrap();
+    let mut read = 0;
+    for path in server.stored_files() {
+        // A database's journal can come and go while other tests write.
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("{}: {e}", path.display()),
+        };
+        read += 1;
         for secret in &secrets {
             assert!(
                 !bytes.windows(secret.len()).any(|w| w == &secret[..]),
@@ -199,6 +204,7 @@ pub async fn the_server_stores_only_hashes_of_secrets<B: Backend>(server: B) {
             );
         }
     }
+    assert!(read > 0, "the backend keeps its data somewhere");
 }
 
 pub async fn prelogin_gives_the_real_salt_or_a_stable_fake_one<B: Backend>(server: B) {
