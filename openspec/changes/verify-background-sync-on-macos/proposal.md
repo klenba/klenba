@@ -2,19 +2,21 @@
 
 ## Why
 
-`add-background-sync` was checked end to end on Linux, but not on the Mac. There, a `klenba` run from a terminal got a local network prompt that did not take effect when allowed. That left the app bundle's own check unfinished, and the project owner uses Linux more, so the Mac checks were split off into this change. The Linux check also turned up a slow recovery: after the network comes back, the daemon can wait up to a minute before it notices.
+`add-background-sync` was checked end to end on Linux, but not on the Mac, so the Mac checks were split off into this change. Two things have changed since this change was parked:
+
+- The server moved to Cloudflare at `api.klenba.app`. It is on the internet, not the home network, so macOS's Local Network privacy no longer applies to the owner's sync. The terminal prompt that did not take effect, and moving between the home network and elsewhere, need no more work here. The detection of a blocked local network stays, for anyone syncing with a home server.
+- One problem from the Linux check is still open, on both platforms. When the network comes back after the daemon went offline, it can wait out its backoff, up to a minute, before it notices.
 
 ## What Changes
 
-- **The Mac checks from `add-background-sync`**, observed on a real Mac and recorded here:
-  - `klenba start` builds the app bundle, and macOS asks for local network access naming klenba;
-  - before access is allowed, `klenba status` says macOS is blocking it and names the setting;
-  - once allowed, the daemon syncs with a server on the LAN;
-  - changes both ways, a log out and a reboot, and `klenba stop`, as on Linux;
-  - sleep and wake;
-  - moving between the home network and elsewhere, which needs the server reachable from outside the home.
-- **`klenba` run from a terminal on the Mac.** Find out why allowing the prompt did not take effect, and why the new System Settings entry was not listed as klenba. Then fix it, or document what to do.
-- **Retry when the network comes back.** When the daemon is offline, a change of network (an interface coming up, a new address) starts a cycle straight away instead of waiting out the backoff. This applies on Linux and macOS.
+- **Retry when the network changes.** While the daemon is offline, a change in the computer's network starts a retry at once, rather than waiting out the backoff. A change means an interface coming up or going down, or an address being added or removed. On Linux the daemon learns of it from the kernel's routing socket (netlink). On macOS it learns of it from the system's network path monitor. Where neither can be used, the backoff alone retries, as now. While the daemon is online, a network change starts nothing.
+- **The background sync, checked on a real Mac** against `api.klenba.app`, and recorded here:
+  - `klenba start` builds the app bundle and starts the launch agent;
+  - changes reach the server and come back, both ways;
+  - the daemon runs again after a log out and after a reboot;
+  - it syncs again after sleep and wake;
+  - turning Wi-Fi off and on retries at once;
+  - `klenba stop` stops it and removes what `start` installed.
 
 ## Capabilities
 
@@ -23,10 +25,14 @@
 None.
 
 ### Modified Capabilities
-- `background-sync`: an unreachable server is also retried as soon as the computer's network changes, not only on the backoff schedule.
+
+- `background-sync`: while offline, a change in the computer's network makes the daemon retry at once, as a change in the folder already does.
 
 ## Impact
 
-- `crates/klenba-client/src/daemon/`: a network-change source for the machine, alongside the watcher and the waiter (netlink on Linux; the system's network path monitor on macOS).
-- Possibly the macOS service code and `docs/client.md`, depending on what the terminal investigation finds.
-- The project owner's Mac, and a route in to the server from outside the home network.
+- `crates/klenba-client/src/daemon/`:
+  - a source of network changes beside the folder watcher and the commit waiter: netlink on Linux, the network path monitor on macOS;
+  - the state machine (`machine.rs`) takes network changes as an input, and retries on one only while offline.
+- Possibly new dependencies for the two platform interfaces. Each needs an entry in the dependency review that `klenba-core/tests/dependency_policy.rs` checks.
+- `docs/client.md`: what the daemon does when the network returns.
+- The owner's Mac, for the checks.
