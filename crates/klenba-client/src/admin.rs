@@ -159,6 +159,13 @@ impl Admin {
         Ok(())
     }
 
+    /// Takes a backup at once, and prints its name, as `klenba-server admin backup` does.
+    pub async fn backup(&self, prompt: &mut dyn Prompt) -> Result<()> {
+        let name = self.call(self.client.admin_backup()).await?;
+        prompt.say(&name);
+        Ok(())
+    }
+
     /// `size` as people write it: `10GiB`, `500MB`, or `unlimited`.
     pub async fn set_quota(
         &self,

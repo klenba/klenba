@@ -332,9 +332,7 @@ The Durable Objects are created in Oceania (`LOCATION` in `src/stubs.rs`). Elsew
 change it before the first deploy: an object stays where it was first created.
 
 Login throttling sees each client's address as Cloudflare gives it: there is nothing to
-configure. There are no daily backups on Cloudflare yet. Until there are, Cloudflare
-keeps 30 days of each Durable Object's history, which its point-in-time recovery can go
-back to.
+configure. Backups need a key of yours: see [Back up on Cloudflare](#back-up-on-cloudflare).
 
 ### Manage users with `klenba admin`
 
@@ -354,6 +352,39 @@ computer is signed in to, or to the one named with `--server`. The first time, t
 for the admin token, and keep it in the system keychain under the server's address. If
 the server refuses it, it is forgotten, and the next command asks again.
 
+### Back up on Cloudflare
+
+The Worker backs itself up to its chunk bucket, as a home server does
+([Back up](#back-up)). Every hour it checks, and takes a backup when there is none or
+the newest is more than a day old:
+
+- everything its objects hold, and the server secret, sealed with your backup key;
+- stored under `backups/` as `<UTC time>.klenba-worker-backup`, such as
+  `20261003T030000Z.klenba-worker-backup`;
+- the 7 newest kept.
+
+A home server's backups in the same bucket end in `.klenba-backup`. The Worker neither
+counts nor removes them, and a home server never lists the Worker's.
+
+To turn backups on, give the Worker your backup key as a secret:
+
+```sh
+npx wrangler secret put KLENBA_BACKUP_KEY
+```
+
+Use the key in your password manager: a home server you moved in has one already.
+Otherwise, create one with `klenba-server admin backup-key`, which needs no settings
+(`docker run --rm klenba-server admin backup-key`), and keep it in your password manager.
+
+The first backup comes at the next hourly check. To take one now:
+
+```sh
+klenba admin backup
+```
+
+It prints the backup's name. Without the key, the Worker takes no backups, and
+`klenba admin backup` says so.
+
 ### Test it on Cloudflare first
 
 `wrangler.toml`'s `cloudtest` environment is a throwaway Worker, `klenba-cloudtest`, with
@@ -365,11 +396,16 @@ npx wrangler r2 bucket create klenba-test
 npx wrangler deploy --env cloudtest
 openssl rand -hex 32
 npx wrangler secret put KLENBA_ADMIN_TOKEN --env cloudtest
+openssl rand -hex 32
+npx wrangler secret put KLENBA_BACKUP_KEY --env cloudtest
 export KLENBA_WORKER_URL=https://klenba-cloudtest.<your subdomain>.workers.dev
-export KLENBA_ADMIN_TOKEN=<the token from openssl>
-cargo test -p klenba-worker --test admin --test api --test import --test workerd -- --ignored
+export KLENBA_ADMIN_TOKEN=<the first value from openssl>
+export KLENBA_BACKUP_KEY=<the second value from openssl>
+cargo test -p klenba-worker --test admin --test api --test backup --test import --test workerd -- --ignored
 cargo test -p klenba-worker --test failing_case -- --ignored
 ```
+
+Both values are throwaway: they go with the Worker.
 
 The failing case runs last, on its own, because it makes the Worker panic. Afterwards,
 delete the Worker with `npx wrangler delete --env cloudtest`. Then empty the bucket in the

@@ -24,7 +24,7 @@
   - an eighth leaves 7, and a planted home-server backup is still there;
   - a stored backup opens with the test key, holds the instance's export, and its bytes contain no username;
   - `npx wrangler deploy --dry-run` still succeeds.
-- [ ] 2.3 Add `klenba admin backup` and the client's calls, and document backups on Cloudflare in `docs/server.md`: `KLENBA_BACKUP_KEY`, the hourly check, the 7 kept, and the extension. Verify a Miniflare test that `klenba admin backup` prints a name that the listing then shows, and check each documented command against the code.
+- [x] 2.3 Add `klenba admin backup` and the client's calls, and document backups on Cloudflare in `docs/server.md`: `KLENBA_BACKUP_KEY`, the hourly check, the 7 kept, and the extension. Verify a Miniflare test that `klenba admin backup` prints a name that the listing then shows, and check each documented command against the code.
 
 ## 3. Restoring on the Worker
 

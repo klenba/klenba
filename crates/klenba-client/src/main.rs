@@ -135,6 +135,9 @@ enum AdminAction {
     /// Load a home server's `klenba-server admin export` file into an empty server on
     /// Cloudflare, then check that it holds everything in the file. Safe to run again.
     Import { file: std::path::PathBuf },
+    /// Back the server up now, sealed with its backup key, beside its daily backups in the
+    /// bucket. Prints the backup's name.
+    Backup,
 }
 
 #[derive(Subcommand)]
@@ -380,6 +383,7 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                     admin.set_quota(&username, &size, &mut prompt).await?
                 }
                 AdminAction::Import { file } => admin.import(&file, &mut prompt).await?,
+                AdminAction::Backup => admin.backup(&mut prompt).await?,
             }
         }
     }

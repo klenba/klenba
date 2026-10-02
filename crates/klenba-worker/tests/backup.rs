@@ -4,9 +4,14 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::OnWorker;
 use klenba_api_conformance::{Account, Backend};
+use klenba_client::admin::Admin;
 use klenba_client::api::Client;
+use klenba_client::keystore::MemoryKeyStore;
+use klenba_client::prompt::ScriptedPrompt;
 use klenba_core::backup::format;
 use klenba_core::metadata::EntryKind;
 use klenba_core::{EntryId, NameTag};
@@ -51,8 +56,8 @@ async fn with_a_file(server: &OnWorker, username: &str) -> Account {
     account
 }
 
-/// The instance's admin, as `klenba admin` signs in.
-fn admin(server: &OnWorker) -> Client {
+/// The instance's admin routes, signed in with the admin token.
+fn admin_client(server: &OnWorker) -> Client {
     Client::new(server.url())
         .unwrap()
         .with_token(common::admin_token())
@@ -74,7 +79,7 @@ async fn the_export_calls_answer_what_the_report_counts() {
     assert_eq!(status, 200, "{namespace}");
     let namespace: NamespaceExport = serde_json::from_value(namespace).unwrap();
 
-    let report = admin(&server).import_report().await.unwrap();
+    let report = admin_client(&server).import_report().await.unwrap();
     let rows = &accounts.accounts;
     assert_eq!(
         (report.users, report.invites, report.devices),
@@ -215,4 +220,42 @@ async fn a_backup_holds_the_instance_and_reveals_nothing_without_the_key() {
     let namespace: NamespaceExport =
         serde_json::from_value(server.worker.get(&path).await.1).unwrap();
     assert_eq!(export.namespaces, vec![namespace]);
+}
+
+/// The owner, at the terminal: answers only the admin token question.
+fn owner() -> ScriptedPrompt<impl FnMut(&str, &[String]) -> Option<String>> {
+    ScriptedPrompt::new(|label, _| label.starts_with("Admin token").then(common::admin_token))
+}
+
+/// `klenba admin` for the instance, as the owner runs it.
+async fn klenba_admin(server: &OnWorker) -> Admin {
+    let tokens = Arc::new(MemoryKeyStore::default());
+    Admin::connect(&server.url(), tokens, &mut owner())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn klenba_admin_backup_takes_one_at_once() {
+    let server = OnWorker::new().await;
+    bob_with_a_file(&server).await;
+    let admin = klenba_admin(&server).await;
+    let mut prompt = owner();
+    admin.backup(&mut prompt).await.unwrap();
+    let name = prompt.said.last().unwrap().clone();
+    let backups = admin_client(&server).admin_backups().await.unwrap();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(
+        backups[0].name, name,
+        "it prints the name of the backup it took"
+    );
+
+    // On demand, whether or not one is due: one more, a minute later.
+    server.advance_clock(60).await;
+    admin.backup(&mut owner()).await.unwrap();
+    assert_eq!(
+        admin_client(&server).admin_backups().await.unwrap().len(),
+        2
+    );
 }

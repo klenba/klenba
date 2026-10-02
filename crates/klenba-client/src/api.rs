@@ -353,6 +353,20 @@ impl Client {
     pub async fn import_report(&self) -> ApiResult<ImportReport> {
         Self::json(self.request(Method::GET, "/v1/admin/import/report")).await
     }
+
+    /// Takes a backup at once, and answers its name.
+    pub async fn admin_backup(&self) -> ApiResult<String> {
+        Self::json::<AdminBackupResponse>(self.request(Method::POST, "/v1/admin/backups"))
+            .await
+            .map(|r| r.name)
+    }
+
+    /// The server's backups, newest first.
+    pub async fn admin_backups(&self) -> ApiResult<Vec<AdminBackup>> {
+        Self::json::<AdminBackupsResponse>(self.request(Method::GET, "/v1/admin/backups"))
+            .await
+            .map(|r| r.backups)
+    }
 }
 
 /// Refuses anything but HTTPS, except plain HTTP to this computer.
