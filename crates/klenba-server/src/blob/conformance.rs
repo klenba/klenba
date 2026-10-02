@@ -36,7 +36,7 @@ async fn round_trip<B: BlobStore>(store: &B) {
         store.get(ns, id, &name).await.unwrap(),
         Some(b"envelope".to_vec())
     );
-    let other = BlobName::random();
+    let other = BlobName::random().unwrap();
     assert_eq!(store.get(ns, id, &other).await.unwrap(), None);
     store.delete(ns, id, &name).await.unwrap();
     assert_eq!(store.get(ns, id, &name).await.unwrap(), None);
@@ -58,7 +58,7 @@ async fn names_are_unique<B: BlobStore>(store: &B) {
 
 async fn missing<B: BlobStore>(store: &B) {
     let (ns, id) = ids(3);
-    let name = BlobName::random();
+    let name = BlobName::random().unwrap();
     assert_eq!(store.get(ns, id, &name).await.unwrap(), None);
     store.delete(ns, id, &name).await.unwrap();
 }

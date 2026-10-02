@@ -20,11 +20,14 @@ pub enum BlobName {
 }
 
 impl BlobName {
-    /// A name for a new write: 16 random hex digits.
-    pub fn random() -> BlobName {
+    /// A name for a new write: 16 random hex digits. Fails only if the operating system's
+    /// random generator does, which fails the write rather than the process.
+    pub fn random() -> io::Result<BlobName> {
         let mut bytes = [0u8; 8];
-        getrandom::fill(&mut bytes).expect("operating system random number generator failed");
-        BlobName::Suffix(bytes.iter().map(|b| format!("{b:02x}")).collect())
+        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+        Ok(BlobName::Suffix(
+            bytes.iter().map(|b| format!("{b:02x}")).collect(),
+        ))
     }
 
     /// As the database records it: the suffix, or none for an old name.

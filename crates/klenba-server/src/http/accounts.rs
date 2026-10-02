@@ -119,7 +119,7 @@ pub async fn account(
 ) -> ApiResult<Json<AccountResponse>> {
     let mut usage_bytes = 0;
     for ns in accounts::owned_namespaces(&state.store, auth.user.id).await? {
-        usage_bytes += state.namespace(ns).usage().await?;
+        usage_bytes = u64::saturating_add(usage_bytes, state.namespace(ns).usage().await?);
     }
     accounts::account(&state.store, &auth.user, usage_bytes)
         .await

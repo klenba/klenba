@@ -33,7 +33,7 @@
 - `tower-http` is one version.
 
 **Performance**
-- A missing-chunk check takes at most 10 000 IDs, and a commit operation at most 10 000 chunks. Both servers check chunk sizes in batches, and the changes feed reads revisions in one query per page.
+- A missing-chunk check takes at most 10 000 IDs, and a commit operation at most 100 000 chunks (48 GiB at the smallest chunk size). Both servers check chunk sizes in batches, and the changes feed reads revisions in one query per page.
 - Uploads over quota are refused before their bytes are stored, on both servers.
 - The home server passes upload bodies without copying them, and seals backups off the async runtime.
 - The client:

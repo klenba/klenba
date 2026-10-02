@@ -477,6 +477,31 @@ pub async fn the_root_cannot_be_created<S: FreshNamespace>(store: S) {
     assert!(page.entries.iter().all(|e| e.entry_id != EntryId::ROOT));
 }
 
+/// A live entry whose current revision is not stored is a damaged store: moving it is an
+/// error, not an empty file.
+pub async fn a_move_without_its_revision_is_an_error<S: FreshNamespace>(store: S) {
+    let f = Fixture::new(store).await;
+    let mut tx = f.store.write_namespace(f.ns).await.unwrap();
+    tx.put_entry(&EntryRow {
+        entry_id: id(1),
+        parent_id: EntryId::ROOT,
+        kind: EntryKind::File,
+        name_tag: tag(1),
+        rev: 1,
+        deleted: false,
+        seq: 1,
+    })
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let moved = f
+        .namespace
+        .commit(DEVICE, &[mv(1, 1, EntryKind::File, EntryId::ROOT, 2)], 1000)
+        .await;
+    assert!(moved.is_err(), "{moved:?}");
+}
+
 pub async fn chunk_references<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let stored = ChunkId::from_bytes([1; 32]);
@@ -811,11 +836,11 @@ pub async fn recording_chunks<S: FreshNamespace>(store: S) {
     assert_eq!(ns.usage().await.unwrap(), 160);
 
     assert_eq!(
-        ns.missing(&[chunk(1), chunk(9), chunk(9), chunk(3)])
+        ns.missing(&[chunk(9), chunk(1), chunk(8), chunk(9), chunk(3), chunk(8)])
             .await
             .unwrap(),
-        vec![chunk(9)],
-        "each missing chunk once"
+        vec![chunk(9), chunk(8)],
+        "each missing chunk once, in the order first asked for"
     );
 }
 

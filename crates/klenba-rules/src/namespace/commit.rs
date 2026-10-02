@@ -4,14 +4,14 @@
 use klenba_core::EntryId;
 use klenba_core::metadata::EntryKind;
 use klenba_core::types::ChunkRef as CoreChunkRef;
-use klenba_protocol::limits::{MAX_ENCRYPTED_METADATA, MAX_OPS_PER_COMMIT};
+use klenba_protocol::limits::{MAX_CHUNKS_PER_OP, MAX_ENCRYPTED_METADATA, MAX_OPS_PER_COMMIT};
 use klenba_protocol::{ChunkRef, ConflictCode, DeviceId, EntryState, Op, OpResult};
 
 use super::Namespace;
 use crate::blob::BlobStore;
 use crate::error::{ApiError, ApiResult};
 use crate::notify::Notifier;
-use crate::store::{EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreResult};
+use crate::store::{EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreError, StoreResult};
 
 /// Deeper than any real tree; a guard against looping on a corrupt one.
 const MAX_DEPTH: usize = 10_000;
@@ -32,6 +32,11 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
         {
             return Err(ApiError::malformed(format!(
                 "encrypted metadata is limited to {MAX_ENCRYPTED_METADATA} bytes"
+            )));
+        }
+        if ops.iter().any(|op| op.chunks().len() > MAX_CHUNKS_PER_OP) {
+            return Err(ApiError::malformed(format!(
+                "at most {MAX_CHUNKS_PER_OP} chunks per operation"
             )));
         }
         let mut tx = self.store.write_namespace(self.id).await?;
@@ -178,12 +183,18 @@ async fn check_and_write<T: NamespaceTx>(
             check!(parent_is_live_folder(tx, *parent_id).await?);
             check!(no_cycle(tx, *entry_id, *parent_id).await?);
             check!(name_free(tx, *parent_id, *name_tag, Some(*entry_id)).await?);
-            // Moving does not change content: the chunks carry over.
+            // Moving does not change content: the chunks carry over. A live entry without
+            // its current revision is a damaged store, not an empty file.
             let chunks = tx
                 .revision(*entry_id, current.rev)
                 .await?
-                .map(|r| r.chunks)
-                .unwrap_or_default();
+                .ok_or_else(|| {
+                    StoreError::new(format!(
+                        "entry {entry_id} has no row for its revision {}",
+                        current.rev
+                    ))
+                })?
+                .chunks;
             let row = EntryRow {
                 parent_id: *parent_id,
                 name_tag: *name_tag,

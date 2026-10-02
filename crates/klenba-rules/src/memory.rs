@@ -43,7 +43,7 @@ impl BlobStore for MemoryBlobs {
         id: ChunkId,
         bytes: Vec<u8>,
     ) -> io::Result<BlobName> {
-        let name = BlobName::random();
+        let name = BlobName::random()?;
         self.stored
             .lock()
             .expect("not poisoned")

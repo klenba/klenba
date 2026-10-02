@@ -15,6 +15,7 @@ pub mod export;
 pub mod limits;
 
 use codec::{b64, b64_array, hex, hex_map, hex_opt, hex_vec, kind};
+use export::{AccountsImport, Export};
 
 /// Every endpoint lives under this prefix.
 pub const API_PREFIX: &str = "/v1";
@@ -375,7 +376,9 @@ redacted_debug!(
     RecoverBundleResponse,
     PasswordChangeRequest,
     RecoveryKeyChangeRequest,
-    AdminInviteResponse
+    AdminInviteResponse,
+    Export,
+    AccountsImport
 );
 
 // ---- Chunks -------------------------------------------------------------------------
@@ -589,6 +592,14 @@ impl Op {
                 encrypted_metadata, ..
             } => Some(encrypted_metadata),
             Op::Delete { .. } => None,
+        }
+    }
+
+    /// The chunks a create or update lists.
+    pub fn chunks(&self) -> &[ChunkRef] {
+        match self {
+            Op::Create { chunks, .. } | Op::Update { chunks, .. } => chunks,
+            Op::Move { .. } | Op::Delete { .. } => &[],
         }
     }
 }

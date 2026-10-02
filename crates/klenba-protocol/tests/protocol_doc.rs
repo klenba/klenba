@@ -38,6 +38,14 @@ fn limits_are_documented() {
             "| Operations per commit | 1000 |",
         ),
         (
+            MAX_CHUNKS_PER_OP == 100_000,
+            "| Chunks per operation | 100000 |",
+        ),
+        (
+            MAX_MISSING_IDS == 10_000,
+            "| IDs per missing-chunk check | 10000 |",
+        ),
+        (
             MAX_CHANGES_PAGE == 1000,
             "| Entries per changes page | 1000 |",
         ),

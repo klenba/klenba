@@ -17,7 +17,8 @@ use crate::{ChunkRef, DeviceId};
 /// The format's version: an importer refuses any other.
 pub const EXPORT_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Its `Debug` hides everything, as it holds the server secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Export {
     pub version: u32,
     /// Unix seconds.
@@ -161,8 +162,9 @@ pub struct ExportedChunk {
     pub referenced: bool,
 }
 
-/// What `POST /v1/admin/import/accounts` takes: the accounts, and the server secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What `POST /v1/admin/import/accounts` takes: the accounts, and the server secret. Its
+/// `Debug` hides everything.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountsImport {
     #[serde(with = "b64_array")]
     pub secret: [u8; 32],

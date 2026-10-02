@@ -46,6 +46,7 @@ pub async fn run_case(store: DoStore, name: &str) -> Result<Response> {
         revision_conflicts,
         tree_rules,
         the_root_cannot_be_created,
+        a_move_without_its_revision_is_an_error,
         chunk_references,
         one_conflict_does_not_sink_the_batch,
         edit_beats_delete,

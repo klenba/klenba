@@ -3,12 +3,15 @@
 //! name, so bytes are stored and removed without the namespace's write lock, and a chunk
 //! record never points at bytes another write could replace.
 
+use std::collections::HashSet;
+
 use klenba_core::ChunkId;
 use klenba_core::NamespaceId;
+use klenba_protocol::limits::MAX_MISSING_IDS;
 
 use super::Namespace;
 use crate::blob::{BlobName, BlobStore, StoredBlob};
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::notify::Notifier;
 use crate::store::{NamespaceStore, NamespaceTx};
 
@@ -40,19 +43,23 @@ pub enum RecordOutcome {
 impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
     /// Those of `ids` that are not stored, each once.
     pub async fn missing(&self, ids: &[ChunkId]) -> ApiResult<Vec<ChunkId>> {
+        if ids.len() > MAX_MISSING_IDS {
+            return Err(ApiError::malformed(format!(
+                "at most {MAX_MISSING_IDS} IDs per check"
+            )));
+        }
         let stored = self
             .store
             .read_namespace(self.id)
             .await?
             .chunk_sizes(ids)
             .await?;
-        let mut missing: Vec<ChunkId> = ids
+        let mut seen = HashSet::new();
+        Ok(ids
             .iter()
-            .filter(|id| !stored.contains_key(id))
+            .filter(|id| !stored.contains_key(id) && seen.insert(**id))
             .copied()
-            .collect();
-        missing.dedup();
-        Ok(missing)
+            .collect())
     }
 
     /// The name a stored chunk's bytes are under, or none if it is not stored.
@@ -80,7 +87,12 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
             return Ok(RecordOutcome::AlreadyStored);
         }
         if let Some(limit) = quota
-            && tx.usage().await? + limit.used_elsewhere + size > limit.quota
+            && tx
+                .usage()
+                .await?
+                .saturating_add(limit.used_elsewhere)
+                .saturating_add(size)
+                > limit.quota
         {
             return Ok(RecordOutcome::OverQuota);
         }

@@ -252,7 +252,10 @@ impl Front<'_> {
                 let session = self.signed_in(&accounts).await?;
                 let mut usage_bytes = 0;
                 for ns in accounts.owned_namespaces(session.user).await? {
-                    usage_bytes += NamespaceStub::new(self.env, ns)?.usage().await?;
+                    usage_bytes = u64::saturating_add(
+                        usage_bytes,
+                        NamespaceStub::new(self.env, ns)?.usage().await?,
+                    );
                 }
                 json(&accounts.account(session.user, usage_bytes).await?)
             }
@@ -361,7 +364,10 @@ impl Front<'_> {
                 for listed in accounts.admin_users().await? {
                     let mut usage_bytes = 0;
                     for ns in listed.namespaces {
-                        usage_bytes += NamespaceStub::new(self.env, ns)?.usage().await?;
+                        usage_bytes = u64::saturating_add(
+                            usage_bytes,
+                            NamespaceStub::new(self.env, ns)?.usage().await?,
+                        );
                     }
                     users.push(AdminUser {
                         username: listed.username,
@@ -514,7 +520,10 @@ impl Front<'_> {
         };
         let mut used_elsewhere = 0;
         for other in owner.other_namespaces {
-            used_elsewhere += NamespaceStub::new(self.env, other)?.usage().await?;
+            used_elsewhere = u64::saturating_add(
+                used_elsewhere,
+                NamespaceStub::new(self.env, other)?.usage().await?,
+            );
         }
         Ok(Some(Quota {
             quota: owner.quota,

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use klenba_core::{ChunkId, NamespaceId};
-use klenba_protocol::limits::MAX_CHUNK_BODY;
+use klenba_protocol::limits::{MAX_CHUNK_BODY, MAX_MISSING_IDS};
 use klenba_protocol::*;
 
 use crate::{Backend, pseudo_random, status};
@@ -282,5 +282,25 @@ pub async fn chunks_are_per_namespace_and_other_namespaces_are_forbidden<B: Back
     assert_eq!(
         status(&alice.client.download_chunk(nobodys, id).await.unwrap_err()),
         403
+    );
+}
+
+pub async fn missing_chunk_checks_are_limited_and_answer_each_id_once<B: Backend>(server: B) {
+    let bob = server.signup("bob", "pw").await;
+    let ns = bob.namespace_id;
+    let (stored, envelope) = bob.encrypt_file(b"stored").remove(0);
+    bob.client.upload_chunk(ns, stored, envelope).await.unwrap();
+    let id = |i: usize| ChunkId::from_bytes(pseudo_random(32, i as u64 + 1).try_into().unwrap());
+
+    let mut ids: Vec<ChunkId> = (0..MAX_MISSING_IDS - 3).map(id).collect();
+    ids.extend([stored, id(1), id(0)]);
+    let missing = bob.client.missing_chunks(ns, &ids).await.unwrap();
+    assert_eq!(missing.len(), MAX_MISSING_IDS - 3, "each missing ID once");
+    assert_eq!(missing[..2], [id(0), id(1)], "in the order first asked for");
+
+    ids.push(id(MAX_MISSING_IDS));
+    assert_eq!(
+        status(&bob.client.missing_chunks(ns, &ids).await.unwrap_err()),
+        400
     );
 }

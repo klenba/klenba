@@ -532,6 +532,28 @@ fn secrets_stay_out_of_debug_output() {
         device_name: "laptop".into(),
     };
     assert_eq!(format!("{request:?}"), "LoginRequest { <redacted> }");
+
+    // The export and the accounts import hold the server secret.
+    let accounts = klenba_protocol::export::AccountsExport {
+        users: vec![],
+        invites: vec![],
+        devices: vec![],
+        owners: vec![],
+        mounts: vec![],
+    };
+    let import = klenba_protocol::export::AccountsImport {
+        secret: [0x5a; 32],
+        accounts: accounts.clone(),
+    };
+    assert_eq!(format!("{import:?}"), "AccountsImport { <redacted> }");
+    let export = klenba_protocol::export::Export {
+        version: klenba_protocol::export::EXPORT_VERSION,
+        exported_at: 0,
+        secret: [0x5a; 32],
+        accounts,
+        namespaces: vec![],
+    };
+    assert_eq!(format!("{export:?}"), "Export { <redacted> }");
 }
 
 #[test]

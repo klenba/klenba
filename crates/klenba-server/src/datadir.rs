@@ -290,7 +290,7 @@ mod tests {
             klenba_core::ChunkId::from_bytes([1; 32]),
             10,
             0,
-            &crate::blob::BlobName::random(),
+            &crate::blob::BlobName::random().unwrap(),
         )
         .await
         .unwrap();

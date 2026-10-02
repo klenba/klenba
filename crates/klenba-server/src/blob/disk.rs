@@ -74,7 +74,7 @@ impl BlobStore for DiskBlobStore {
         id: ChunkId,
         bytes: Vec<u8>,
     ) -> io::Result<BlobName> {
-        let name = BlobName::random();
+        let name = BlobName::random()?;
         let (temp_dir, target) = (self.temp_dir(), self.path(namespace, id, &name));
         blocking(move || {
             std::fs::create_dir_all(&temp_dir)?;

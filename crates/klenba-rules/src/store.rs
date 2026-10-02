@@ -232,6 +232,8 @@ pub trait AccountTx: Send {
 
     // Namespaces: which exist, who owns them, who has them mounted.
 
+    /// Records a new namespace and its owner. A namespace that already exists is an
+    /// error, and leaves its owner as it was.
     fn insert_namespace(
         &mut self,
         namespace: NamespaceId,

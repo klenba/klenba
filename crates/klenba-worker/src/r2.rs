@@ -35,7 +35,7 @@ impl Chunks {
         id: ChunkId,
         bytes: &Uint8Array,
     ) -> Result<BlobName> {
-        let name = BlobName::random();
+        let name = BlobName::random().map_err(|e| worker::Error::RustError(e.to_string()))?;
         let key = bucket_key(namespace, id, &name);
         JsFuture::from(self.1.put(key, bytes.into(), JsValue::UNDEFINED)?).await?;
         Ok(name)
@@ -50,7 +50,7 @@ impl Chunks {
         id: ChunkId,
         body: Option<ReadableStream>,
     ) -> Result<(BlobName, u64)> {
-        let name = BlobName::random();
+        let name = BlobName::random().map_err(|e| worker::Error::RustError(e.to_string()))?;
         let key = bucket_key(namespace, id, &name);
         let value: JsValue = match body {
             Some(stream) => stream.into(),

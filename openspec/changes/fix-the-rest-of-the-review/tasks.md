@@ -22,8 +22,8 @@
 
 ## 2. Protocol and rules
 
-- [ ] 2.1 Redacted `Debug` for `Export` and `AccountsImport`. `MAX_MISSING_IDS` and `MAX_CHUNKS_PER_OP`, enforced in the rules and documented in `docs/protocol.md`. Verify API suite cases over both limits.
-- [ ] 2.2 `missing` deduplicates every duplicate. Usage sums saturate. A `Move` whose revision row is missing is a store error. `BlobName::random` is fallible. `insert_namespace` documents duplicates. Verify a conformance case with non-adjacent duplicates.
+- [x] 2.1 Redacted `Debug` for `Export` and `AccountsImport`. `MAX_MISSING_IDS` and `MAX_CHUNKS_PER_OP`, enforced in the rules and documented in `docs/protocol.md`. Verify API suite cases over both limits.
+- [x] 2.2 `missing` deduplicates every duplicate. Usage sums saturate. A `Move` whose revision row is missing is a store error. `BlobName::random` is fallible. `insert_namespace` documents duplicates. Verify a conformance case with non-adjacent duplicates.
 - [ ] 2.3 `commit(self)` on both transaction traits and every implementor. Verify the workspace builds and all tests pass.
 - [ ] 2.4 The changes feed reads its page's revisions in one batch (`revisions_for`), and `chunk_sizes` is batched on SQLite and Durable Objects. Verify the conformance suites on both.
 - [ ] 2.5 Throttling by username refuses only failed attempts. The address stays hard. Update `docs/protocol.md`. Verify:

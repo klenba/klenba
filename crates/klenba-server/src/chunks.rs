@@ -71,7 +71,7 @@ async fn quota_for(state: &AppState, namespace: NamespaceId) -> ApiResult<Option
     };
     let mut used_elsewhere = 0;
     for other in owner.other_namespaces {
-        used_elsewhere += state.namespace(other).usage().await?;
+        used_elsewhere = u64::saturating_add(used_elsewhere, state.namespace(other).usage().await?);
     }
     Ok(Some(QuotaLimit {
         quota: owner.quota,

@@ -221,6 +221,7 @@ macro_rules! api_conformance {
             quotas_refuse_uploads_that_would_exceed_them,
             the_quota_is_the_namespace_owners,
             chunks_are_per_namespace_and_other_namespaces_are_forbidden,
+            missing_chunk_checks_are_limited_and_answer_each_id_once,
         );
         $crate::__api_cases!(sync, $make, [$(#[$attr])*];
             revisions_come_in_pages_of_a_thousand,

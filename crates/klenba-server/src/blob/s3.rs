@@ -283,7 +283,7 @@ impl BlobStore for S3BlobStore {
         id: ChunkId,
         bytes: Vec<u8>,
     ) -> io::Result<BlobName> {
-        let name = BlobName::random();
+        let name = BlobName::random()?;
         self.put_as(namespace, id, &name, bytes).await?;
         Ok(name)
     }

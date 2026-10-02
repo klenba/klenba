@@ -27,7 +27,8 @@ pub async fn users<S: AccountStore + NamespaceStore>(store: &S) -> Result<Vec<Ad
         let mut usage_bytes = 0;
         for ns in owned {
             let mut tx = store.read_namespace(ns).await.map_err(|e| e.to_string())?;
-            usage_bytes += tx.usage().await.map_err(|e| e.to_string())?;
+            usage_bytes =
+                u64::saturating_add(usage_bytes, tx.usage().await.map_err(|e| e.to_string())?);
         }
         users.push(AdminUser {
             username: user.username,

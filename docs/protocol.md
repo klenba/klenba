@@ -45,6 +45,8 @@ Commit conflicts are not errors: see [Commit](#commit).
 | JSON body | 16 MiB |
 | Encrypted metadata per operation | 4 KiB |
 | Operations per commit | 1000 |
+| Chunks per operation | 100000 |
+| IDs per missing-chunk check | 10000 |
 | Entries per changes page | 1000 |
 | Long-poll timeout | 50 s default, 90 s maximum |
 
@@ -141,7 +143,8 @@ POST commit          [ops]      --> ops may now reference those ids
 
 ### `POST /v1/namespaces/{ns}/chunks/missing`
 
-`{"ids": [...]}` returns `{"missing": [...]}`: the IDs not stored in this namespace.
+`{"ids": [...]}` returns `{"missing": [...]}`: the IDs not stored in this namespace,
+each once, in the order first asked for. More than 10000 IDs is a 400 `malformed`.
 Chunks are never shared between namespaces.
 
 ### `PUT /v1/namespaces/{ns}/chunks/{id}`
@@ -197,7 +200,8 @@ is true. `limit` defaults to, and is capped at, 1000.
 
 `POST /v1/namespaces/{ns}/commit` with `{"ops": [...]}` applies up to 1000 operations,
 in order, in one transaction. Each operation succeeds or fails on its own, and later
-operations see the effects of earlier ones.
+operations see the effects of earlier ones. More operations, an operation listing more
+than 100000 chunks, or metadata over 4 KiB is a 400 `malformed`, and nothing is applied.
 
 | `op` | Fields | New `rev` |
 |---|---|---|

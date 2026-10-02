@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use klenba_core::metadata::EntryKind;
-use klenba_core::{EntryId, NameTag, NamespaceId};
-use klenba_protocol::limits::MAX_ENCRYPTED_METADATA;
+use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId};
+use klenba_protocol::limits::{MAX_CHUNKS_PER_OP, MAX_ENCRYPTED_METADATA};
 use klenba_protocol::*;
 
 use crate::{Backend, file_op, pseudo_random, status};
@@ -83,6 +83,46 @@ pub async fn commit_limits<B: Backend>(server: B) {
                 .unwrap_err()
         ),
         400
+    );
+
+    // One chunk over the limit is refused before any is looked up; at the limit, the
+    // operation is applied and fails only because the chunks are not stored.
+    let listing = |n: usize| Op::Create {
+        entry_id: EntryId::random(),
+        parent_id: EntryId::ROOT,
+        kind: EntryKind::File,
+        name_tag: NameTag::from_bytes([2; 32]),
+        encrypted_metadata: vec![1, 2, 3],
+        chunks: (0..n)
+            .map(|i| ChunkRef {
+                id: ChunkId::from_bytes(pseudo_random(32, i as u64 + 1).try_into().unwrap()),
+                len: 100,
+            })
+            .collect(),
+    };
+    assert_eq!(
+        status(
+            &bob.client
+                .commit(bob.namespace_id, vec![listing(MAX_CHUNKS_PER_OP + 1)])
+                .await
+                .unwrap_err()
+        ),
+        400
+    );
+    let results = bob
+        .client
+        .commit(bob.namespace_id, vec![listing(MAX_CHUNKS_PER_OP)])
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            results.as_slice(),
+            [OpResult::Conflict {
+                code: ConflictCode::MissingChunks,
+                ..
+            }]
+        ),
+        "{results:?}"
     );
 }
 
