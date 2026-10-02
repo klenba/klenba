@@ -356,8 +356,8 @@ Each revision of an entry carries metadata as a deterministic CBOR map:
 | `executable` | bool | always `false` for folders |
 
 Readers ignore unknown fields and reject metadata that lacks a required field, has a
-field of the wrong type, has an unknown `kind`, or describes a folder with a size or an
-executable bit.
+field of the wrong type, has an unknown `kind`, describes a folder with a size or an
+executable bit, or has a `name` that [Validation](#validation) refuses.
 
 Metadata is sealed with the namespace metadata key, the namespace key's ID in the
 header, and context `metadata` with the namespace ID, entry ID and revision number.

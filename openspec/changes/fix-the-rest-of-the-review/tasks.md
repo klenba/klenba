@@ -9,7 +9,7 @@
   - `BackupKey`'s equality is constant-time.
 
   Verify the existing tests pass.
-- [ ] 1.3 Metadata decoding checks the entry name with `naming::validate`. New error variants for "no key for namespace" and for an unsupported bundle version. CBOR nesting stops at 16 levels, as `docs/format.md` says. Verify:
+- [x] 1.3 Metadata decoding checks the entry name with `naming::validate`. New error variants for "no key for namespace" and for an unsupported bundle version. CBOR nesting stops at 16 levels, as `docs/format.md` says. Verify:
   - a decode test with an invalid name;
   - the error-message test;
   - the depth test at exactly 16 and 17 levels.

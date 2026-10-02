@@ -93,6 +93,9 @@ impl EntryMetadata {
             executable: f.required("executable")?.into_bool("executable")?,
         };
         metadata.check()?;
+        // Every reader would otherwise have to remember to check it.
+        crate::naming::validate(&metadata.name)
+            .map_err(|e| Error::malformed(format!("invalid entry name: {e}")))?;
         Ok(metadata)
     }
 
@@ -175,6 +178,19 @@ mod tests {
             },
             deleted: false,
         }
+    }
+
+    #[test]
+    fn a_name_no_entry_can_have_is_refused_when_read() {
+        for bad in ["", ".", "..", "a/b", "a\0b"] {
+            let encoded = EntryMetadata::dir(bad, 1).encode().unwrap();
+            assert!(
+                matches!(EntryMetadata::decode(&encoded), Err(Error::Malformed(_))),
+                "{bad:?}"
+            );
+        }
+        let fine = EntryMetadata::dir("Photos", 1).encode().unwrap();
+        assert!(EntryMetadata::decode(&fine).is_ok());
     }
 
     #[test]

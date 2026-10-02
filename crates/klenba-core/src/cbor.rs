@@ -254,7 +254,8 @@ impl<'a> Decoder<'a> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Value, Error> {
-        if depth > MAX_DEPTH {
+        // The root is at depth 0, so at most MAX_DEPTH levels.
+        if depth >= MAX_DEPTH {
             return Err(Error::malformed("CBOR nested too deeply"));
         }
         let initial = self.take(1)?[0];
@@ -393,8 +394,14 @@ mod tests {
 
     #[test]
     fn rejects_deep_nesting() {
-        let bytes = vec![0x81; MAX_DEPTH + 2];
-        assert!(decode(&bytes).is_err());
+        // Arrays of one inside arrays of one, around an integer: one level each.
+        let nested = |levels: usize| {
+            let mut bytes = vec![0x81; levels - 1];
+            bytes.push(0x00);
+            bytes
+        };
+        assert!(decode(&nested(MAX_DEPTH)).is_ok(), "16 levels");
+        assert!(decode(&nested(MAX_DEPTH + 1)).is_err(), "17 levels");
     }
 
     #[test]

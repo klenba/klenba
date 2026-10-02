@@ -175,7 +175,7 @@ impl KeyBundle {
             .namespace_keys
             .iter()
             .find(|k| k.namespace_id == namespace_id)
-            .ok_or_else(|| Error::malformed(format!("no key for namespace {namespace_id}")))?;
+            .ok_or(Error::NoNamespaceKey(namespace_id))?;
         let secret = unwrap(
             master,
             WrappedKeyKind::Namespace,
@@ -318,9 +318,7 @@ impl KeyBundle {
         let mut f = cbor::decode(bytes)?.into_fields("bundle")?;
         let version = f.required("v")?.into_u64("v")?;
         if version != BUNDLE_VERSION {
-            return Err(Error::malformed(format!(
-                "unsupported key bundle version {version}"
-            )));
+            return Err(Error::UnsupportedBundleVersion(version));
         }
         let mut p = f.required("password")?.into_fields("password")?;
         let password = PasswordSlot {

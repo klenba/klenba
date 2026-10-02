@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::KeyId;
+use crate::{KeyId, NamespaceId};
 
 /// Everything that can go wrong in the core format.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,10 @@ pub enum Error {
     Authentication,
     /// A recovery key was entered incorrectly.
     MistypedRecoveryKey(RecoveryKeyProblem),
+    /// The key bundle is in a version this reader does not know: a newer klenba wrote it.
+    UnsupportedBundleVersion(u64),
+    /// The key bundle holds no key for this namespace.
+    NoNamespaceKey(NamespaceId),
 }
 
 /// Why a typed recovery key could not be read.
@@ -57,6 +61,11 @@ impl fmt::Display for Error {
             Error::InvalidParameters(m) => write!(f, "invalid key derivation parameters: {m}"),
             Error::Authentication => f.write_str("wrong password or recovery key"),
             Error::MistypedRecoveryKey(p) => write!(f, "recovery key mistyped: {p}"),
+            Error::UnsupportedBundleVersion(v) => write!(
+                f,
+                "the key bundle is in version {v}, which this klenba cannot read: update klenba"
+            ),
+            Error::NoNamespaceKey(ns) => write!(f, "the key bundle holds no key for namespace {ns}"),
         }
     }
 }
@@ -119,6 +128,14 @@ mod tests {
             (
                 Error::MistypedRecoveryKey(RecoveryKeyProblem::Checksum),
                 "recovery key mistyped: the words do not form a valid recovery key; check each word",
+            ),
+            (
+                Error::UnsupportedBundleVersion(9),
+                "the key bundle is in version 9, which this klenba cannot read: update klenba",
+            ),
+            (
+                Error::NoNamespaceKey(NamespaceId::from_bytes([0xab; 16])),
+                "the key bundle holds no key for namespace abababababababababababababababab",
             ),
         ];
         for (error, expected) in cases {
