@@ -52,7 +52,7 @@
   - The owner set the key from their password manager. `klenba admin backup` took `20261002T010102Z` (266.1 KiB), and the listing showed it.
   - `--check` opened it: 1 user, 1 invite, 1 device and 1 namespace (sequence value 178, 1.2 GiB, 164 entries, 178 revisions, 589 chunks). It then wrongly said the server was empty: every object already held exactly the backup, taken a minute before. Fixed in `13320a4`: the check now says the server already holds exactly what the backup does.
   - The owner deployed the fix. `--check` then said a restore here would be refused: the device's sync had since updated its row in the accounts, so the Worker no longer held exactly the backup. The "already holds exactly" answer is covered under Miniflare.
-- [ ] 5.2 A restore drill on a throwaway `cloudtest` deployment, with a throwaway backup key:
+- [x] 5.2 A restore drill on a throwaway `cloudtest` deployment, with a throwaway backup key:
   1. `klenba admin invite drill`, then `klenba admin backup`;
   2. `npx wrangler delete --env cloudtest`, then deploy it again, and set both secrets;
   3. check that it starts empty (D6's open point);
@@ -65,3 +65,4 @@
   2. **An outage, about 11:31 to 11:40 ACST.** `env.cloudtest` inherited the top-level `routes`, so deploying it moved `api.klenba.app` onto the throwaway Worker, and deleting it then left the domain with no Worker (Cloudflare's error 1016). The owner's computer only waited meanwhile: no errors or sign-out in its log, and nothing written anywhere. The owner redeployed the live Worker, which took the domain back, and `wrangler.toml` now gives `cloudtest` `routes = []`.
   3. Deleting `klenba-cloudtest` removed its objects: deployed again, it answered 404 for the `drill` invite (design D6's open point). The backup stayed in `klenba-test`. Redeploying it touched no domain, and `api.klenba.app` kept answering from the live build.
   4. With both secrets set again, `restore-backup` listed the backup, and `--check` said the Worker was empty and could take it. The restore's report agreed ("0 users, 1 invite and 0 devices, as in the backup"), it ended with the sign-out notice, and the invite looked up as `drill` again.
+  5. Then `klenba-cloudtest` was deleted (with no inherited domain this time; `api.klenba.app` kept answering from the live build), its one object and the `klenba-test` bucket deleted, and the throwaway admin token removed from the owner's keychain. The same day.
