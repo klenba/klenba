@@ -24,7 +24,7 @@
 
 ## 4. Record and CI
 
-- [ ] 4.1 Commit `docs/review-2026-10-02.md`, with a note at its top saying which findings this change fixed. Push, and verify all four CI jobs pass on the last pushed commit.
+- [x] 4.1 Commit `docs/review-2026-10-02.md`, with a note at its top saying which findings this change fixed. Push, and verify all four CI jobs pass on the last pushed commit.
 
 ## 5. With the owner
 
