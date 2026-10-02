@@ -80,6 +80,7 @@ Each failed operation SHALL report a conflict code and the entry's current state
 ### Requirement: Tree rules
 The server SHALL enforce, for every operation, that:
 - the parent is the root or a live folder (`parent_missing`, `parent_not_folder`);
+- the root is never created as an entry: it always exists (`exists`);
 - no other live entry in the same folder has the same name tag (`name_taken`);
 - a `move` does not place an entry inside itself or its own subtree (`cycle`);
 - a folder being deleted has no live children (`not_empty`);
@@ -100,6 +101,10 @@ The server SHALL enforce, for every operation, that:
 #### Scenario: Child of a file
 - **WHEN** an entry is created with a file as its parent
 - **THEN** it fails with `parent_not_folder`
+
+#### Scenario: Creating the root
+- **WHEN** a commit creates an entry whose ID is the root's
+- **THEN** it fails with `exists`, and the changes feed never carries an entry with the root's ID
 
 ### Requirement: Chunk references
 A file's chunk references SHALL all name chunks stored in the same namespace, with lengths equal to the stored chunk sizes (`missing_chunks` otherwise). A folder SHALL have no chunk references (`folder_has_chunks` otherwise).

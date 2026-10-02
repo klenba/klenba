@@ -131,7 +131,7 @@ Every endpoint other than health, invite lookup, signup, prelogin, login and rec
 - **THEN** the server returns 401 and nothing changes
 
 ### Requirement: Login throttling
-After 10 failed authentication attempts (login, recover, or a wrong current password auth key) within 15 minutes for one username, or from one client IP, the server SHALL answer further attempts for that username or IP with 429 and a `Retry-After` header until the window has passed, even when the attempt would have succeeded. The server SHALL keep the failed attempts with the accounts, so that restarting it does not reset the count. On a home server, the client IP SHALL be taken from `X-Forwarded-For` only when the request comes from a configured trusted proxy. On Cloudflare, the client IP SHALL be the one Cloudflare reports for the request, and headers the client sets SHALL have no effect.
+After 10 failed authentication attempts (login, recover, or a wrong current password auth key) within 15 minutes for one username, or from one client IP, the server SHALL answer further attempts for that username or IP with 429 and a `Retry-After` header until the window has passed, even when the attempt would have succeeded. The server SHALL keep the failed attempts with the accounts, so that restarting it does not reset the count. A username that no account could have, one that is not 1 to 64 of `a-z`, `0-9`, `.`, `-` and `_`, SHALL be answered as an unknown username is. Its failure SHALL count against the client IP only, and nothing SHALL be stored under the username. On a home server, the client IP SHALL be taken from `X-Forwarded-For` only when the request comes from a configured trusted proxy. On Cloudflare, the client IP SHALL be the one Cloudflare reports for the request, and headers the client sets SHALL have no effect.
 
 #### Scenario: Guessing passwords
 - **WHEN** 10 wrong logins for one username are made within 15 minutes
@@ -148,6 +148,10 @@ After 10 failed authentication attempts (login, recover, or a wrong current pass
 #### Scenario: On Cloudflare
 - **WHEN** a client of the server on Cloudflare sends `X-Forwarded-For` with varying addresses
 - **THEN** throttling uses the address Cloudflare reports, and the header has no effect
+
+#### Scenario: A username no account could have
+- **WHEN** a login, recover or recovery-bundle request names a 1 MiB username
+- **THEN** it is answered as an unknown username is, nothing is stored under that name, and the failure counts against the client's address
 
 ### Requirement: Recovery bundle
 `POST /v1/recover/bundle` SHALL, given a username and a recovery auth key, return the user's key bundle and bundle revision when the recovery auth key matches. A wrong recovery auth key and an unknown username SHALL produce the same 401 response. A failure SHALL count as a failed authentication attempt for throttling, and a disabled user SHALL receive 403 even with the correct key.
