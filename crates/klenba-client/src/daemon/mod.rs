@@ -11,6 +11,7 @@
 pub mod localnet;
 pub mod log;
 pub mod machine;
+pub mod network;
 pub mod service;
 pub mod wait;
 pub mod watch;
@@ -47,6 +48,10 @@ pub struct DaemonOptions {
     /// How often the clock is looked at, for cycles that fall due and waking from sleep.
     pub tick: Duration,
     pub log: Log,
+    /// Where the computer's addresses come from.
+    pub network: network::Shared,
+    /// How often the addresses are read while offline.
+    pub network_check: Duration,
 }
 
 impl Default for DaemonOptions {
@@ -56,6 +61,8 @@ impl Default for DaemonOptions {
             wait: WaitTiming::default(),
             tick: Duration::from_secs(1),
             log: Log::Stderr,
+            network: network::Shared(Arc::new(network::System)),
+            network_check: Duration::from_secs(2),
         }
     }
 }
@@ -290,11 +297,26 @@ pub async fn run(
     );
     write_status(paths, &machine, &shown);
 
+    let mut addresses = network::Watch::default();
+    let mut checked = Instant::now();
     loop {
+        // While offline, a change of addresses may be the network coming back.
+        if !machine.offline() {
+            addresses.reset();
+        } else if checked.elapsed() >= options.network_check {
+            checked = Instant::now();
+            if addresses.changed(options.network.0.as_ref()) {
+                log.line("the network changed; trying again");
+                machine.network_changed(Instant::now());
+            }
+        }
         let now = Instant::now();
-        let wake = machine
+        let mut wake = machine
             .next()
             .map_or(now + options.tick, |at| at.min(now + options.tick));
+        if machine.offline() {
+            wake = wake.min(checked + options.network_check);
+        }
         tokio::select! {
             () = &mut shutdown => {
                 log.line("klenba daemon stopping");

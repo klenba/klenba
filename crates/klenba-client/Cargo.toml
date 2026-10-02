@@ -16,6 +16,8 @@ blake3 = "1.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
+# The computer's addresses, read while the daemon is offline to notice the network return.
+if-addrs = "0.15"
 keyring = "4"
 notify = "8.2"
 klenba-core.workspace = true

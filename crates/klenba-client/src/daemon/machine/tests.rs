@@ -237,3 +237,67 @@ fn an_unwatched_folder_is_scanned_every_minute() {
     m.done(t1 + secs(122), w0, Ok(()));
     assert_eq!(m.next(), Some(t1 + secs(722)), "back to every 10 minutes");
 }
+
+/// Offline at full backoff: a network change retries at once, not a minute later.
+#[test]
+fn a_network_change_retries_at_once_while_offline() {
+    let (mut m, t0, w0) = settled();
+    let mut t = t0 + secs(1);
+    // Fail until the backoff reaches its 60-second cap.
+    for _ in 0..8 {
+        m.changed(t);
+        assert!(m.start(m.next().unwrap().max(t)));
+        t = m.next().unwrap_or(t).max(t);
+        m.done(t, w0, Err(offline("no route", None)));
+    }
+    assert!(m.offline());
+    assert_eq!(m.next(), Some(t + secs(60)), "at full backoff");
+    let changed = t + secs(5);
+    m.network_changed(changed);
+    assert_eq!(m.next(), Some(changed), "a retry at once");
+    assert!(m.start(changed));
+    m.done(changed, w0, Ok(()));
+    assert!(!m.offline());
+}
+
+/// A server that asked for a pause still gets it.
+#[test]
+fn a_network_change_waits_for_the_server_to_allow_it() {
+    let (mut m, t0, w0) = settled();
+    let t1 = t0 + secs(1);
+    m.changed(t1);
+    assert!(m.start(t1 + secs(2)));
+    m.done(t1 + secs(2), w0, Err(offline("slow down", Some(120))));
+    let asked = t1 + secs(122);
+    assert_eq!(m.next(), Some(asked));
+    m.network_changed(t1 + secs(10));
+    assert_eq!(m.next(), Some(asked), "not before the server allows");
+}
+
+/// Online, a network change is nobody's business.
+#[test]
+fn a_network_change_while_online_starts_nothing() {
+    let (mut m, t0, _) = settled();
+    let before = m.next();
+    m.network_changed(t0 + secs(5));
+    assert_eq!(m.next(), before);
+}
+
+/// A change during a retry leads to one more, once the retry ends.
+#[test]
+fn a_network_change_during_a_retry_leads_to_one_more() {
+    let (mut m, t0, w0) = settled();
+    let t1 = t0 + secs(1);
+    m.changed(t1);
+    assert!(m.start(t1 + secs(2)));
+    m.done(t1 + secs(2), w0, Err(offline("no route", None)));
+    let retry = m.next().unwrap();
+    assert!(m.start(retry));
+    m.network_changed(retry + millis(500));
+    m.done(retry + secs(1), w0, Err(offline("no route", None)));
+    assert_eq!(
+        m.next(),
+        Some(retry + secs(1)),
+        "at once, not after the backoff"
+    );
+}

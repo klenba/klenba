@@ -262,7 +262,9 @@ The background sync never guesses. When it can't go ahead, it waits and says why
   It carries on once the folder is back.
 - **Offline, retrying.** The server can't be reached (a laptop between networks, the
   server restarting) or the keychain isn't unlocked yet. It retries by itself, every
-  minute at most, and at once when something in your folder changes.
+  minute at most, and at once when something in your folder changes. It also notices the
+  computer joining a network, such as Wi-Fi coming back, and retries within a couple of
+  seconds.
 - **Stopped: this computer was signed out**, for example revoked from another device.
   Sign in again, then run `klenba start`.
 

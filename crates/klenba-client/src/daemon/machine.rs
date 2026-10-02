@@ -106,6 +106,8 @@ pub struct Machine {
     last_success: Option<SystemTime>,
     /// The folder is not being watched: scan regularly instead.
     polling: bool,
+    /// The server asked for no retry before this time.
+    not_before: Option<Instant>,
 }
 
 impl Machine {
@@ -123,6 +125,7 @@ impl Machine {
             last_tick: None,
             last_success: None,
             polling: false,
+            not_before: None,
         }
     }
 
@@ -195,6 +198,30 @@ impl Machine {
         self.last_change = Some(now);
     }
 
+    /// The computer's network addresses changed. While offline, that may be the network
+    /// coming back: retry at once, though never sooner than the server asked. While
+    /// online it starts nothing.
+    pub fn network_changed(&mut self, now: Instant) {
+        if !self.offline() {
+            return;
+        }
+        if self.running {
+            self.again = true;
+        } else {
+            self.cycle_at(self.allowed(now));
+        }
+    }
+
+    /// Whether the last cycle could not reach the server, so it is being retried.
+    pub fn offline(&self) -> bool {
+        matches!(self.mode, Mode::Offline { .. })
+    }
+
+    /// `now`, or when the server said to retry if that is later.
+    fn allowed(&self, now: Instant) -> Instant {
+        self.not_before.map_or(now, |at| at.max(now))
+    }
+
     /// The server has changes this computer has not pulled.
     pub fn remote(&mut self, now: Instant) {
         if self.running {
@@ -249,6 +276,7 @@ impl Machine {
     /// A cycle ended.
     pub fn done(&mut self, now: Instant, wall: SystemTime, result: Result<(), Failure>) {
         self.running = false;
+        self.not_before = None;
         let mode = match result {
             Ok(()) => {
                 self.last_success = Some(wall);
@@ -276,6 +304,7 @@ impl Machine {
                     .min(self.timing.backoff_max)
                     .max(retry_after.unwrap_or_default());
                 self.cycle_at(now + wait);
+                self.not_before = retry_after.map(|after| now + after);
                 Mode::Offline { reason, attempts }
             }
             Err(Failure::SignedOut(reason)) => {
@@ -290,7 +319,7 @@ impl Machine {
         self.mode = mode;
         if self.again && !matches!(self.mode, Mode::Stopped(_)) {
             self.again = false;
-            self.cycle_at(now);
+            self.cycle_at(self.allowed(now));
         }
     }
 }

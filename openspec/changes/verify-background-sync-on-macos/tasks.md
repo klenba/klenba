@@ -2,8 +2,8 @@
 
 ## 1. Retry when the network changes
 
-- [ ] 1.1 `Machine::network_changed(now)`: while offline and idle, due now (or at the server's `Retry-After` if later); while offline and running, another cycle wanted; while online, nothing. The backoff count is not reset. Verify machine tests with the fake clock for all three, and for `Retry-After`.
-- [ ] 1.2 A `Network` source of the computer's addresses, real (`if-addrs`) and scripted for tests, and the driver reading it every 2 seconds while offline, feeding a change to the machine. A failed reading is no change. Verify a `daemon_run` test: offline against an unreachable server at full backoff, the scripted addresses change and the server becomes reachable, and the daemon syncs within a few seconds.
+- [x] 1.1 `Machine::network_changed(now)`: while offline and idle, due now (or at the server's `Retry-After` if later); while offline and running, another cycle wanted; while online, nothing. The backoff count is not reset. Verify machine tests with the fake clock for all three, and for `Retry-After`.
+- [x] 1.2 A `Network` source of the computer's addresses, real (`if-addrs`) and scripted for tests, and the driver reading it every 2 seconds while offline, feeding a change to the machine. A failed reading is no change. Verify a `daemon_run` test: offline against an unreachable server at full backoff, the scripted addresses change and the server becomes reachable, and the daemon syncs within a few seconds.
 - [ ] 1.3 `docs/client.md`: what the daemon does when the network comes back. Verify the workspace tests, clippy on Linux and the macOS CI job.
 
 ## 2. Record and CI

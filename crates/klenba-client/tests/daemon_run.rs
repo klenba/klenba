@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use common::Computer;
 use klenba_client::daemon::log::Log;
 use klenba_client::daemon::machine::Timing;
+use klenba_client::daemon::network::{self, Scripted};
 use klenba_client::daemon::wait::WaitTiming;
 use klenba_client::daemon::{self, DaemonOptions, Exit};
 use klenba_client::prompt::ScriptedPrompt;
@@ -50,6 +51,11 @@ impl Running {
 }
 
 fn start_with(c: &Computer, timing: Timing) -> Running {
+    start_on(c, timing, Scripted::default())
+}
+
+/// The daemon, with the computer's addresses as `network` says.
+fn start_on(c: &Computer, timing: Timing, network: Scripted) -> Running {
     let (log, lines) = Log::memory();
     let options = DaemonOptions {
         timing,
@@ -61,6 +67,8 @@ fn start_with(c: &Computer, timing: Timing) -> Running {
         },
         tick: Duration::from_millis(50),
         log,
+        network: network::Shared(Arc::new(network)),
+        network_check: Duration::from_millis(100),
     };
     let (stop, stopped) = oneshot::channel::<()>();
     let (paths, store) = (c.paths.clone(), c.store());
@@ -293,6 +301,45 @@ async fn offline_then_back_without_a_restart() {
         "{:?}",
         daemon.log()
     );
+    daemon.stop().await;
+}
+
+/// Offline long enough that the next retry is half a minute away: the network coming
+/// back retries at once.
+#[tokio::test]
+async fn the_network_coming_back_retries_at_once() {
+    let (mut server, a, b) = two_computers().await;
+    let network = Scripted::default();
+    network.set(&["lo 127.0.0.1", "wlan0 192.168.1.20"]);
+    let slow_backoff = Timing {
+        backoff_first: Duration::from_secs(30),
+        backoff_max: Duration::from_secs(60),
+        ..fast()
+    };
+    let daemon = start_on(&b, slow_backoff, network.clone());
+    eventually("the first cycle", || state(&b) == Some(DaemonState::Idle)).await;
+
+    // The Wi-Fi goes: the server is unreachable, and the address goes with it.
+    server.stop().await;
+    b.write("offline.txt", "written while the network was away");
+    eventually("offline", || state(&b) == Some(DaemonState::Offline)).await;
+    network.set(&["lo 127.0.0.1"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // It comes back, with an address: no need to wait out the 30 seconds.
+    server.restart().await;
+    network.set(&["lo 127.0.0.1", "wlan0 192.168.1.21"]);
+    eventually("online again", || state(&b) == Some(DaemonState::Idle)).await;
+    assert!(
+        daemon
+            .log()
+            .iter()
+            .any(|l| l == "the network changed; trying again"),
+        "{:?}",
+        daemon.log()
+    );
+    a.synced().await;
+    assert_eq!(a.read("offline.txt"), "written while the network was away");
     daemon.stop().await;
 }
 

@@ -179,6 +179,7 @@ async fn a_restore_takes_turns_with_the_background_sync() {
         },
         tick: Duration::from_millis(20),
         log,
+        ..DaemonOptions::default()
     };
     let (stop, stopped) = oneshot::channel::<()>();
     let (paths, store) = (a.paths.clone(), a.store());
