@@ -175,6 +175,32 @@ async fn root_namespace(client: &Client) -> Result<NamespaceId> {
         .ok_or_else(|| Error::other("the server lists no root folder for this account"))
 }
 
+/// Refuses a key bundle older than one this computer has unlocked: a server serving it
+/// would undo a password or recovery-key change.
+pub fn checked_generation(config: &AccountConfig, bundle: &KeyBundle) -> Result<()> {
+    if bundle.generation < config.bundle_generation {
+        return Err(Error::new(
+            ErrorKind::Server,
+            format!(
+                "the server sent an older key bundle (generation {}) than this computer has \
+                 unlocked ({}); refusing it, as it would undo a password or recovery-key change",
+                bundle.generation, config.bundle_generation
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Remembers a later bundle generation in the configuration.
+pub fn remember_generation(paths: &Paths, config: &AccountConfig, generation: u64) -> Result<()> {
+    if generation > config.bundle_generation {
+        let mut later = config.clone();
+        later.bundle_generation = generation;
+        config::save(paths, &later)?;
+    }
+    Ok(())
+}
+
 /// Stores the device's secrets, then the configuration: the last step of signing in.
 #[allow(clippy::too_many_arguments)]
 async fn finish_sign_in(
@@ -186,6 +212,7 @@ async fn finish_sign_in(
     session: &DeviceSession,
     master: &MasterKey,
     namespace_id: NamespaceId,
+    bundle_generation: u64,
 ) -> Result<AccountConfig> {
     let config = AccountConfig {
         server: server.base().to_owned(),
@@ -196,6 +223,7 @@ async fn finish_sign_in(
         key_storage: storage.kind,
         folder: None,
         device_name: device_name.to_owned(),
+        bundle_generation,
     };
     let secrets = DeviceSecrets::new(session.device_token.clone(), master);
     let (store, account) = (storage.store.clone(), config.keychain_account());
@@ -260,6 +288,7 @@ pub async fn signup(
         &session,
         &master,
         namespace_id,
+        account.bundle.generation,
     )
     .await?;
     prompt.say(&format!(
@@ -314,6 +343,7 @@ pub async fn login(
         &session,
         &master,
         namespace_id,
+        bundle.generation,
     )
     .await?;
     prompt.say(&format!("Signed in as {username} on this computer."));
@@ -373,6 +403,7 @@ pub async fn recover(
         &session,
         &master,
         namespace_id,
+        reset.generation,
     )
     .await?;
     prompt.say(&format!(
@@ -523,6 +554,7 @@ pub async fn change_password(
     let session = session(paths, store).await?;
     let account = session.client.account().await?;
     let bundle = KeyBundle::decode(&account.bundle).map_err(Error::from)?;
+    checked_generation(&session.config, &bundle)?;
     let current = prompt.secret("Current password: ")?;
     let (current_keys, master) = unlock_with_password(&bundle, current).await?;
     let new = new_password(prompt, &session.config.username, &session.config.server)?;
@@ -533,6 +565,7 @@ pub async fn change_password(
             .map_err(Error::from)
     })
     .await?;
+    let generation = new_bundle.generation;
     session
         .client
         .change_password(&PasswordChangeRequest {
@@ -543,6 +576,7 @@ pub async fn change_password(
         })
         .await
         .map_err(bundle_conflict)?;
+    remember_generation(paths, &session.config, generation)?;
     prompt.say("Password changed. Use the new password when signing in other computers.");
     Ok(())
 }
@@ -555,6 +589,7 @@ pub async fn replace_recovery_key(
     let session = session(paths, store).await?;
     let account = session.client.account().await?;
     let bundle = KeyBundle::decode(&account.bundle).map_err(Error::from)?;
+    checked_generation(&session.config, &bundle)?;
     let current = prompt.secret("Password: ")?;
     let (current_keys, master) = unlock_with_password(&bundle, current).await?;
     let (new_bundle, recovery_key, recovery_auth) = bundle.regenerate_recovery_key(&master)?;
@@ -569,6 +604,7 @@ pub async fn replace_recovery_key(
         })
         .await
         .map_err(bundle_conflict)?;
+    remember_generation(paths, &session.config, new_bundle.generation)?;
     prompt.say("Recovery key replaced. The old one no longer works.");
     Ok(())
 }

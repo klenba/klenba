@@ -5,9 +5,12 @@ use super::{AuthKey, MasterKey, PrivateKey, public_key_of};
 use crate::cbor::{self, Value};
 use crate::envelope::{self, Context, WrappedKeyKind};
 use crate::secret::Secret32;
-use crate::{Error, KeyId, NamespaceId, UserId, random};
+use crate::{Error, KeyId, NamespaceId, UserId, labels, random};
 
-const BUNDLE_VERSION: u64 = 1;
+/// Bundles from before the generation and the MAC: still read, never written.
+const BUNDLE_V1: u64 = 1;
+/// Bundles with a generation, and a MAC over everything else in them.
+const BUNDLE_V2: u64 = 2;
 
 /// A user's wrapped keys, as stored on the server and fetched by each new device.
 ///
@@ -21,6 +24,14 @@ pub struct KeyBundle {
     pub recovery: RecoverySlot,
     pub namespace_keys: Vec<WrappedNamespaceKey>,
     pub keypair: WrappedKeyPair,
+    /// Raised by every change of the password or the recovery key, so that a client can
+    /// refuse a bundle older than one it has unlocked: a server cannot roll a change back.
+    /// 0 for a version 1 bundle.
+    pub generation: u64,
+    /// A MAC over the rest of the bundle, keyed by the master key, so that the server can
+    /// change nothing in it, the generation and namespace IDs among them. None only for a
+    /// version 1 bundle, which is written as one until its next change.
+    pub mac: Option<[u8; 32]>,
 }
 
 /// The master key, wrapped under a key derived from the password.
@@ -106,7 +117,10 @@ pub fn create_account(
             public_key: public_key_of(&private),
             wrapped_private: wrap(&master, WrappedKeyKind::X25519Private, keypair_id, &private),
         },
-    };
+        generation: 0,
+        mac: None,
+    }
+    .sealed(&master, 1);
     Ok(NewAccount {
         recovery_auth_key: recovery_key.auth_key(),
         recovery_key,
@@ -158,11 +172,47 @@ impl KeyBundle {
             Err(Error::Integrity) => return Err(Error::Authentication),
             Err(other) => return Err(other),
         };
-        Ok(MasterKey {
+        let master = MasterKey {
             user_id: self.user_id,
             id: self.master_key_id,
             secret,
-        })
+        };
+        self.verify(&master)?;
+        Ok(master)
+    }
+
+    /// Checks the bundle against the master key: that it is this master key's, and that
+    /// nothing in it was changed since the MAC was made. A version 1 bundle has no MAC.
+    pub fn verify(&self, master: &MasterKey) -> Result<(), Error> {
+        self.check_owner(master)?;
+        let Some(mac) = self.mac else {
+            return Ok(());
+        };
+        let expected = self.compute_mac(master);
+        let differ = mac
+            .iter()
+            .zip(expected.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        if differ == 0 {
+            Ok(())
+        } else {
+            Err(Error::Integrity)
+        }
+    }
+
+    /// This bundle at `generation`, with its MAC made: version 2.
+    pub(crate) fn sealed(mut self, master: &MasterKey, generation: u64) -> KeyBundle {
+        self.generation = generation;
+        self.mac = Some(self.compute_mac(master));
+        self
+    }
+
+    /// Keyed BLAKE3, with a key derived from the master key, over the version 2 encoding
+    /// of everything but the MAC.
+    fn compute_mac(&self, master: &MasterKey) -> [u8; 32] {
+        let key = super::hkdf(master.secret.expose(), labels::BUNDLE_MAC);
+        let body = cbor::encode(&self.body(BUNDLE_V2));
+        *blake3::keyed_hash(key.expose(), &body).as_bytes()
     }
 
     /// Unwraps the key of one namespace.
@@ -171,6 +221,7 @@ impl KeyBundle {
         master: &MasterKey,
         namespace_id: NamespaceId,
     ) -> Result<NamespaceKey, Error> {
+        self.verify(master)?;
         let entry = self
             .namespace_keys
             .iter()
@@ -187,6 +238,7 @@ impl KeyBundle {
 
     /// Unwraps the X25519 private key and checks it matches the stored public key.
     pub fn private_key(&self, master: &MasterKey) -> Result<PrivateKey, Error> {
+        self.verify(master)?;
         let pair = &self.keypair;
         let secret = unwrap(
             master,
@@ -212,11 +264,11 @@ impl KeyBundle {
         new_password: &str,
         params: Argon2Params,
     ) -> Result<(KeyBundle, AuthKey), Error> {
-        self.check_owner(master)?;
+        self.verify(master)?;
         let (slot, auth) = password_slot(master, new_password, params)?;
         let mut bundle = self.clone();
         bundle.password = slot;
-        Ok((bundle, auth))
+        Ok((bundle.sealed(master, self.generation + 1), auth))
     }
 
     /// Sets a new password using the recovery key, without the old password.
@@ -238,12 +290,16 @@ impl KeyBundle {
         &self,
         master: &MasterKey,
     ) -> Result<(KeyBundle, RecoveryKey, AuthKey), Error> {
-        self.check_owner(master)?;
+        self.verify(master)?;
         let recovery_key = RecoveryKey::generate();
         let mut bundle = self.clone();
         bundle.recovery = recovery_slot(master, &recovery_key);
         let auth = recovery_key.auth_key();
-        Ok((bundle, recovery_key, auth))
+        Ok((
+            bundle.sealed(master, self.generation + 1),
+            recovery_key,
+            auth,
+        ))
     }
 
     fn check_owner(&self, master: &MasterKey) -> Result<(), Error> {
@@ -256,11 +312,25 @@ impl KeyBundle {
         Ok(())
     }
 
-    /// Deterministic CBOR, for storage on the server.
+    /// Deterministic CBOR, for storage on the server: version 2 when the bundle has a
+    /// MAC, otherwise version 1, exactly as it was read.
     pub fn encode(&self) -> Vec<u8> {
+        let mut value = self.body(if self.mac.is_some() {
+            BUNDLE_V2
+        } else {
+            BUNDLE_V1
+        });
+        if let (Some(mac), Value::Map(entries)) = (self.mac, &mut value) {
+            entries.push((Value::text("mac"), Value::bytes(&mac)));
+        }
+        cbor::encode(&value)
+    }
+
+    /// The bundle's map, without the MAC: `version` 2 includes the generation.
+    fn body(&self, version: u64) -> Value {
         let p = &self.password;
-        let value = Value::map([
-            ("v", Value::Uint(BUNDLE_VERSION)),
+        let mut value = Value::map([
+            ("v", Value::Uint(version)),
             ("user_id", Value::bytes(self.user_id.as_bytes())),
             ("master_key_id", Value::bytes(self.master_key_id.as_bytes())),
             (
@@ -311,15 +381,23 @@ impl KeyBundle {
                 ]),
             ),
         ]);
-        cbor::encode(&value)
+        if let (true, Value::Map(entries)) = (version >= BUNDLE_V2, &mut value) {
+            entries.push((Value::text("generation"), Value::Uint(self.generation)));
+        }
+        value
     }
 
     pub fn decode(bytes: &[u8]) -> Result<KeyBundle, Error> {
         let mut f = cbor::decode(bytes)?.into_fields("bundle")?;
         let version = f.required("v")?.into_u64("v")?;
-        if version != BUNDLE_VERSION {
-            return Err(Error::UnsupportedBundleVersion(version));
-        }
+        let (generation, mac) = match version {
+            BUNDLE_V1 => (0, None),
+            BUNDLE_V2 => (
+                f.required("generation")?.into_u64("generation")?,
+                Some(f.required("mac")?.into_byte_array("mac")?),
+            ),
+            other => return Err(Error::UnsupportedBundleVersion(other)),
+        };
         let mut p = f.required("password")?.into_fields("password")?;
         let password = PasswordSlot {
             salt: p.required("salt")?.into_byte_array("salt")?,
@@ -367,6 +445,8 @@ impl KeyBundle {
             recovery,
             namespace_keys,
             keypair,
+            generation,
+            mac,
         })
     }
 }
@@ -457,6 +537,103 @@ mod tests {
 
     fn account() -> NewAccount {
         create_account(UserId::random(), NamespaceId::random(), "hunter2", FAST).unwrap()
+    }
+
+    fn unlock(bundle: &KeyBundle) -> Result<MasterKey, Error> {
+        bundle.unlock_with_password(&bundle.password_keys("hunter2").unwrap())
+    }
+
+    #[test]
+    fn a_new_bundle_is_version_2_at_generation_1_and_round_trips() {
+        let a = account();
+        assert_eq!(a.bundle.generation, 1);
+        assert!(a.bundle.mac.is_some());
+        let decoded = KeyBundle::decode(&a.bundle.encode()).unwrap();
+        assert_eq!(decoded, a.bundle);
+        unlock(&decoded).unwrap();
+    }
+
+    #[test]
+    fn the_mac_covers_everything_the_server_holds() {
+        let a = account();
+        let master = unlock(&a.bundle).unwrap();
+        let tampered: Vec<KeyBundle> = vec![
+            KeyBundle {
+                generation: 7,
+                ..a.bundle.clone()
+            },
+            {
+                let mut b = a.bundle.clone();
+                b.namespace_keys[0].namespace_id = NamespaceId::random();
+                b
+            },
+            {
+                let mut b = a.bundle.clone();
+                b.keypair.public_key[0] ^= 1;
+                b
+            },
+            {
+                let mut b = a.bundle.clone();
+                b.password.params = Argon2Params::DEFAULT;
+                b
+            },
+        ];
+        for bundle in tampered {
+            let decoded = KeyBundle::decode(&bundle.encode()).unwrap();
+            assert_eq!(decoded.verify(&master), Err(Error::Integrity));
+            let namespace = decoded.namespace_keys[0].namespace_id;
+            assert_eq!(
+                decoded.namespace_key(&master, namespace).err(),
+                Some(Error::Integrity)
+            );
+        }
+    }
+
+    #[test]
+    fn every_change_raises_the_generation() {
+        let a = account();
+        let master = unlock(&a.bundle).unwrap();
+        let (changed, _) = a
+            .bundle
+            .change_password(&master, "correct horse", FAST)
+            .unwrap();
+        assert_eq!(changed.generation, 2);
+        let (regenerated, _, _) = changed.regenerate_recovery_key(&master).unwrap();
+        assert_eq!(regenerated.generation, 3);
+        regenerated.verify(&master).unwrap();
+    }
+
+    #[test]
+    fn a_version_1_bundle_is_read_and_becomes_version_2_at_its_next_change() {
+        let a = account();
+        let master = unlock(&a.bundle).unwrap();
+        let v1 = KeyBundle {
+            generation: 0,
+            mac: None,
+            ..a.bundle.clone()
+        };
+        let read = KeyBundle::decode(&v1.encode()).unwrap();
+        assert_eq!((read.generation, read.mac), (0, None));
+        assert_eq!(read.encode(), v1.encode(), "written back unchanged");
+        unlock(&read).unwrap();
+        let (changed, _) = read
+            .change_password(&master, "correct horse", FAST)
+            .unwrap();
+        assert_eq!(changed.generation, 1);
+        assert!(changed.mac.is_some());
+    }
+
+    #[test]
+    fn an_unknown_version_says_so() {
+        let mut bytes = account().bundle.encode();
+        // The map's first key is "v" (shortest first), with value 2 just after it.
+        let at = bytes.windows(2).position(|w| w == [0x61, b'v']).unwrap() + 2;
+        assert_eq!(bytes[at], 0x02);
+        bytes[at] = 0x09;
+        assert_eq!(
+            KeyBundle::decode(&bytes).err(),
+            Some(Error::UnsupportedBundleVersion(9))
+        );
     }
 
     #[test]

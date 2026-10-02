@@ -79,6 +79,7 @@ mod tests {
             key_storage: KeyStorage::Keychain,
             folder: folder.map(PathBuf::from),
             device_name: "laptop".into(),
+            bundle_generation: 0,
         }
     }
 

@@ -182,6 +182,12 @@ namespace key
                                                                         seeds the chunker
 ```
 
+A version 2 key bundle carries a MAC, keyed by one more key from the master key:
+
+```text
+bundle MAC key = HKDF(master key, "klenba/v2/bundle/mac")
+```
+
 ### Password
 
 The password is normalized to Unicode NFC, then stretched with **Argon2id** (version
@@ -257,13 +263,32 @@ auth keys. It is a deterministic CBOR map:
 
 | Field | Type | Contents |
 |---|---|---|
-| `v` | uint | `1` |
+| `v` | uint | `1` or `2` |
 | `user_id` | bytes (16) | |
 | `master_key_id` | bytes (16) | |
 | `password` | map | `salt` bytes (16), `m_kib` uint, `t` uint, `p` uint, `key_id` bytes (16), `wrapped_master` bytes |
 | `recovery` | map | `key_id` bytes (16), `wrapped_master` bytes |
 | `namespace_keys` | array of maps | `namespace_id` bytes (16), `key_id` bytes (16), `wrapped` bytes |
 | `keypair` | map | `key_id` bytes (16), `public_key` bytes (32), `wrapped_private` bytes |
+
+Version 2 adds two fields:
+
+| Field | Type | Contents |
+|---|---|---|
+| `generation` | uint | raised by every change of the password or the recovery key; a new account's is `1` |
+| `mac` | bytes (32) | keyed BLAKE3 over the version 2 map without `mac`, with the key `HKDF(master key, "klenba/v2/bundle/mac")` |
+
+The MAC covers every other field, so the server can change none of them: not a
+namespace ID, a slot or the generation. A reader checks it as soon as it holds the
+master key, and refuses the bundle if it does not verify. A client remembers the highest
+generation it has unlocked, and refuses a bundle with a lower one, so a server cannot
+serve an older bundle to undo a password or recovery-key change. A server refuses an
+update whose generation is not higher than the stored one.
+
+A version 1 bundle has neither field, and is read as generation 0. It is written back
+unchanged, as version 1, until its next password or recovery-key change, which writes
+version 2. The `key_bundle_v2` vector seals the `key_bundle` vector's bundle at
+generation 3.
 
 ## Content chunking
 

@@ -21,6 +21,9 @@ pub const NAMESPACE_NAME_TAG: &str = "klenba/v1/namespace/name-tag";
 /// HKDF-SHA256 info: namespace dedup key (keys chunk IDs, seeds the chunker).
 pub const NAMESPACE_DEDUP: &str = "klenba/v1/namespace/dedup";
 
+/// HKDF-SHA256 info: the key of a version 2 bundle's MAC, from the master key.
+pub const BUNDLE_MAC: &str = "klenba/v2/bundle/mac";
+
 /// BLAKE3 `derive_key` context: the chunker's gear table, from the dedup key.
 pub const CHUNKER_GEAR: &str = "klenba v1 chunker gear table";
 
@@ -41,6 +44,7 @@ pub const ALL: &[&str] = &[
     NAMESPACE_METADATA,
     NAMESPACE_NAME_TAG,
     NAMESPACE_DEDUP,
+    BUNDLE_MAC,
     CHUNKER_GEAR,
     ENVELOPE_CHUNK,
     ENVELOPE_METADATA,

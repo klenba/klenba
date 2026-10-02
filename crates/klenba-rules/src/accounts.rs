@@ -65,6 +65,21 @@ fn decode_bundle(bytes: &[u8]) -> ApiResult<KeyBundle> {
     KeyBundle::decode(bytes).map_err(|e| ApiError::malformed(format!("key bundle: {e}")))
 }
 
+/// A changed bundle must be a later generation than the one it replaces, so that the
+/// server's copy only ever moves forward.
+fn check_generation(old: &KeyBundle, new: &KeyBundle) -> ApiResult<()> {
+    if new.generation <= old.generation {
+        return Err(ApiError::new(
+            ErrorCode::BundleConflict,
+            format!(
+                "the new key bundle must be a later generation than {}, not {}",
+                old.generation, new.generation
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn check_params(bundle: &KeyBundle) -> ApiResult<()> {
     bundle
         .password
@@ -523,6 +538,7 @@ async fn change_slot<S: AccountStore>(
             "the new key bundle may only change the {what} slot"
         )));
     }
+    check_generation(&old, &new)?;
     check_params(&new)?;
     let new_rev = stored.bundle_rev + 1;
     let verifier = sha256(new_auth_key);
@@ -654,6 +670,7 @@ pub async fn recover<S: AccountStore>(
             "the new key bundle may only change the password slot",
         ));
     }
+    check_generation(&old, &new)?;
     check_params(&new)?;
     tx.update_bundle(
         user.id,

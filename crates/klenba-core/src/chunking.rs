@@ -73,6 +73,8 @@ pub struct Chunker {
     /// How far into `buffer` the gear hash has been computed.
     scanned: usize,
     hash: u64,
+    /// The most the buffer has held: how far its memory has had file contents in it.
+    high: usize,
 }
 
 /// The gear table is derived from the dedup key, and the buffer holds file contents:
@@ -81,7 +83,11 @@ impl Drop for Chunker {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         self.gear.zeroize();
-        self.buffer.zeroize();
+        // Only as far as file contents ever reached: the buffer has room for 8 MiB, and
+        // wiping all of it for every small file would cost more than chunking it.
+        self.buffer.clear();
+        self.buffer.resize(self.high, 0);
+        self.buffer.as_mut_slice().zeroize();
         self.dedup.zeroize();
         self.hash = 0;
     }
@@ -94,6 +100,7 @@ impl Chunker {
             dedup: blake3::Hasher::new_keyed(keys.dedup.expose()),
             buffer: Vec::with_capacity(MAX_CHUNK),
             scanned: 0,
+            high: 0,
             hash: 0,
         }
     }
@@ -103,6 +110,7 @@ impl Chunker {
         while !data.is_empty() {
             let take = (MAX_CHUNK - self.buffer.len()).min(data.len());
             self.buffer.extend_from_slice(&data[..take]);
+            self.high = self.high.max(self.buffer.len());
             data = &data[take..];
             while let Some(cut) = self.find_cut(false) {
                 on_chunk(self.emit(cut));

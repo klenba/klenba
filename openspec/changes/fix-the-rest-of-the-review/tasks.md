@@ -13,7 +13,7 @@
   - a decode test with an invalid name;
   - the error-message test;
   - the depth test at exactly 16 and 17 levels.
-- [ ] 1.4 Key bundle version 2: a generation, and a MAC over the whole bundle with a key derived from the master key. Version 1 stays readable. Change the password, recovery key or recovery to write version 2 with the next generation. The server refuses a bundle update that does not raise the generation. The client remembers the highest generation it has unlocked, and refuses a lower one. Document it in `docs/format.md`, with vectors. Verify:
+- [x] 1.4 Key bundle version 2: a generation, and a MAC over the whole bundle with a key derived from the master key. Version 1 stays readable. Change the password, recovery key or recovery to write version 2 with the next generation. The server refuses a bundle update that does not raise the generation. The client remembers the highest generation it has unlocked, and refuses a lower one. Document it in `docs/format.md`, with vectors. Verify:
   - a round trip;
   - a tampered generation, namespace ID or slot fails the MAC;
   - a rolled-back bundle is refused by the client;

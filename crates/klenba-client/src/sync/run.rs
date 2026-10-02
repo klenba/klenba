@@ -114,14 +114,18 @@ impl Report {
 }
 
 /// The account's namespace keys, unlocked with this device's master key.
-async fn namespace_keys(session: &account::Session) -> Result<NamespaceKeys> {
+/// The namespace's keys, from the bundle the server holds: checked against the master key,
+/// so the server cannot have changed it, and against the generation this computer last
+/// unlocked, so it cannot be an older one. Answers the bundle's generation too.
+async fn namespace_keys(session: &account::Session) -> Result<(NamespaceKeys, u64)> {
     let account = session.client.account().await?;
     let bundle = KeyBundle::decode(&account.bundle)
         .map_err(|e| Error::other(format!("the account's key bundle cannot be read: {e}")))?;
+    account::checked_generation(&session.config, &bundle)?;
     let key = bundle
         .namespace_key(&session.secrets.master_key(), session.config.namespace_id)
         .map_err(|e| Error::other(format!("the account's keys cannot be unlocked: {e}")))?;
-    Ok(key.subkeys())
+    Ok((key.subkeys(), bundle.generation))
 }
 
 /// What the folder looks like, before anything is done.
@@ -169,7 +173,9 @@ pub struct Syncer {
 impl Syncer {
     pub async fn open(paths: &Paths, store: Arc<dyn KeyStore>) -> Result<Syncer> {
         let session = account::session(paths, store).await?;
-        let keys = Arc::new(namespace_keys(&session).await?);
+        let (keys, generation) = namespace_keys(&session).await?;
+        account::remember_generation(paths, &session.config, generation)?;
+        let keys = Arc::new(keys);
         let folder = folder_of(&session.config)?;
         let state = State::open(&state_path(paths)).await?;
         Ok(Syncer {

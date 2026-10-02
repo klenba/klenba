@@ -65,7 +65,9 @@ impl fmt::Display for Error {
                 f,
                 "the key bundle is in version {v}, which this klenba cannot read: update klenba"
             ),
-            Error::NoNamespaceKey(ns) => write!(f, "the key bundle holds no key for namespace {ns}"),
+            Error::NoNamespaceKey(ns) => {
+                write!(f, "the key bundle holds no key for namespace {ns}")
+            }
         }
     }
 }

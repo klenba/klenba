@@ -51,6 +51,7 @@ fn world(signed_in: bool) -> World {
                 key_storage: KeyStorage::Keychain,
                 folder: Some(home.join("Klenba")),
                 device_name: "laptop".into(),
+                bundle_generation: 0,
             },
         )
         .unwrap();

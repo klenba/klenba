@@ -13,7 +13,7 @@ use crate::keys::bundle::{
     KeyBundle, PasswordSlot, RecoverySlot, WrappedKeyPair, WrappedNamespaceKey,
 };
 use crate::keys::{
-    Argon2Params, NamespaceKey, NamespaceKeys, PasswordKeys, RecoveryKey, public_key_of,
+    Argon2Params, MasterKey, NamespaceKey, NamespaceKeys, PasswordKeys, RecoveryKey, public_key_of,
 };
 use crate::metadata::EntryMetadata;
 use crate::naming::{name_tag, normalize};
@@ -272,11 +272,31 @@ fn key_bundle_vectors() -> Json {
             public_key: seq(0x09),
             wrapped_private: vec![0xdd; 90],
         },
+        generation: 0,
+        mac: None,
     };
     json!({
         "description": "user_id, master_key_id, salt, key IDs and public key count up from \
                         01..09 as 16/32-byte sequences; wrapped keys are 90 bytes of aa, bb, cc, dd; \
                         Argon2 parameters are the minimum (19456 KiB, 2, 1)",
+        "cbor": h(&bundle.encode()),
+    })
+}
+
+fn key_bundle_v2_vectors() -> Json {
+    let Json::String(v1) = &key_bundle_vectors()["cbor"] else {
+        panic!("the version 1 vector is hex")
+    };
+    let v1 = KeyBundle::decode(&hex::decode(v1).unwrap()).unwrap();
+    let master_secret: [u8; 32] = seq(0x0a);
+    let master = MasterKey::from_storage_bytes(v1.user_id, v1.master_key_id, &master_secret);
+    let bundle = v1.sealed(&master, 3);
+    json!({
+        "description": "the version 1 bundle above, at generation 3, with its MAC keyed from \
+                        the master key 0a..29",
+        "master_key": h(&master_secret),
+        "generation": 3,
+        "mac": h(&bundle.mac.unwrap()),
         "cbor": h(&bundle.encode()),
     })
 }
@@ -295,6 +315,7 @@ fn compute() -> Json {
         "metadata": metadata_vectors(),
         "x25519": x25519_vectors(),
         "key_bundle": key_bundle_vectors(),
+        "key_bundle_v2": key_bundle_v2_vectors(),
     })
 }
 

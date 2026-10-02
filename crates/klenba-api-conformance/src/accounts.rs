@@ -365,6 +365,20 @@ pub async fn password_change<B: Backend>(server: B) {
         .unwrap_err();
     assert_eq!(status(&err), 409);
     assert_eq!(err.code(), Some(ErrorCode::BundleConflict));
+    // A bundle that is not a later generation: the stored one's, or an older one.
+    for generation in [bundle.generation, 0] {
+        let stale = klenba_core::keys::KeyBundle {
+            generation,
+            ..new_bundle.clone()
+        };
+        let err = bob
+            .client
+            .change_password(&request(bob.password_auth(), 1, &stale))
+            .await
+            .unwrap_err();
+        assert_eq!(status(&err), 409, "generation {generation}");
+        assert_eq!(err.code(), Some(ErrorCode::BundleConflict));
+    }
 
     let updated = bob
         .client

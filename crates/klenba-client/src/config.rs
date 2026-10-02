@@ -95,6 +95,10 @@ pub struct AccountConfig {
     /// This computer's name, for conflicted copies.
     #[serde(default)]
     pub device_name: String,
+    /// The highest key-bundle generation this computer has unlocked: an older bundle from
+    /// the server is refused, as it would undo a password or recovery-key change.
+    #[serde(default)]
+    pub bundle_generation: u64,
 }
 
 impl AccountConfig {
@@ -258,6 +262,7 @@ mod tests {
             key_storage: KeyStorage::Keychain,
             folder: None,
             device_name: "laptop".into(),
+            bundle_generation: 0,
         }
     }
 
