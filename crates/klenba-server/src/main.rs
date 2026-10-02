@@ -101,6 +101,16 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Completes on Ctrl-C or SIGTERM, which `docker stop` sends: whichever comes first.
+async fn stop_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).expect("signal handling");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+}
+
 const NO_BACKUP_KEY: &str = "backups need a backup key: create one with `klenba-server admin \
      backup-key`, and give it to the server in a file named by backup_key_file, or in \
      KLENBA_BACKUP_KEY";
@@ -123,10 +133,8 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
             let state = AppState::new(data, Clock::system(), &config);
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             tracing::info!("listening on http://{}", listener.local_addr()?);
-            klenba_server::serve(state, listener, async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
-            .await?;
+            klenba_server::serve(state, listener, stop_signal()).await?;
+            tracing::info!("stopped");
         }
         Command::Admin(Admin::MoveChunks) => {
             let ChunkStore::S3(bucket) = &config.chunk_store else {

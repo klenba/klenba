@@ -40,6 +40,8 @@ pub struct AppState {
     pub trusted_proxies: Arc<Vec<IpAddr>>,
     /// Where backups go, when the server has a backup key.
     pub backups: Option<Backups>,
+    /// True once the server is stopping, so the `wait`s in flight answer at once.
+    pub stopping: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 pub fn router(state: AppState) -> Router {

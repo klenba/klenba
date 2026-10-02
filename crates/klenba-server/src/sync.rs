@@ -17,8 +17,8 @@ use crate::notify::Notifier;
 use crate::store::NamespaceStore;
 
 /// Returns the namespaces past their cursor: at once if any already are, otherwise as
-/// soon as a commit advances one, or none when the timeout passes. The caller has checked
-/// that every namespace is mounted for the user.
+/// soon as a commit advances one, or none when the timeout passes or the server stops.
+/// The caller has checked that every namespace is mounted for the user.
 pub async fn wait(
     state: &AppState,
     cursors: &BTreeMap<NamespaceId, u64>,
@@ -38,7 +38,17 @@ pub async fn wait(
         let namespace = state.namespace(ns);
         waiting.spawn(async move { wait_for_commit(&namespace, cursor, timeout).await });
     }
-    while let Some(waited) = waiting.join_next().await {
+    let mut stopping = state.stopping.subscribe();
+    loop {
+        let waited = tokio::select! {
+            waited = waiting.join_next() => waited,
+            // Stopping: nothing changed, as when the timeout passes.
+            _ = stopping.wait_for(|stopping| *stopping) => None,
+        };
+        let Some(waited) = waited else {
+            waiting.abort_all();
+            return Ok(Vec::new());
+        };
         let passed = waited.map_err(|e| {
             tracing::error!("waiting on a namespace stopped: {e}");
             ApiError::internal()
@@ -49,7 +59,6 @@ pub async fn wait(
             return past_their_cursors(state, cursors).await;
         }
     }
-    Ok(Vec::new())
 }
 
 /// Those of the namespaces whose sequence value is past their cursor, in order.

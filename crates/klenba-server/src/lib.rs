@@ -44,6 +44,7 @@ impl AppState {
             clock,
             secret,
             trusted_proxies: Arc::new(config.trusted_proxies.clone()),
+            stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
         }
     }
 
@@ -58,6 +59,7 @@ impl AppState {
             secret: Arc::new([0; 32]),
             trusted_proxies: Arc::new(Vec::new()),
             backups: None,
+            stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
         }
     }
 
@@ -149,12 +151,20 @@ pub async fn serve(
             }
         }
     });
+    // Serving again on the same state, as a test's restart does, starts afresh.
+    state.stopping.send_replace(false);
+    let stopping = state.stopping.clone();
     let app = http::router(state);
     let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown)
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        // The waits in flight answer now, so the graceful stop is left only short
+        // requests to finish.
+        stopping.send_replace(true);
+    })
     .await;
     cleaner.abort();
     result

@@ -2,7 +2,7 @@
 
 ## 1. Stopping the home server
 
-- [ ] 1.1 Stop `serve` on Ctrl-C or SIGTERM, and end `wait`s in flight when it stops (design D1). Add a line to `docs/server.md`'s Docker install saying `docker stop` stops the server cleanly. Verify:
+- [x] 1.1 Stop `serve` on Ctrl-C or SIGTERM, and end `wait`s in flight when it stops (design D1). Add a line to `docs/server.md`'s Docker install saying `docker stop` stops the server cleanly. Verify:
   - a test that starts the `klenba-server` binary on a temporary data directory, holds a 60-second `wait` open, and sends SIGTERM: the wait answers no namespaces changed at once, and the process exits with success within 5 seconds;
   - the existing server tests pass.
 

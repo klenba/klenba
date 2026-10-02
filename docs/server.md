@@ -18,7 +18,9 @@ docker run -d --name klenba -v klenba-data:/data -p 127.0.0.1:8080:8080 klenba-s
 
 The image runs as an unprivileged user, keeps everything under `/data`, and listens on
 port 8080 inside the container. Admin commands run in the same container:
-`docker exec klenba klenba-server admin users`.
+`docker exec klenba klenba-server admin users`. `docker stop klenba` stops it cleanly
+within a few seconds: requests in flight finish, and clients waiting for changes are
+answered at once.
 
 From source, with the Rust toolchain from `rust-toolchain.toml`:
 
