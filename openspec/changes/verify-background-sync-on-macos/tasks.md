@@ -12,7 +12,9 @@
 
 ## 3. On the owner's Mac
 
-- [ ] 3.1 Install the new client on the Mac, signed in to `api.klenba.app`. Run `klenba start`: the app bundle is built and the launch agent runs. Record here.
+- [x] 3.1 Install the new client on the Mac, signed in to `api.klenba.app`. Run `klenba start`: the app bundle is built and the launch agent runs. Record here.
+
+  Done 2026-10-02: the owner built and installed the client on the Mac, signed in to `api.klenba.app` and started the background sync; they report it syncing. `klenba devices` from Linux lists the Mac as `MacBookPro.localdomain` (cb1f3098), last seen 23:18, and no stale device from before the move.
 - [ ] 3.2 A file added on the Mac reaches Linux, and one added on Linux reaches the Mac, with no manual sync. Record here.
 - [ ] 3.3 After a log out and log in, and after a reboot, `klenba status` shows the daemon running and synced. Record here.
 - [ ] 3.4 After sleep and wake, a change made on Linux during sleep arrives within a minute. Record here.
