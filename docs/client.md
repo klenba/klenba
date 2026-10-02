@@ -297,6 +297,10 @@ The background service runs the klenba program from where it was when you ran
 `klenba start`. If you move it, or your package manager installs it somewhere else, run
 `klenba start` again.
 
+On Linux, an update in place reaches the background service when it next starts, at
+your next login. To switch it over now, run `klenba start` again: it restarts the
+service on the new version.
+
 On macOS it runs its own copy, so run `klenba start` again after every update too. macOS
 may then ask for local network access again.
 
