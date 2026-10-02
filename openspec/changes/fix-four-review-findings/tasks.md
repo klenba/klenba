@@ -17,7 +17,7 @@
 
 ## 3. Logout
 
-- [ ] 3.1 Make stash recovery callable without a sync run, put parked items back at the start of `logout`, and refuse when any cannot go back. Make `forget` refuse to delete a stash slot that holds anything (D4). Verify, in `klenba-client`'s tests:
+- [x] 3.1 Make stash recovery callable without a sync run, put parked items back at the start of `logout`, and refuse when any cannot go back. Make `forget` refuse to delete a stash slot that holds anything (D4). Verify, in `klenba-client`'s tests:
   - after a sync stopped right after a stash, `logout` puts the file back and removes `.klenba`;
   - the same with `--force` and the server stopped;
   - with the file's place taken, `logout` fails naming the stash, and the configuration, keys and stash remain.

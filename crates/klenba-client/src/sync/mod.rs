@@ -21,13 +21,75 @@ pub mod state;
 pub mod status;
 pub mod transfer;
 
+use std::path::{Path, PathBuf};
+
 use crate::config::{AccountConfig, Paths};
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorKind, Result};
+
+/// What an interrupted sync left moved aside in the folder's `.klenba`, each item by where
+/// it is: empty when nothing is.
+pub fn parked(folder: &Path) -> Vec<PathBuf> {
+    let tmp = folder.join(scan::WORK_DIR).join("tmp");
+    let mut found = Vec::new();
+    for slot in std::fs::read_dir(&tmp).into_iter().flatten().flatten() {
+        if apply::is_stash_slot(&slot.file_name().to_string_lossy()) {
+            let inside = std::fs::read_dir(slot.path())
+                .into_iter()
+                .flatten()
+                .flatten();
+            found.extend(inside.map(|item| item.path()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Puts back what an interrupted sync parked in the folder's `.klenba`, as the next sync
+/// would, on this computer alone. Answers where anything that cannot go back is, any
+/// parked item the sync state has no record of among them.
+pub async fn put_back_parked(paths: &Paths, config: &AccountConfig) -> Result<Vec<String>> {
+    let Ok(folder) = folder::folder_of(config) else {
+        return Ok(Vec::new());
+    };
+    let db = state::state_path(paths);
+    if db.exists() {
+        let state = state::State::open(&db).await?;
+        let recovered = async {
+            let mut synced = state.synced().await?;
+            apply::recover(&folder, &state, &mut synced).await
+        }
+        .await;
+        state.close().await;
+        let stuck = recovered?;
+        if !stuck.is_empty() {
+            return Ok(stuck);
+        }
+    }
+    Ok(parked(&folder)
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect())
+}
 
 /// Removes this computer's sync state: the state database, the daemon's status and locks,
 /// and the folder's `.klenba` work directory. Never the synced files. After signing in again, the next sync is a
 /// first sync, which adopts identical files without transferring them.
 pub fn forget(paths: &Paths, config: &AccountConfig) -> Result<()> {
+    // Never an item a sync moved aside: refused before anything is removed.
+    if let Ok(folder) = folder::folder_of(config) {
+        let parked = parked(&folder);
+        if !parked.is_empty() {
+            let list: Vec<String> = parked.iter().map(|p| p.display().to_string()).collect();
+            return Err(Error::new(
+                ErrorKind::Folder,
+                format!(
+                    "an earlier sync left {} moved aside; move it back into the folder, then \
+                     try again",
+                    list.join(", ")
+                ),
+            ));
+        }
+    }
     let db = state::state_path(paths);
     for suffix in ["", "-wal", "-shm"] {
         let mut name = db.clone().into_os_string();

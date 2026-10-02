@@ -409,7 +409,7 @@ pub async fn session(paths: &Paths, store: Arc<dyn KeyStore>) -> Result<Session>
 
 pub async fn logout(
     paths: &Paths,
-    prompt: &mut dyn Prompt,
+    prompt: &mut (dyn Prompt + Send),
     store: Arc<dyn KeyStore>,
     force: bool,
 ) -> Result<()> {
@@ -426,12 +426,29 @@ pub async fn logout(
 /// `logout`, with the commands that stop the background service supplied (for tests).
 pub async fn logout_with(
     paths: &Paths,
-    prompt: &mut dyn Prompt,
+    prompt: &mut (dyn Prompt + Send),
     store: Arc<dyn KeyStore>,
     force: bool,
     runner: &mut dyn crate::daemon::service::Runner,
 ) -> Result<()> {
     let session = session(paths, store.clone()).await?;
+    // Nothing a sync moved aside is lost: no sync runs meanwhile, and what one left
+    // parked goes back before anything is removed. If any cannot, nothing changes.
+    let _turn = crate::sync::lock::take_sync_lock(paths, &mut || {
+        prompt.say("Waiting for the background sync to finish...");
+    })
+    .await?;
+    let stuck = crate::sync::put_back_parked(paths, &session.config).await?;
+    if !stuck.is_empty() {
+        return Err(Error::new(
+            ErrorKind::Folder,
+            format!(
+                "an earlier sync stopped while moving {}, and it cannot go back in place; move \
+                 it back into the folder yourself, then log out again. Nothing was changed",
+                stuck.join(", ")
+            ),
+        ));
+    }
     let revoked = match session.client.revoke_device(session.config.device_id).await {
         Ok(()) => true,
         // Already revoked elsewhere: nothing left to do on the server.

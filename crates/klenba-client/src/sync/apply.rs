@@ -140,16 +140,7 @@ impl Applier<'_> {
     }
 
     fn remember(&mut self, records: Vec<(EntryId, Record)>) {
-        for (id, record) in records {
-            match record {
-                Record::Put(row) => {
-                    self.synced.insert(id, row);
-                }
-                Record::Remove => {
-                    self.synced.remove(&id);
-                }
-            }
-        }
+        remember(&mut self.synced, records);
     }
 
     /// Records progress for `id` as the disk shows it now.
@@ -666,59 +657,81 @@ impl Applier<'_> {
     /// Puts back whatever a run left stashed, and clears downloads left half done.
     /// Returns where the items that could not be put anywhere are.
     pub async fn recover(&mut self) -> Result<Vec<String>> {
-        let tmp = tmp_dir(self.root);
-        if let Ok(entries) = fs::read_dir(&tmp) {
-            for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with("dl-") {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-        let stashes = self.state.stashes().await?;
-        if stashes.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut disk = RealDisk { root: self.root };
-        let (recovered, stuck) = recover_stashes(&stashes, &mut disk);
-        for Recovered {
-            id,
-            place,
-            at_destination,
-        } in &recovered
-        {
-            let stash = stashes
-                .iter()
-                .find(|s| s.id == *id)
-                .expect("recovered from stashes");
-            let inode = fs::symlink_metadata(self.abs(place))
-                .map_err(|e| io_error(&self.abs(place), e))?
-                .ino();
-            let records = recovery_records(stash, &self.synced, inode, *at_destination);
-            self.state.record_unstashed(&records, *id).await?;
-            self.remember(records);
-            let _ = fs::remove_dir(self.abs(&stash_slot(*id)));
-        }
-        // Rows whose item is no longer stashed (moved before the run stopped).
-        for stash in &stashes {
-            if !stuck.contains(&stash.id) && !recovered.iter().any(|r| r.id == stash.id) {
-                self.state.record_unstashed(&[], stash.id).await?;
-                let _ = fs::remove_dir(self.abs(&stash_slot(stash.id)));
-            }
-        }
-        Ok(stuck
-            .iter()
-            .map(|id| {
-                let mut slot = stash_slot(*id);
-                slot.extend(
-                    stashes
-                        .iter()
-                        .find(|s| s.id == *id)
-                        .and_then(|s| s.from.last().cloned()),
-                );
-                self.abs(&slot).display().to_string()
-            })
-            .collect())
+        recover(self.root, self.state, &mut self.synced).await
     }
+}
+
+/// Applies records to the synced tree in memory.
+fn remember(synced: &mut SyncedTree, records: Vec<(EntryId, Record)>) {
+    for (id, record) in records {
+        match record {
+            Record::Put(row) => {
+                synced.insert(id, row);
+            }
+            Record::Remove => {
+                synced.remove(&id);
+            }
+        }
+    }
+}
+
+/// Puts back whatever a run left stashed, and clears downloads left half done, on the
+/// disk and in the sync state alone: no server, so logout can do it too (`account`).
+/// `synced` is the synced tree, kept up to date with what goes back. Returns where the
+/// items that could not be put anywhere are.
+pub async fn recover(root: &Path, state: &State, synced: &mut SyncedTree) -> Result<Vec<String>> {
+    let tmp = tmp_dir(root);
+    if let Ok(entries) = fs::read_dir(&tmp) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("dl-") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let stashes = state.stashes().await?;
+    if stashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut disk = RealDisk { root };
+    let (recovered, stuck) = recover_stashes(&stashes, &mut disk);
+    for Recovered {
+        id,
+        place,
+        at_destination,
+    } in &recovered
+    {
+        let stash = stashes
+            .iter()
+            .find(|s| s.id == *id)
+            .expect("recovered from stashes");
+        let inode = fs::symlink_metadata(disk_path(root, place))
+            .map_err(|e| io_error(&disk_path(root, place), e))?
+            .ino();
+        let records = recovery_records(stash, synced, inode, *at_destination);
+        state.record_unstashed(&records, *id).await?;
+        remember(synced, records);
+        let _ = fs::remove_dir(disk_path(root, &stash_slot(*id)));
+    }
+    // Rows whose item is no longer stashed (moved before the run stopped).
+    for stash in &stashes {
+        if !stuck.contains(&stash.id) && !recovered.iter().any(|r| r.id == stash.id) {
+            state.record_unstashed(&[], stash.id).await?;
+            let _ = fs::remove_dir(disk_path(root, &stash_slot(stash.id)));
+        }
+    }
+    Ok(stuck
+        .iter()
+        .map(|id| {
+            let mut slot = stash_slot(*id);
+            slot.extend(
+                stashes
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .and_then(|s| s.from.last().cloned()),
+            );
+            disk_path(root, &slot).display().to_string()
+        })
+        .collect())
 }
 
 /// Removes a folder whose contents all went, along with any junk the scan ignores.
