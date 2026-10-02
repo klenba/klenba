@@ -209,7 +209,11 @@ async fn an_interrupted_restore_is_finished_by_the_next() {
     restore_yes(&a, "Photos/p1.jpg", Target::Last).await;
 
     let second = restore_yes(&a, "Photos", Target::Before(before_deleting)).await;
-    assert_eq!(second.summary.brought_back, 3, "only what was not done yet");
+    assert_eq!(
+        second.summary.brought_back.len(),
+        3,
+        "only what was not done yet"
+    );
     assert_eq!(second.done, 3);
     assert_eq!(
         a.tree(),

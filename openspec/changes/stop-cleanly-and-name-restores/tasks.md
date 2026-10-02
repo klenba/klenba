@@ -8,7 +8,7 @@
 
 ## 2. Naming what a restore changes
 
-- [ ] 2.1 Keep paths in the restore plan's summary, and name them in `describe` (D2). Verify:
+- [x] 2.1 Keep paths in the restore plan's summary, and name them in `describe` (D2). Verify:
   - unit tests of `describe`: the three kinds named and sorted, 10 named, then "and N more";
   - the plan's existing tests, updated for paths in place of counts;
   - the restore flow's tests still pass.

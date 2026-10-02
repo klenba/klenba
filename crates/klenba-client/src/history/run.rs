@@ -102,6 +102,25 @@ async fn refresh(syncer: &Syncer) -> Result<Vec<Revision>> {
     syncer.state().history().await
 }
 
+/// How many paths of each kind the plan names, before saying how many more.
+pub const NAMED: usize = 10;
+
+/// Names up to [`NAMED`] of `paths`, sorted, under `heading`, then how many more.
+fn named(lines: &mut Vec<String>, heading: &str, paths: &[Vec<String>]) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut names: Vec<String> = paths.iter().map(|p| shown(p)).collect();
+    names.sort();
+    lines.push(format!("  {heading}:"));
+    for name in names.iter().take(NAMED) {
+        lines.push(format!("    {name}"));
+    }
+    if names.len() > NAMED {
+        lines.push(format!("    and {} more", names.len() - NAMED));
+    }
+}
+
 /// What the restore is about to do, in words: the lines shown before asking.
 pub fn describe(path: &[String], target: Target, summary: &Summary) -> Vec<String> {
     let what = match target {
@@ -115,14 +134,14 @@ pub fn describe(path: &[String], target: Target, summary: &Summary) -> Vec<Strin
             parts.push(format!("{n} {} {rest}", if n == 1 { one } else { many }));
         }
     };
-    count(summary.brought_back, "file", "files", "brought back");
+    count(summary.brought_back.len(), "file", "files", "brought back");
     count(
-        summary.put_back,
+        summary.put_back.len(),
         "file",
         "files",
         "put back to an earlier version",
     );
-    count(summary.folders, "folder", "folders", "brought back");
+    count(summary.folders.len(), "folder", "folders", "brought back");
     count(
         summary.left_alone,
         "newer file",
@@ -133,6 +152,13 @@ pub fn describe(path: &[String], target: Target, summary: &Summary) -> Vec<Strin
     if !parts.is_empty() {
         lines.push(format!("  {}.", parts.join(", ")));
     }
+    named(
+        &mut lines,
+        "Put back to an earlier version",
+        &summary.put_back,
+    );
+    named(&mut lines, "Brought back", &summary.brought_back);
+    named(&mut lines, "Folders brought back", &summary.folders);
     for (p, why) in &summary.cannot {
         lines.push(format!("  {}: cannot be restored, {why}", shown(p)));
     }
@@ -288,4 +314,63 @@ async fn commit(syncer: &Syncer, plan: &Plan, restore: &mut Restore) -> Result<(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(names: &[&str]) -> Vec<Vec<String>> {
+        names
+            .iter()
+            .map(|n| n.split('/').map(str::to_owned).collect())
+            .collect()
+    }
+
+    #[test]
+    fn what_comes_back_is_named() {
+        let summary = Summary {
+            brought_back: paths(&["split-check-2026-10-01.bin"]),
+            left_alone: 1,
+            ..Default::default()
+        };
+        // The first line says when, in this computer's time zone.
+        assert_eq!(
+            describe(&[], Target::Before(1_790_820_840), &summary)[1..],
+            [
+                "  1 file brought back, 1 newer file left alone.",
+                "  Brought back:",
+                "    split-check-2026-10-01.bin",
+            ]
+        );
+    }
+
+    #[test]
+    fn ten_of_each_kind_then_how_many_more() {
+        let deleted: Vec<String> = (1..=14)
+            .rev()
+            .map(|n| format!("photos/{n:02}.jpg"))
+            .collect();
+        let deleted: Vec<&str> = deleted.iter().map(String::as_str).collect();
+        let summary = Summary {
+            brought_back: paths(&deleted),
+            put_back: paths(&["photos/notes.txt"]),
+            folders: paths(&["photos/old"]),
+            ..Default::default()
+        };
+        let lines = describe(&["photos".to_owned()], Target::Before(0), &summary);
+        assert_eq!(
+            lines[1],
+            "  14 files brought back, 1 file put back to an earlier version, 1 folder brought back."
+        );
+        assert_eq!(
+            lines[2..4],
+            ["  Put back to an earlier version:", "    photos/notes.txt"]
+        );
+        assert_eq!(lines[4], "  Brought back:");
+        let first_ten: Vec<String> = (1..=10).map(|n| format!("    photos/{n:02}.jpg")).collect();
+        assert_eq!(lines[5..15], first_ten[..], "sorted, the first 10");
+        assert_eq!(lines[15], "    and 4 more");
+        assert_eq!(lines[16..], ["  Folders brought back:", "    photos/old"]);
+    }
 }

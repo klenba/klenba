@@ -69,11 +69,11 @@ pub const FOLDER_WHERE_FILE: &str = "a file is there now, and a folder was then"
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
     /// Files brought back where nothing is now.
-    pub brought_back: usize,
+    pub brought_back: Vec<Vec<String>>,
     /// Files put back to their earlier content.
-    pub put_back: usize,
+    pub put_back: Vec<Vec<String>>,
     /// Folders brought back.
-    pub folders: usize,
+    pub folders: Vec<Vec<String>>,
     /// Files there now that were not there then: left as they are.
     pub left_alone: usize,
     /// Paths that cannot be restored, each with why. Nothing below them is restored.
@@ -301,7 +301,7 @@ impl<'a> Planner<'a> {
             parent,
             restored,
         });
-        self.plan.summary.folders += 1;
+        self.plan.summary.folders.push(path.to_vec());
         self.made.insert(key(path), id);
         Some(id)
     }
@@ -344,7 +344,7 @@ impl<'a> Planner<'a> {
                         content: content.clone(),
                     },
                 });
-                self.plan.summary.put_back += 1;
+                self.plan.summary.put_back.push(path.to_vec());
             }
             Now::Entry(_) | Now::Folder(_) => self.cannot(path, FILE_WHERE_FOLDER),
             Now::Nothing => {
@@ -362,7 +362,7 @@ impl<'a> Planner<'a> {
                         content: content.clone(),
                     },
                 });
-                self.plan.summary.brought_back += 1;
+                self.plan.summary.brought_back.push(path.to_vec());
             }
         }
     }

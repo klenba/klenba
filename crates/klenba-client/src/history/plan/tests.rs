@@ -63,7 +63,7 @@ fn an_earlier_version_is_put_back_in_place() {
         (10, 1),
         "version 1's content and time"
     );
-    assert_eq!(p.summary.put_back, 1);
+    assert_eq!(p.summary.put_back.len(), 1);
 }
 
 #[test]
@@ -105,7 +105,10 @@ fn a_deleted_file_comes_back_with_its_folder() {
         (restored.name.as_str(), content_of(&p.steps[1])),
         ("report.pdf", (10, 2))
     );
-    assert_eq!((p.summary.brought_back, p.summary.folders), (1, 1));
+    assert_eq!(
+        (p.summary.brought_back.len(), p.summary.folders.len()),
+        (1, 1)
+    );
 }
 
 #[test]
@@ -133,7 +136,7 @@ fn a_folder_after_a_mass_deletion() {
         seq += 1;
     }
     let p = plan_of(&h, &["Photos"], Target::Before(before_deleting));
-    assert_eq!(p.summary.brought_back, 212);
+    assert_eq!(p.summary.brought_back.len(), 212);
     assert_eq!(p.steps.len(), 212, "Photos itself is still there");
     assert!(
         p.steps
@@ -142,7 +145,7 @@ fn a_folder_after_a_mass_deletion() {
     );
     // The same from the root of the folder.
     let from_root = plan_of(&h, &[], Target::Before(before_deleting));
-    assert_eq!(from_root.summary.brought_back, 212);
+    assert_eq!(from_root.summary.brought_back.len(), 212);
 }
 
 #[test]
