@@ -1,0 +1,55 @@
+# Tasks
+
+## 1. The sealing, shared
+
+- [ ] 1.1 Move the backup key, names and format from `klenba-server` to `klenba_core::backup` (design D2). `seal` and `open` take a version and the bytes after `taken_at`, with version 1 for the home server's contents and version 2 for an export (D1). Verify:
+  - the moved tests pass in `klenba-core`: a wrong key, an altered byte, a renamed backup, the wrong time inside;
+  - new tests: a version 2 round trip, and each version refused by the other's reader;
+  - `klenba-server`'s backup and restore tests pass unchanged;
+  - a new test: the home server's listing leaves out a `.klenba-worker-backup` object.
+
+## 2. Taking backups on the Worker
+
+- [ ] 2.1 Add an `export` call to each kind of object, answering its rows in one read transaction, and the due rule and retention as plain functions (D3). Verify:
+  - native tests: due with none, not due at 23 hours, due after 24, with no key nothing at all; retention keeping the 7 newest of the Worker's kind only;
+  - a test under Miniflare: an instance's export calls answer what `GET /v1/admin/import/report` counts.
+- [ ] 2.2 Add the hourly check (D3):
+  - the scheduled handler, and the cron trigger `0 * * * *` in `wrangler.toml`;
+  - `POST /v1/admin/backups` and `GET /v1/admin/backups`;
+  - test routes for an instance's check and for raw bucket objects;
+  - the test key in `tests/miniflare.mjs`.
+
+  Verify, in `tests/backup.rs` under Miniflare:
+  - the first check stores one, a check 23 hours later none, and one after 25 hours another;
+  - an eighth leaves 7, and a planted home-server backup is still there;
+  - a stored backup opens with the test key, holds the instance's export, and its bytes contain no username;
+  - `npx wrangler deploy --dry-run` still succeeds.
+- [ ] 2.3 Add `klenba admin backup` and the client's calls, and document backups on Cloudflare in `docs/server.md`: `KLENBA_BACKUP_KEY`, the hourly check, the 7 kept, and the extension. Verify a Miniflare test that `klenba admin backup` prints a name that the listing then shows, and check each documented command against the code.
+
+## 3. Restoring on the Worker
+
+- [ ] 3.1 Add a dry run to both import calls, and the check and restore routes, each opening the backup on the Worker and running the import there (D5). Verify, under Miniflare:
+  - a home `TestServer`'s export, sealed as a version 2 backup and planted, is checked without any change;
+  - it is restored into an empty instance, and the report agrees;
+  - the device's token then works, and the changes feed is as exported;
+  - a restore into an instance with a user is refused, changing nothing;
+  - a backup sealed with another key is refused as unreadable, changing nothing.
+- [ ] 3.2 Add `klenba admin restore-backup [name] [--check]` (D4): the listing, the check, and the restore with the comparison and the sign-out notice. Document restoring on Cloudflare in `docs/server.md` with D6's steps. Verify:
+  - Miniflare tests of all three through the client's code;
+  - `klenba admin --help` lists `backup` and `restore-backup`;
+  - each documented command checked against the code.
+
+## 4. CI
+
+- [ ] 4.1 Push, and verify all four CI jobs pass on the last pushed commit.
+
+## 5. With the owner
+
+- [ ] 5.1 Deploy, and set `KLENBA_BACKUP_KEY` from the password manager. Then `klenba admin backup`, `restore-backup` to list it, and `restore-backup <name> --check`. Record the results here.
+- [ ] 5.2 A restore drill on a throwaway `cloudtest` deployment, with a throwaway backup key:
+  1. `klenba admin invite drill`, then `klenba admin backup`;
+  2. `npx wrangler delete --env cloudtest`, then deploy it again, and set both secrets;
+  3. check that it starts empty (D6's open point);
+  4. `klenba admin restore-backup <name>`, with the report agreeing, and `GET /v1/invites/<code>` answering for `drill`.
+
+  Record the results here. Then delete the deployment and its bucket.
