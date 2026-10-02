@@ -203,6 +203,38 @@ async fn write_invite_then(store: DoAccountStore, then: Then) -> ApiResult<()> {
     }
 }
 
+// ---- Backups ---------------------------------------------------------------------------
+
+/// `__backup_check`: the test instance's hourly backup check, on its clock. Answers
+/// `{"took": <name>}`, or `{"took": null}` when none was due.
+pub async fn backup_check(env: &Env, instance: &str) -> Result<Response> {
+    let (accounts, now) = match self::instance(env, instance).await {
+        Ok(found) => found,
+        Err(e) => return crate::wire::error(e),
+    };
+    match crate::backup::hourly(env, &accounts, now).await {
+        Ok(took) => Response::from_json(&serde_json::json!({ "took": took })),
+        Err(e) => crate::wire::error(e),
+    }
+}
+
+/// `GET` or `PUT /__conformance/bucket/<key>`: an object in the bucket, read or written
+/// whole.
+pub async fn bucket(env: &Env, method: Method, key: &str, body: &[u8]) -> Result<Response> {
+    let objects = crate::r2::Objects::new(env)?;
+    match method {
+        Method::Get => match objects.get(key).await? {
+            Some(bytes) => Response::from_bytes(bytes),
+            None => Response::error("no such object", 404),
+        },
+        Method::Put => {
+            objects.put(key, body.to_vec()).await?;
+            Response::empty()
+        }
+        _ => Response::error("GET or PUT", 405),
+    }
+}
+
 // ---- Test instances --------------------------------------------------------------------
 
 /// The Accounts object of the test instance `instance`: each test has its own users, and

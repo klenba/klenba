@@ -5,7 +5,7 @@
 //!
 //! With `KLENBA_WORKER_URL` set, the tests run against that Worker instead, deployed with
 //! the same feature (`wrangler.toml`'s `cloudtest` environment), and with
-//! `KLENBA_ADMIN_TOKEN` as its admin token.
+//! `KLENBA_ADMIN_TOKEN` as its admin token and `KLENBA_BACKUP_KEY` as its backup key.
 
 #![allow(dead_code)]
 
@@ -39,6 +39,15 @@ static WORKER: OnceCell<Worker> = OnceCell::const_new();
 /// `KLENBA_WORKER_URL`.
 pub async fn worker() -> &'static Worker {
     WORKER.get_or_init(start).await
+}
+
+/// The Worker's backup key: `KLENBA_BACKUP_KEY` for a deployed Worker, otherwise the one
+/// `tests/miniflare.mjs` sets.
+pub fn backup_key() -> klenba_core::backup::BackupKey {
+    let hex = std::env::var("KLENBA_BACKUP_KEY").unwrap_or_else(|_| {
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0".into()
+    });
+    klenba_core::backup::BackupKey::parse(&hex).expect("KLENBA_BACKUP_KEY is a backup key")
 }
 
 /// The Worker's admin token: `KLENBA_ADMIN_TOKEN` for a deployed Worker, otherwise the

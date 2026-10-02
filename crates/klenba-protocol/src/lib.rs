@@ -331,6 +331,29 @@ pub struct AdminQuotaRequest {
     pub quota_bytes: Option<u64>,
 }
 
+/// A backup in the bucket, as `klenba admin restore-backup` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminBackup {
+    /// The UTC time it was taken, as `20261001T030000Z`.
+    pub name: String,
+    /// Unix seconds.
+    pub taken_at: i64,
+    /// Its size in the bucket, in bytes.
+    pub size: u64,
+}
+
+/// The server's backups, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminBackupsResponse {
+    pub backups: Vec<AdminBackup>,
+}
+
+/// The backup just taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminBackupResponse {
+    pub name: String,
+}
+
 // Keep secrets out of debug output.
 macro_rules! redacted_debug {
     ($($t:ty),*) => {$(

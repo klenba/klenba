@@ -139,6 +139,59 @@ impl Chunks {
     }
 }
 
+/// Whole objects in the bucket by key, for the backups (`crate::backup`): small enough
+/// to hold, and never chunk bytes.
+pub struct Objects(Bucket);
+
+impl Objects {
+    pub fn new(env: &Env) -> Result<Objects> {
+        Ok(Objects(env.bucket(BINDING)?))
+    }
+
+    /// The objects directly under `prefix`, by their keys after it, with their sizes.
+    /// Objects in folders below it are left out.
+    pub async fn list(&self, prefix: &str) -> Result<Vec<(String, u64)>> {
+        let mut found = Vec::new();
+        let mut cursor = None;
+        loop {
+            let mut listing = self.0.list().prefix(prefix).delimiter("/");
+            if let Some(cursor) = cursor.take() {
+                listing = listing.cursor(cursor);
+            }
+            let page = listing.execute().await?;
+            for object in page.objects() {
+                if let Some(rest) = object.key().strip_prefix(prefix) {
+                    found.push((rest.to_owned(), object.size()));
+                }
+            }
+            match page.cursor() {
+                Some(next) if page.truncated() => cursor = Some(next),
+                _ => return Ok(found),
+            }
+        }
+    }
+
+    /// The bytes stored under `key`, or none if there are none.
+    pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        let Some(object) = self.0.get(key).execute().await? else {
+            return Ok(None);
+        };
+        match object.body() {
+            Some(body) => body.bytes().await.map(Some),
+            None => Ok(Some(Vec::new())),
+        }
+    }
+
+    pub async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        self.0.put(key, bytes).execute().await.map(|_| ())
+    }
+
+    /// Deletes the object under `key`. Deleting what is not there succeeds.
+    pub async fn delete(&self, key: &str) -> Result<()> {
+        self.0.delete(key).await
+    }
+}
+
 /// The blob store a namespace object's rules get: it keeps no bytes, and refuses every
 /// use, so a rule that reached for bytes inside a call would fail loudly. Bytes go
 /// through [`Chunks`], outside calls.

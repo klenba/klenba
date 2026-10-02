@@ -2,9 +2,10 @@
 //! object for the whole server ([`accounts`]), and each namespace on its own Durable
 //! Object, all on their objects' SQLite and running the rules from `klenba-rules`.
 //!
-//! Not deployable yet: chunk bytes and `wait` are not served, chunks have no R2 and
-//! cleanup no alarms, and nothing deploys it. `wrangler dev` runs it locally, and the
-//! tests in `tests/` test it there.
+//! Chunk bytes are in R2 ([`r2`]), each namespace cleans up by its own alarm
+//! ([`upkeep`]), and an hourly cron trigger backs everything up ([`backup`]).
+//! `wrangler.toml` deploys it (docs/server.md), and the tests in `tests/` run it under
+//! Miniflare.
 //!
 //! The crate builds natively too, for clippy and for those tests' sake, but only runs in
 //! workerd. A panic there leaves the instance unusable and its request unanswered, so
@@ -67,6 +68,12 @@ pub enum Target<'a> {
     /// A namespace object's own calls, as change 1's tests make them.
     #[cfg(feature = "conformance")]
     Namespace(&'a str),
+    /// A test instance's hourly backup check, on its clock.
+    #[cfg(feature = "conformance")]
+    BackupCheck(&'a str),
+    /// An object in the bucket by key, for tests to look inside backups and plant them.
+    #[cfg(feature = "conformance")]
+    Bucket(&'a str),
 }
 
 /// Where the request for `path` goes. Without the `conformance` feature, everything goes
@@ -77,11 +84,17 @@ pub fn target(path: &str) -> Target<'_> {
         if path.starts_with("/__conformance/accounts/") {
             return Target::NewAccounts;
         }
+        if let Some(key) = path.strip_prefix("/__conformance/bucket/") {
+            return Target::Bucket(key);
+        }
         if path.starts_with("/__conformance/") {
             return Target::NewNamespace;
         }
         if let Some(rest) = path.strip_prefix("/__test/") {
             let (instance, rest) = rest.split_once('/').unwrap_or((rest, ""));
+            if rest == "__backup_check" {
+                return Target::BackupCheck(instance);
+            }
             if rest.starts_with("__") {
                 return Target::InstanceAccounts(instance);
             }
@@ -97,6 +110,17 @@ pub fn target(path: &str) -> Target<'_> {
     Target::Front {
         instance: None,
         path,
+    }
+}
+
+/// The hourly cron trigger (`wrangler.toml`): a backup of the deployed Worker when one is
+/// due (`backup`). A failure is tried again an hour later.
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    match backup::hourly(&env, ACCOUNTS, now()).await {
+        Ok(Some(name)) => console_log!("backed up as {name}"),
+        Ok(None) => {}
+        Err(e) => console_error!("a backup failed ({e}); the next hourly check tries again"),
     }
 }
 
@@ -163,6 +187,10 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 .get_stub()?;
             forward(stub, &req, &body).await
         }
+        #[cfg(feature = "conformance")]
+        Target::BackupCheck(instance) => conformance::backup_check(&env, instance).await,
+        #[cfg(feature = "conformance")]
+        Target::Bucket(key) => conformance::bucket(&env, req.method(), key, &body.to_vec()).await,
         #[cfg(feature = "conformance")]
         Target::Namespace(id) => {
             let stub = env

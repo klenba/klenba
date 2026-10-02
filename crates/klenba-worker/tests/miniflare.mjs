@@ -26,7 +26,11 @@ const options = convertV4MiniflareOptions({
     ACCOUNTS: { className: "AccountsObject", useSQLite: true },
   },
   r2Buckets: ["CHUNKS"],
-  bindings: { KLENBA_ADMIN_TOKEN: "test-admin-token" },
+  bindings: {
+    KLENBA_ADMIN_TOKEN: "test-admin-token",
+    // The backup key, as `tests/common/mod.rs`'s backup_key().
+    KLENBA_BACKUP_KEY: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  },
 });
 // Miniflare 5's own setting: the converter has no equivalent for it.
 options.resourcePersistencePath = storage;

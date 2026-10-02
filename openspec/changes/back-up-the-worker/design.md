@@ -56,7 +56,7 @@
 
 ```text
  cron "0 * * * *" --> scheduled handler (no request, no instance: the real `accounts`)
-   no KLENBA_BACKUP_KEY?         --> log once, nothing else
+   no KLENBA_BACKUP_KEY?         --> nothing at all
    list backups/*.klenba-worker-backup; the newest within a day? --> nothing
    Accounts object  -- export call -->  secret + AccountsExport (one read transaction)
    each namespace it names  -- export call -->  NamespaceExport (one read transaction each)
@@ -70,7 +70,7 @@
   - `accounts` keeps its backups under `backups/`.
   - A test instance's `accounts/<instance>` keeps them under `backups/<instance>/`, so tests sharing one bucket never see each other's.
 - **A failure** is logged, and removes nothing. The next hourly check tries again, because the newest is still old.
-- **On demand:** `POST /v1/admin/backups` runs the same code at once, whether or not one is due. It answers the name, or 409 when no backup key is set (`backup_key_not_set`).
+- **On demand:** `POST /v1/admin/backups` runs the same code at once, whether or not one is due. It answers the name. With no backup key set, it answers 404, as an admin route does without its token, with a message saying to set `KLENBA_BACKUP_KEY`. No new error code reaches the protocol.
 - **Size:** the export is held whole in the Worker's memory, sealed, and put. A household's rows are megabytes at most, against a 128 MB limit.
 
 ### D4. Admin routes and `klenba admin`

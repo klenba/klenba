@@ -7,18 +7,27 @@ mod common;
 use common::OnWorker;
 use klenba_api_conformance::{Account, Backend};
 use klenba_client::api::Client;
+use klenba_core::backup::format;
 use klenba_core::metadata::EntryKind;
 use klenba_core::{EntryId, NameTag};
-use klenba_protocol::export::{AccountsImport, NamespaceExport, NamespaceReport};
-use klenba_protocol::{ChunkRef, Op, OpResult};
+use klenba_protocol::export::{AccountsImport, Export, NamespaceExport, NamespaceReport};
+use klenba_protocol::{AdminBackupsResponse, ChunkRef, Op, OpResult};
+use serde_json::Value;
+
+const HOUR: i64 = 60 * 60;
 
 /// Bob, with a file committed and then changed: one chunk, one entry, two revisions.
 async fn bob_with_a_file(server: &OnWorker) -> Account {
-    let bob = server.signup("bob", "pw").await;
-    let (id, envelope) = bob.encrypt_file(b"a file worth backing up").remove(0);
+    with_a_file(server, "bob").await
+}
+
+/// `username`, with a file committed and then changed.
+async fn with_a_file(server: &OnWorker, username: &str) -> Account {
+    let account = server.signup(username, "pw").await;
+    let (id, envelope) = account.encrypt_file(b"a file worth backing up").remove(0);
     let len = envelope.len() as u32;
-    let ns = bob.namespace_id;
-    bob.client.upload_chunk(ns, id, envelope).await.unwrap();
+    let ns = account.namespace_id;
+    account.client.upload_chunk(ns, id, envelope).await.unwrap();
     let entry = EntryId::random();
     let create = Op::Create {
         entry_id: entry,
@@ -36,10 +45,10 @@ async fn bob_with_a_file(server: &OnWorker) -> Account {
         chunks: vec![ChunkRef { id, len }],
     };
     for op in [create, update] {
-        let results = bob.client.commit(ns, vec![op]).await.unwrap();
+        let results = account.client.commit(ns, vec![op]).await.unwrap();
         assert!(matches!(results[0], OpResult::Ok { .. }), "{results:?}");
     }
-    bob
+    account
 }
 
 /// The instance's admin, as `klenba admin` signs in.
@@ -96,4 +105,114 @@ async fn the_export_calls_answer_what_the_report_counts() {
         (2, 1, 2)
     );
     assert_ne!(accounts.secret, [0; 32], "the server secret comes too");
+}
+
+/// Runs the instance's hourly backup check: the name of the backup it took, if any.
+async fn hourly_check(server: &OnWorker) -> Option<String> {
+    let path = format!("/__test/{}/__backup_check", server.instance);
+    let (status, answer) = server.worker.get(&path).await;
+    assert_eq!(status, 200, "{answer}");
+    answer["took"].as_str().map(str::to_owned)
+}
+
+/// The instance's backups, as the admin route lists them.
+async fn listed(server: &OnWorker) -> AdminBackupsResponse {
+    let (status, answer) = server
+        .admin(reqwest::Method::GET, "/v1/admin/backups", Value::Null)
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    serde_json::from_value(answer).unwrap()
+}
+
+/// The bytes of an object in the bucket, if it is there.
+async fn object(server: &OnWorker, key: &str) -> Option<Vec<u8>> {
+    let url = format!("{}/__conformance/bucket/{key}", server.worker.url);
+    let response = common::client().get(url).send().await.unwrap();
+    match response.status().as_u16() {
+        200 => Some(response.bytes().await.unwrap().to_vec()),
+        404 => None,
+        status => panic!("{status} for {key}"),
+    }
+}
+
+/// Puts an object in the bucket, as something else sharing it would.
+async fn plant(server: &OnWorker, key: &str, bytes: Vec<u8>) {
+    let url = format!("{}/__conformance/bucket/{key}", server.worker.url);
+    let response = common::client().put(url).body(bytes).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 200, "{key}");
+}
+
+fn backup_key(server: &OnWorker, name: &str) -> String {
+    format!("backups/{}/{name}.klenba-worker-backup", server.instance)
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_backup_a_day_seven_kept_and_the_home_servers_left_alone() {
+    let server = OnWorker::new().await;
+    bob_with_a_file(&server).await;
+    let home = format!("backups/{}/20260901T030000Z.klenba-backup", server.instance);
+    plant(&server, &home, b"the home server's".to_vec()).await;
+
+    let first = hourly_check(&server)
+        .await
+        .expect("none yet: the first check takes one");
+    server.advance_clock(23 * HOUR).await;
+    assert_eq!(hourly_check(&server).await, None, "23 hours later");
+    server.advance_clock(2 * HOUR).await;
+    let second = hourly_check(&server)
+        .await
+        .expect("25 hours later, one is due");
+    assert!(second > first, "{second} after {first}");
+    for _ in 0..6 {
+        server.advance_clock(25 * HOUR).await;
+        hourly_check(&server).await.expect("a day later");
+    }
+
+    let backups = listed(&server).await.backups;
+    assert_eq!(backups.len(), 7, "eight taken, seven kept");
+    assert!(
+        backups.windows(2).all(|w| w[0].name > w[1].name),
+        "newest first"
+    );
+    assert_eq!(backups[6].name, second, "the oldest went");
+    assert_eq!(object(&server, &backup_key(&server, &first)).await, None);
+    assert_eq!(
+        object(&server, &home).await.as_deref(),
+        Some(&b"the home server's"[..]),
+        "the home server's backup is not the Worker's to remove"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_backup_holds_the_instance_and_reveals_nothing_without_the_key() {
+    let server = OnWorker::new().await;
+    let alexandra = with_a_file(&server, "alexandra").await;
+    server.invite("bartholomew").await;
+    let name = hourly_check(&server)
+        .await
+        .expect("the first check takes one");
+    let sealed = object(&server, &backup_key(&server, &name))
+        .await
+        .expect("stored under its name");
+    assert_eq!(listed(&server).await.backups[0].size, sealed.len() as u64);
+
+    for word in ["alexandra", "bartholomew", "username"] {
+        let found = sealed.windows(word.len()).any(|w| w == word.as_bytes());
+        assert!(!found, "{word} is readable in the backup");
+    }
+
+    let opened = format::open(&common::backup_key(), &name, format::WORKER, &sealed).unwrap();
+    let export: Export = serde_json::from_slice(&opened.contents).unwrap();
+    assert_eq!(export.exported_at, opened.taken_at);
+    let path = format!("/__test/{}/__export", server.instance);
+    let accounts: AccountsImport =
+        serde_json::from_value(server.worker.get(&path).await.1).unwrap();
+    assert_eq!(export.accounts, accounts.accounts);
+    assert_eq!(export.secret, accounts.secret);
+    let path = format!("/ns/{}/export", alexandra.namespace_id);
+    let namespace: NamespaceExport =
+        serde_json::from_value(server.worker.get(&path).await.1).unwrap();
+    assert_eq!(export.namespaces, vec![namespace]);
 }

@@ -24,6 +24,7 @@ use worker::web_sys::WritableStream;
 use worker::{Date, Delay, Env, Method, Request, Response, console_warn};
 
 use crate::accounts::Session;
+use crate::backup;
 use crate::body::Body;
 use crate::r2::Chunks;
 use crate::routes::Quota;
@@ -66,6 +67,8 @@ pub enum Route<'a> {
     AdminImportAccounts,
     AdminImportNamespace(&'a str),
     AdminImportReport,
+    AdminBackups,
+    AdminBackup,
     NotFound,
 }
 
@@ -86,6 +89,8 @@ impl Route<'_> {
                 | Route::AdminImportAccounts
                 | Route::AdminImportNamespace(_)
                 | Route::AdminImportReport
+                | Route::AdminBackups
+                | Route::AdminBackup
         )
     }
 }
@@ -122,6 +127,8 @@ pub fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
             Route::AdminImportNamespace(ns)
         }
         (Method::Get, ["v1", "admin", "import", "report"]) => Route::AdminImportReport,
+        (Method::Get, ["v1", "admin", "backups"]) => Route::AdminBackups,
+        (Method::Post, ["v1", "admin", "backups"]) => Route::AdminBackup,
         _ => Route::NotFound,
     }
 }
@@ -383,6 +390,23 @@ impl Front<'_> {
                     namespaces,
                 })
             }
+            Route::AdminBackups => {
+                let backups = backup::list(self.env, self.accounts)
+                    .await?
+                    .into_iter()
+                    .map(|b| AdminBackup {
+                        name: b.name,
+                        taken_at: b.taken_at,
+                        size: b.size,
+                    })
+                    .collect();
+                json(&AdminBackupsResponse { backups })
+            }
+            Route::AdminBackup => {
+                let key = backup::configured_key(self.env)?.ok_or_else(backup::no_key)?;
+                let name = backup::take(self.env, self.accounts, &key, now).await?;
+                json(&AdminBackupResponse { name })
+            }
             Route::NotFound => Err(ApiError::not_found()),
         }
     }
@@ -594,6 +618,15 @@ mod tests {
             Route::AdminImportNamespace(ns)
         );
         assert!(route(&Method::Get, "/v1/admin/import/report").is_admin());
+        assert_eq!(
+            route(&Method::Get, "/v1/admin/backups"),
+            Route::AdminBackups
+        );
+        assert_eq!(
+            route(&Method::Post, "/v1/admin/backups"),
+            Route::AdminBackup
+        );
+        assert!(route(&Method::Post, "/v1/admin/backups").is_admin());
         for path in ["/", "/v1", "/v1/health/", "/ns/x/seq", "/v2/health"] {
             assert_eq!(route(&Method::Get, path), Route::NotFound, "{path}");
         }

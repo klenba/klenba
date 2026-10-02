@@ -3,9 +3,19 @@
 //! format (`klenba_core::backup`), and kept in the chunk bucket beside the home server's.
 //!
 //! What is due, and what goes, are decided here from the bucket's listing alone, so the
-//! decisions are tested natively.
+//! decisions are tested natively. Taking one reads the Accounts object, then each
+//! namespace it names, each in one transaction (design D3).
 
-use klenba_core::backup::{self, BackupKey, name};
+use klenba_core::backup::{self, BackupKey, format, name};
+use klenba_protocol::ErrorCode;
+use klenba_protocol::export::{AccountsImport, EXPORT_VERSION, Export};
+use klenba_rules::error::{ApiError, ApiResult};
+use worker::{Env, console_warn};
+use zeroize::Zeroizing;
+
+use crate::r2::Objects;
+use crate::stubs::{AccountsStub, NamespaceStub};
+use crate::wire::internal;
 
 /// The secret holding the backup key. Without it, the Worker takes no backups.
 pub const BACKUP_KEY: &str = "KLENBA_BACKUP_KEY";
@@ -31,7 +41,7 @@ pub fn prefix(accounts: &str) -> String {
 }
 
 /// The bucket key of the backup called `name` under `prefix`.
-pub fn key(prefix: &str, name: &str) -> String {
+pub fn object_key(prefix: &str, name: &str) -> String {
     format!("{prefix}{name}{}", name::WORKER_EXTENSION)
 }
 
@@ -91,6 +101,84 @@ pub fn parse_key(secret: Option<&str>) -> Result<Option<BackupKey>, String> {
         Some(text) => BackupKey::parse(text).map(Some).ok_or_else(|| {
             format!("{BACKUP_KEY} is not a backup key: 64 hexadecimal digits, as `klenba-server admin backup-key` prints")
         }),
+    }
+}
+
+// ---- In the Worker ---------------------------------------------------------------------
+
+/// The backup key the deployment's secret holds, if it is set.
+pub fn configured_key(env: &Env) -> ApiResult<Option<BackupKey>> {
+    let secret = env.var(BACKUP_KEY).ok().map(|v| v.to_string());
+    parse_key(secret.as_deref()).map_err(internal)
+}
+
+/// What a backup needs that the deployment has no backup key.
+pub fn no_key() -> ApiError {
+    ApiError::new(
+        ErrorCode::NotFound,
+        format!(
+            "this server has no backup key: set its {BACKUP_KEY} secret to the key \
+         `klenba-server admin backup-key` printed"
+        ),
+    )
+}
+
+/// The Worker's own backups of the Accounts object `accounts`, newest first.
+pub async fn list(env: &Env, accounts: &str) -> ApiResult<Vec<Stored>> {
+    let objects = Objects::new(env).map_err(internal)?;
+    let files = objects.list(&prefix(accounts)).await.map_err(internal)?;
+    Ok(own(&files))
+}
+
+/// Takes a backup of the Accounts object `accounts`, and every namespace it names, as of
+/// `now`: sealed with `key` and stored, then all but the newest 7 removed. Returns its
+/// name. A failure stores nothing and removes nothing.
+pub async fn take(env: &Env, accounts: &str, key: &BackupKey, now: i64) -> ApiResult<String> {
+    let AccountsImport {
+        secret,
+        accounts: rows,
+    } = AccountsStub::new(env, accounts)?.export().await?;
+    let mut namespaces = Vec::new();
+    for owner in &rows.owners {
+        namespaces.push(NamespaceStub::new(env, owner.namespace)?.export().await?);
+    }
+    let export = Export {
+        version: EXPORT_VERSION,
+        exported_at: now,
+        secret,
+        accounts: rows,
+        namespaces,
+    };
+    let json = Zeroizing::new(serde_json::to_vec(&export).map_err(internal)?);
+    let name = name::for_time(now);
+    let sealed = format::seal(key, &name, format::WORKER, now, &json);
+    let objects = Objects::new(env).map_err(internal)?;
+    let prefix = prefix(accounts);
+    objects
+        .put(&object_key(&prefix, &name), sealed)
+        .await
+        .map_err(internal)?;
+    if let Err(e) = prune(&objects, &prefix).await {
+        console_warn!("could not remove old backups ({e}); the next backup will try again");
+    }
+    Ok(name)
+}
+
+async fn prune(objects: &Objects, prefix: &str) -> worker::Result<()> {
+    for name in to_prune(&own(&objects.list(prefix).await?)) {
+        objects.delete(&object_key(prefix, &name)).await?;
+    }
+    Ok(())
+}
+
+/// The hourly check for the Accounts object `accounts` at `now`: a backup if one is due.
+/// Returns its name if it took one.
+pub async fn hourly(env: &Env, accounts: &str, now: i64) -> ApiResult<Option<String>> {
+    let key = configured_key(env)?;
+    let own = list(env, accounts).await?;
+    match (check(key.is_some(), now, &own), key) {
+        (Check::Due, Some(key)) => take(env, accounts, &key, now).await.map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -155,7 +243,7 @@ mod tests {
         assert_eq!(prefix("accounts"), "backups/");
         assert_eq!(prefix("accounts/abc"), "backups/abc/");
         assert_eq!(
-            key("backups/", "20261001T030000Z"),
+            object_key("backups/", "20261001T030000Z"),
             "backups/20261001T030000Z.klenba-worker-backup"
         );
     }

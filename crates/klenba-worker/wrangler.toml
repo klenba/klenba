@@ -11,6 +11,11 @@ routes = [{ pattern = "api.klenba.app", custom_domain = true }]
 [build]
 command = "worker-build --release"
 
+# The hourly backup check (docs/server.md): a backup when the newest is more than a day
+# old, sealed with the KLENBA_BACKUP_KEY secret. Without that secret, none are taken.
+[triggers]
+crons = ["0 * * * *"]
+
 [[durable_objects.bindings]]
 name = "NAMESPACE"
 class_name = "NamespaceObject"
