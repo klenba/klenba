@@ -41,7 +41,7 @@
 
 ## 4. CI
 
-- [ ] 4.1 Push, and verify all four CI jobs pass on the last pushed commit.
+- [x] 4.1 Push, and verify all four CI jobs pass on the last pushed commit.
 
 ## 5. With the owner
 
