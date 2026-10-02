@@ -31,6 +31,48 @@ async fn a_new_namespace_is_empty() {
     );
 }
 
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn schema_versions_are_recorded_and_migrations_run_once() {
+    let w = worker().await;
+    let answer = w.send(Method::POST, "/__conformance/schema", None).await;
+    assert!(
+        answer.as_ref().is_ok_and(|(status, _)| *status == 200),
+        "{answer:?}\n{}",
+        w.log_tail()
+    );
+}
+
+/// What the rules log reaches the console: here, the store error a move hits when its
+/// entry's revision is missing.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_rules_log_lines_reach_the_console() {
+    let w = worker().await;
+    let (status, _) = w
+        .send(
+            Method::POST,
+            "/__conformance/namespace/a_move_without_its_revision_is_an_error",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status, 200);
+    if w.is_deployed() {
+        return;
+    }
+    // The console's output reaches the log a moment after the answer.
+    let started = std::time::Instant::now();
+    while !w.log().contains("has no row for its revision") {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "no log line\n{}",
+            w.log_tail()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 // ---- klenba-rules' namespace cases, inside the Worker ------------------------------------
 
 const CASES: [&str; 17] = [

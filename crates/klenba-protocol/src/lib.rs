@@ -85,6 +85,8 @@ pub enum ErrorCode {
     OverQuota,
     /// 500
     Internal,
+    /// 503: the server cannot use its database just now; try again later.
+    Unavailable,
 }
 
 impl ErrorCode {
@@ -98,6 +100,7 @@ impl ErrorCode {
         ErrorCode::Throttled,
         ErrorCode::OverQuota,
         ErrorCode::Internal,
+        ErrorCode::Unavailable,
     ];
 
     pub fn http_status(self) -> u16 {
@@ -111,6 +114,7 @@ impl ErrorCode {
             ErrorCode::Throttled => 429,
             ErrorCode::OverQuota => 507,
             ErrorCode::Internal => 500,
+            ErrorCode::Unavailable => 503,
         }
     }
 
@@ -125,6 +129,7 @@ impl ErrorCode {
             ErrorCode::Throttled => "throttled",
             ErrorCode::OverQuota => "over_quota",
             ErrorCode::Internal => "internal",
+            ErrorCode::Unavailable => "unavailable",
         }
     }
 }

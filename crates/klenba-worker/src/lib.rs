@@ -26,6 +26,7 @@ pub mod cleanup;
 pub mod conformance;
 pub mod front;
 pub mod import;
+pub mod logging;
 pub mod r2;
 pub mod routes;
 pub mod sql;
@@ -44,7 +45,7 @@ use klenba_rules::namespace::Namespace;
 use klenba_rules::notify::LocalNotifier;
 use r2::NoBytes;
 use sql::Sql;
-use storage::{DoStore, SCHEMA};
+use storage::{DoStore, MIGRATIONS};
 
 /// The Accounts object of the deployed Worker.
 pub const ACCOUNTS: &str = "accounts";
@@ -119,6 +120,7 @@ pub fn target(path: &str) -> Target<'_> {
 /// due (`backup`). A failure is tried again an hour later.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    logging::init();
     match backup::hourly(&env, ACCOUNTS, now()).await {
         Ok(Some(name)) => console_log!("backed up as {name}"),
         Ok(None) => {}
@@ -128,6 +130,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    logging::init();
     // Every body is read whole before anything else, except an upload's, which streams
     // into R2 without the Worker holding it (`front`).
     let path = req.path();
@@ -209,6 +212,14 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     }
 }
 
+/// What an object whose schema could not be brought up to date answers every call.
+pub(crate) fn unavailable() -> ApiError {
+    ApiError::new(
+        ErrorCode::Unavailable,
+        "the server cannot use its database just now; try again later",
+    )
+}
+
 /// The time, in whole seconds.
 pub fn now() -> i64 {
     (Date::now().as_millis() / 1000) as i64
@@ -268,33 +279,48 @@ pub struct NamespaceObject {
     env: Env,
     store: DoStore,
     notifier: LocalNotifier,
+    /// Why the schema could not be brought up to date, if it could not: every call is
+    /// then answered 503, and the alarm does nothing.
+    broken: Option<String>,
 }
 
 impl DurableObject for NamespaceObject {
     fn new(state: State, env: Env) -> Self {
         console_error_panic_hook::set_once();
+        logging::init();
         let sql = Sql::new(state.storage().sql());
-        // Nothing here can fail but the database itself, and then every call will too.
-        if let Err(e) = sql
-            .apply(SCHEMA)
-            .and_then(|()| sql.apply(&[upkeep::SCHEMA]))
+        let broken = match sql
+            .migrate("namespace", MIGRATIONS)
+            .and_then(|()| sql.migrate("upkeep", upkeep::MIGRATIONS))
         {
-            console_error!("the namespace schema did not apply: {e}");
-        }
+            Ok(()) => None,
+            Err(e) => {
+                console_error!("the namespace schema did not apply: {e}");
+                Some(e.to_string())
+            }
+        };
         NamespaceObject {
             store: DoStore(sql),
             state,
             env,
             notifier: LocalNotifier::default(),
+            broken,
         }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
+        if self.broken.is_some() {
+            return wire::error(unavailable());
+        }
         let path = req.path();
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         #[cfg(feature = "conformance")]
         if let ["__conformance", "namespace", case] = parts.as_slice() {
             return conformance::run_case(self.store.clone(), case).await;
+        }
+        #[cfg(feature = "conformance")]
+        if let ["__conformance", "schema"] = parts.as_slice() {
+            return conformance::schema(&self.store.0);
         }
         let ["ns", id, call @ ..] = parts.as_slice() else {
             return Response::error("not found", 404);
@@ -341,6 +367,9 @@ impl DurableObject for NamespaceObject {
     }
 
     async fn alarm(&self) -> Result<Response> {
+        if let Some(why) = &self.broken {
+            return Err(Error::RustError(format!("not cleaning up: {why}")));
+        }
         let chunks = r2::Chunks::new(&self.env)?;
         let removed = upkeep::run(&self.state, &self.store, &chunks, &self.notifier, now()).await?;
         Response::ok(format!(

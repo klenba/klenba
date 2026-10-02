@@ -14,6 +14,7 @@ use worker::{Env, Method, Response, Result, State};
 
 use crate::account_store::DoAccountStore;
 use crate::call::in_call;
+use crate::sql::Sql;
 use crate::storage::DoStore;
 use crate::stubs::AccountsStub;
 use crate::wire::internal;
@@ -57,6 +58,49 @@ pub async fn run_case(store: DoStore, name: &str) -> Result<Response> {
         recording_chunks,
         cleanup_of_uncommitted_chunks,
         sweeping_leftovers,
+    );
+    Response::ok("passed")
+}
+
+/// Schema versions on this new object: the namespace and upkeep schemas are recorded at
+/// their newest versions; a schema's migrations run once each, in order; and a database
+/// recorded newer than the Worker knows is refused.
+#[allow(clippy::panic)]
+pub fn schema(sql: &Sql) -> Result<Response> {
+    let check = |ok: bool, what: &str| {
+        if !ok {
+            panic!("schema: {what}");
+        }
+    };
+    let version = |name: &str| sql.schema_version(name).unwrap_or(u64::MAX);
+    check(
+        version("namespace") == crate::storage::MIGRATIONS.len() as u64,
+        "the namespace schema is recorded at its newest version",
+    );
+    check(
+        version("upkeep") == crate::upkeep::MIGRATIONS.len() as u64,
+        "the upkeep schema is recorded at its newest version",
+    );
+    // Without IF NOT EXISTS, a migration run twice fails.
+    let first: &[&str] = &["CREATE TABLE probe_one (x INTEGER)"];
+    let second: &[&str] = &["CREATE TABLE probe_two (x INTEGER)"];
+    check(
+        sql.migrate("probe", &[first]).is_ok(),
+        "the first migration",
+    );
+    check(version("probe") == 1, "version 1 recorded");
+    check(
+        sql.migrate("probe", &[first]).is_ok(),
+        "a second apply at the same version is a no-op",
+    );
+    check(
+        sql.migrate("probe", &[first, second]).is_ok(),
+        "only the new migration runs",
+    );
+    check(version("probe") == 2, "version 2 recorded");
+    check(
+        sql.migrate("probe", &[first]).is_err(),
+        "a database newer than the Worker is refused",
     );
     Response::ok("passed")
 }

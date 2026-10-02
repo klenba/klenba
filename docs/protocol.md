@@ -33,6 +33,7 @@ Errors have a JSON body `{"error": "<code>", "message": "<text for people>"}`:
 | 413 | `too_large` | The body is over the limit |
 | 429 | `throttled` | Too many failed attempts; retry after `Retry-After` seconds |
 | 500 | `internal` | |
+| 503 | `unavailable` | The server cannot use its database just now; try again later |
 | 507 | `over_quota` | The upload would exceed the user's quota |
 
 Commit conflicts are not errors: see [Commit](#commit).

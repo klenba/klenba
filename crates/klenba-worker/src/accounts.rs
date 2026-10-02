@@ -18,7 +18,7 @@ use klenba_rules::{accounts, admin};
 use serde::{Deserialize, Serialize};
 use worker::*;
 
-use crate::account_store::{DoAccountStore, SCHEMA};
+use crate::account_store::{DoAccountStore, MIGRATIONS};
 use crate::call::in_call;
 use crate::sql::Sql;
 use crate::wire::{answer, error, internal};
@@ -173,20 +173,38 @@ pub struct ListedUser {
 pub struct AccountsObject {
     state: State,
     store: DoAccountStore,
+    /// Why the schema could not be brought up to date, if it could not: every call is
+    /// then answered 503.
+    broken: Option<String>,
 }
 
 impl DurableObject for AccountsObject {
     fn new(state: State, _env: Env) -> Self {
         console_error_panic_hook::set_once();
+        crate::logging::init();
         let store = DoAccountStore(Sql::new(state.storage().sql()));
-        // Nothing here can fail but the database itself, and then every call will too.
-        if let Err(e) = store.0.apply(SCHEMA).and_then(|()| store.make_secret()) {
-            console_error!("the accounts schema did not apply: {e}");
+        let broken = match store
+            .0
+            .migrate("accounts", MIGRATIONS)
+            .and_then(|()| store.make_secret())
+        {
+            Ok(()) => None,
+            Err(e) => {
+                console_error!("the accounts schema did not apply: {e}");
+                Some(e.to_string())
+            }
+        };
+        AccountsObject {
+            state,
+            store,
+            broken,
         }
-        AccountsObject { state, store }
     }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
+        if self.broken.is_some() {
+            return error(crate::unavailable());
+        }
         // Every route reads the body before it answers.
         let body = req.bytes().await?;
         let path = req.path();

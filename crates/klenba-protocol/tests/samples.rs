@@ -489,7 +489,7 @@ fn codes_have_stable_strings() {
         assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
     }
     let statuses: Vec<u16> = ErrorCode::ALL.iter().map(|c| c.http_status()).collect();
-    assert_eq!(statuses, [400, 401, 403, 404, 409, 413, 429, 507, 500]);
+    assert_eq!(statuses, [400, 401, 403, 404, 409, 413, 429, 507, 500, 503]);
     assert_eq!(ConflictCode::ALL.len(), 12);
 }
 

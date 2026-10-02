@@ -17,7 +17,10 @@ use crate::storage::DoStore;
 /// How long after an upload the alarm runs.
 pub const AFTER: Duration = Duration::from_secs(25 * 60 * 60);
 
-pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS upkeep (id INTEGER PRIMARY KEY \
+/// The upkeep schema's migrations, oldest first: append, never change one.
+pub const MIGRATIONS: &[&[&str]] = &[&[SCHEMA_1]];
+
+const SCHEMA_1: &str = "CREATE TABLE IF NOT EXISTS upkeep (id INTEGER PRIMARY KEY \
                           CHECK (id = 1), namespace BLOB NOT NULL, armed_at INTEGER NOT NULL, \
                           recorded_at INTEGER NOT NULL)";
 

@@ -46,6 +46,49 @@ impl Sql {
         Ok(())
     }
 
+    /// Brings the schema named `name` to its newest version: runs, in order, each of
+    /// `migrations` after the last one recorded, recording each as it goes. Run when the
+    /// object starts, before any await, so the statements and their records are written
+    /// together. A database recorded at a version newer than `migrations` knows is an
+    /// error: an older Worker must not use it.
+    pub fn migrate(&self, name: &str, migrations: &[&[&str]]) -> StoreResult<()> {
+        self.apply(&[
+            "CREATE TABLE IF NOT EXISTS schema_versions (name TEXT PRIMARY KEY, \
+             version INTEGER NOT NULL)",
+        ])?;
+        let recorded = usize::try_from(self.schema_version(name)?).map_err(err)?;
+        if recorded > migrations.len() {
+            return Err(err(format!(
+                "the {name} schema is at version {recorded}, newer than this Worker's {}",
+                migrations.len()
+            )));
+        }
+        for (done, statements) in migrations.iter().enumerate().skip(recorded) {
+            self.apply(statements)?;
+            self.sql
+                .exec(
+                    "INSERT INTO schema_versions (name, version) VALUES (?, ?) \
+                     ON CONFLICT (name) DO UPDATE SET version = excluded.version",
+                    vec![text(name), int(done as u64 + 1)],
+                )
+                .map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// The version the schema named `name` is at: 0 before its first migration.
+    pub fn schema_version(&self, name: &str) -> StoreResult<u64> {
+        Ok(self
+            .tx()
+            .row(
+                "SELECT version FROM schema_versions WHERE name = ?",
+                vec![text(name)],
+            )?
+            .map(|r| r.uint(0))
+            .transpose()?
+            .unwrap_or(0))
+    }
+
     /// Starts a call: nothing abandoned yet.
     pub fn start_call(&self) {
         *self.call.lock().unwrap_or_else(PoisonError::into_inner) = CallState::default();

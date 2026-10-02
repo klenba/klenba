@@ -14,7 +14,12 @@ use worker::SqlStorageValue as V;
 
 use crate::sql::{Row, Sql, SqlTx, blob, err, int, text};
 
-pub const SCHEMA: &[&str] = &[
+/// The accounts schema's migrations, oldest first: append, never change one.
+pub const MIGRATIONS: &[&[&str]] = &[SCHEMA_1];
+
+/// The first version. `IF NOT EXISTS` throughout, as the object made before versions were
+/// recorded already has these tables.
+const SCHEMA_1: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS users (id BLOB PRIMARY KEY, username TEXT NOT NULL UNIQUE, \
      disabled INTEGER NOT NULL DEFAULT 0, quota_bytes INTEGER, created_at INTEGER NOT NULL, \
      password_verifier BLOB NOT NULL, recovery_verifier BLOB NOT NULL, bundle BLOB NOT NULL, \

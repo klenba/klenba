@@ -19,7 +19,12 @@ use klenba_rules::store::{
 
 use crate::sql::{Row, Sql, SqlTx, blob, err, int, text};
 
-pub const SCHEMA: &[&str] = &[
+/// The namespace schema's migrations, oldest first: append, never change one.
+pub const MIGRATIONS: &[&[&str]] = &[SCHEMA_1];
+
+/// The first version. `IF NOT EXISTS` throughout, as objects made before versions were
+/// recorded already have these tables.
+const SCHEMA_1: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK (id = 1), \
      seq INTEGER NOT NULL, usage_bytes INTEGER NOT NULL)",
     "INSERT OR IGNORE INTO state (id, seq, usage_bytes) VALUES (1, 0, 0)",
