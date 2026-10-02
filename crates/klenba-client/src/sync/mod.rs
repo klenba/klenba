@@ -11,6 +11,7 @@
 pub mod apply;
 pub mod folder;
 pub mod lock;
+pub mod meter;
 pub mod model;
 pub mod plan;
 pub mod prefetch;

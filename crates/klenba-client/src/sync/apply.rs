@@ -6,12 +6,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{ErrorKind as IoKind, Read};
+use std::io::{ErrorKind as IoKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use klenba_core::chunking::{Chunker, encrypt_chunk};
+use klenba_core::chunking::{Chunk, chunk_id, encrypt_chunk};
+use klenba_core::envelope::OVERHEAD;
 use klenba_core::keys::NamespaceKeys;
 use klenba_core::metadata::{EntryKind, EntryMetadata};
 use klenba_core::naming::name_tag;
@@ -21,6 +22,7 @@ use klenba_protocol::{Op, OpResult};
 use tokio::sync::Semaphore;
 use tokio::task::{JoinError, JoinSet};
 
+use super::meter::Meter;
 use super::model::{Content, Fingerprint, SyncedTree};
 use super::plan::{
     DiskStep, Plan, Progress, Record, Recovered, STASH_PREFIX, ServerStep, StashDisk, StepKind,
@@ -30,6 +32,7 @@ use super::prefetch::{Prefetch, Wanted};
 use super::scan::{WORK_DIR, disk_path, fingerprint, is_ignored};
 use super::state::State;
 use super::transfer::ServerChunks;
+use crate::account::blocking;
 use crate::api::Client;
 use crate::error::{Error, ErrorKind, Result};
 
@@ -110,6 +113,8 @@ pub struct Applier<'a> {
     /// For tests: stop right after this many actions took effect, before recording the last.
     pub stop_after: Option<usize>,
     pub actions: usize,
+    /// What a person at a terminal sees of the run's progress.
+    pub meter: Arc<Meter>,
 }
 
 impl Applier<'_> {
@@ -328,6 +333,7 @@ impl Applier<'_> {
                             return Ok(());
                         }
                         out.downloaded += 1;
+                        self.meter.downloaded();
                     }
                 }
                 self.tick()?;
@@ -360,6 +366,7 @@ impl Applier<'_> {
                 fs::rename(&tmp, &dest).map_err(|e| io_error(&dest, e))?;
                 self.tick()?;
                 out.downloaded += 1;
+                self.meter.downloaded();
                 progress.disk_done(step);
                 self.record(progress, *id).await?;
             }
@@ -591,9 +598,12 @@ impl Applier<'_> {
         Ok(())
     }
 
-    /// Reads `path` again and starts uploading the chunks in `missing` that it holds,
-    /// each taking one of the run's slots. Returns whether the file still has exactly the
-    /// planned content.
+    /// Starts uploading the chunks in `missing` that the file at `path` holds, each taking
+    /// one of the run's slots. The scan already found where each chunk is: it begins where
+    /// the one before it ends. So only those chunks are read again, on a blocking thread,
+    /// and each must still have its ID. Returns whether the file still has the planned
+    /// size and those chunks; one that changed is synced next time, as its fingerprint
+    /// then differs too.
     async fn upload_file(
         &self,
         path: &Path,
@@ -601,57 +611,65 @@ impl Applier<'_> {
         missing: &mut HashSet<ChunkId>,
         uploads: &mut JoinSet<Result<()>>,
     ) -> Result<bool> {
-        let Ok(mut file) = File::open(path) else {
+        let opened = {
+            let (path, size) = (path.to_owned(), content.size);
+            blocking(move || {
+                Ok(File::open(&path)
+                    .ok()
+                    .filter(|f| f.metadata().is_ok_and(|m| m.len() == size)))
+            })
+            .await?
+        };
+        let Some(file) = opened else {
             return Ok(false);
         };
-        let mut chunker = Some(Chunker::new(self.keys));
-        let mut buf = vec![0u8; 1 << 20];
-        let mut expected = content.chunks.iter();
-        let mut matches = true;
-        loop {
-            let n = match file.read(&mut buf) {
-                Ok(n) => n,
-                Err(_) => return Ok(false),
-            };
-            let mut ready = Vec::new();
-            match chunker.as_mut() {
-                Some(c) if n > 0 => c.update(&buf[..n], |chunk| ready.push(chunk)),
-                _ => chunker
-                    .take()
-                    .expect("finished once")
-                    .finish(|chunk| ready.push(chunk)),
+        let file = Arc::new(std::sync::Mutex::new(file));
+        let mut offset = 0u64;
+        for chunk in &content.chunks {
+            let len = u64::from(chunk.encrypted_len).saturating_sub(OVERHEAD as u64);
+            let at = offset;
+            offset += len;
+            // Each chunk once, however many times it is in this file or others; one this
+            // file turns out not to hold is left for another that does.
+            if !missing.contains(&chunk.id) {
+                continue;
             }
-            for chunk in ready {
-                if expected.next().map(|r| r.id) != Some(chunk.id) {
-                    matches = false;
-                    break;
-                }
-                if missing.remove(&chunk.id) {
-                    let slot = self
-                        .slots
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .expect("a sync's slots are never closed");
-                    let envelope = encrypt_chunk(self.keys, &chunk);
-                    let (client, namespace, id) = (self.client.clone(), self.namespace, chunk.id);
-                    uploads.spawn(async move {
-                        let _slot = slot;
-                        Ok(client.upload_chunk(namespace, id, envelope).await?)
-                    });
-                    // Failures show as soon as they happen, not only at the end.
-                    while let Some(done) = uploads.try_join_next() {
-                        uploaded(done)?;
-                    }
-                }
-            }
-            if !matches {
+            let slot = self
+                .slots
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("a sync's slots are never closed");
+            let (file, keys, id) = (file.clone(), self.keys.clone(), chunk.id);
+            let sealed = blocking(move || {
+                let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+                let mut data = vec![0u8; len as usize];
+                let read = file
+                    .seek(SeekFrom::Start(at))
+                    .and_then(|_| file.read_exact(&mut data));
+                Ok((read.is_ok() && chunk_id(&keys, &data) == id)
+                    .then(|| encrypt_chunk(&keys, &Chunk { id, data })))
+            })
+            .await?;
+            let Some(envelope) = sealed else {
                 return Ok(false);
-            }
-            if n == 0 {
-                return Ok(expected.next().is_none());
+            };
+            missing.remove(&id);
+            let (client, namespace, meter) =
+                (self.client.clone(), self.namespace, self.meter.clone());
+            uploads.spawn(async move {
+                let _slot = slot;
+                let bytes = envelope.len() as u64;
+                client.upload_chunk(namespace, id, envelope).await?;
+                meter.uploaded(bytes);
+                Ok(())
+            });
+            // Failures show as soon as they happen, not only at the end.
+            while let Some(done) = uploads.try_join_next() {
+                uploaded(done)?;
             }
         }
+        Ok(true)
     }
 
     /// Puts back whatever a run left stashed, and clears downloads left half done.

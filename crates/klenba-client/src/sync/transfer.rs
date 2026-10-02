@@ -24,6 +24,7 @@ use tokio::task::JoinHandle;
 
 use super::apply::{io_error, tmp_dir};
 use super::model::Content;
+use crate::account::blocking;
 use crate::api::Client;
 use crate::error::{Error, Result};
 
@@ -83,11 +84,11 @@ async fn finished(fetching: &mut Fetching) -> Result<Vec<u8>> {
 /// Downloads `chunks` several at a time and hands each envelope to `write`, in order. A
 /// chunk's slot is freed once `write` has taken it. The first error stops everything
 /// still downloading.
-pub async fn fetch_in_order<S: ChunkSource>(
+pub async fn fetch_in_order<S: ChunkSource, W: Future<Output = Result<()>>>(
     source: &S,
     slots: &Arc<Semaphore>,
     chunks: &[ChunkRef],
-    mut write: impl FnMut(ChunkId, Vec<u8>) -> Result<()>,
+    mut write: impl FnMut(ChunkId, Vec<u8>) -> W,
 ) -> Result<()> {
     let mut pending: VecDeque<Fetching> = VecDeque::new();
     for chunk in chunks {
@@ -100,7 +101,7 @@ pub async fn fetch_in_order<S: ChunkSource>(
                 biased;
                 bytes = finished(oldest) => {
                     let done = pending.pop_front().expect("the oldest was there");
-                    write(done.id, bytes?)?;
+                    write(done.id, bytes?).await?;
                 }
                 slot = slot(slots) => break slot,
             }
@@ -114,7 +115,7 @@ pub async fn fetch_in_order<S: ChunkSource>(
     }
     while let Some(mut oldest) = pending.pop_front() {
         let bytes = finished(&mut oldest).await?;
-        write(oldest.id, bytes)?;
+        write(oldest.id, bytes).await?;
     }
     Ok(())
 }
@@ -130,33 +131,44 @@ pub fn new_download(root: &Path) -> Result<(PathBuf, File)> {
 
 /// Downloads a file's chunks into `file`, the one at `path`, several at a time, each
 /// decrypted and checked and written in order; then sets its mode and mtime and flushes
-/// it to disk.
+/// it to disk. Decrypting and writing run on a blocking thread, off the ones that serve
+/// the daemon's signals and timers.
 pub async fn download<S: ChunkSource>(
     source: &S,
-    keys: &NamespaceKeys,
+    keys: &Arc<NamespaceKeys>,
     slots: &Arc<Semaphore>,
-    mut file: File,
+    file: File,
     path: &Path,
     content: &Content,
     mtime_ns: i64,
 ) -> Result<()> {
+    let file = Arc::new(std::sync::Mutex::new(file));
     fetch_in_order(source, slots, &content.chunks, |id, envelope| {
-        let data = decrypt_chunk(keys, id, &envelope).map_err(|_| {
-            Error::other(format!(
-                "a downloaded piece of {} failed its check",
-                path.display()
-            ))
-        })?;
-        file.write_all(&data).map_err(|e| io_error(path, e))
+        let (file, keys, path) = (file.clone(), keys.clone(), path.to_owned());
+        blocking(move || {
+            let data = decrypt_chunk(&keys, id, &envelope).map_err(|_| {
+                Error::other(format!(
+                    "a downloaded piece of {} failed its check",
+                    path.display()
+                ))
+            })?;
+            let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
+            file.write_all(&data).map_err(|e| io_error(&path, e))
+        })
     })
     .await?;
-    let mode = if content.exec { 0o755 } else { 0o644 };
-    file.set_permissions(fs::Permissions::from_mode(mode))
-        .map_err(|e| io_error(path, e))?;
-    let mtime = UNIX_EPOCH + Duration::from_nanos(u64::try_from(mtime_ns).unwrap_or(0));
-    file.set_times(FileTimes::new().set_modified(mtime))
-        .map_err(|e| io_error(path, e))?;
-    file.sync_all().map_err(|e| io_error(path, e))
+    let (exec, path) = (content.exec, path.to_owned());
+    blocking(move || {
+        let file = file.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = if exec { 0o755 } else { 0o644 };
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|e| io_error(&path, e))?;
+        let mtime = UNIX_EPOCH + Duration::from_nanos(u64::try_from(mtime_ns).unwrap_or(0));
+        file.set_times(FileTimes::new().set_modified(mtime))
+            .map_err(|e| io_error(&path, e))?;
+        file.sync_all().map_err(|e| io_error(&path, e))
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -240,7 +252,7 @@ mod tests {
         fetch_in_order(fake, slots, chunks, |id, bytes| {
             assert_eq!(bytes, id.as_bytes().to_vec());
             written.push(id);
-            Ok(())
+            std::future::ready(Ok(()))
         })
         .await?;
         Ok(written)

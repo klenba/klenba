@@ -115,7 +115,8 @@ klenba sync
 ```
 
 It uploads what changed here, downloads what changed on your other computers, and prints
-a short summary. Renames and moves are sent as moves, and a file already on the server is
+a short summary. At a terminal it also shows how far it has got as it goes: the files read,
+the pieces uploaded and the files downloaded so far. Renames and moves are sent as moves, and a file already on the server is
 never uploaded twice: a second computer that already has the same files adopts them on its
 first sync. Files that did not change since the last sync are not even read.
 

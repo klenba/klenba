@@ -93,6 +93,11 @@ pub fn match_local(
         .filter_map(|id| synced_path(synced, *id).map(|p| (*id, p)))
         .collect();
     entries.sort();
+    // Each entry's path in normalized form, once, rather than in every pass.
+    let normalized_paths: HashMap<EntryId, Vec<String>> = entries
+        .iter()
+        .map(|(id, path)| (*id, normalized(path)))
+        .collect();
     let mut by_inode: HashMap<u64, Vec<usize>> = HashMap::new();
     for (i, item) in items.iter().enumerate() {
         by_inode.entry(item.fingerprint.inode).or_default().push(i);
@@ -125,7 +130,7 @@ pub fn match_local(
             }
             let s = &synced[id];
             let fp = s.fingerprint;
-            let at_path = by_path.get(&normalized(path));
+            let at_path = by_path.get(&normalized_paths[id]);
             // Only an item spelled the same blocks: a file replaced in place keeps its name,
             // while one differing in case is another file (possible on Linux).
             let path_empty = at_path.is_none_or(|c| {

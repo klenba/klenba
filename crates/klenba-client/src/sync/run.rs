@@ -13,13 +13,16 @@ use klenba_core::keys::{KeyBundle, NamespaceKeys};
 use super::apply::{Applied, Applier};
 use super::folder::folder_of;
 use super::lock;
+use super::meter::Meter;
+use super::model::SyncedTree;
 use super::plan::{
-    FolderState, PlanInput, check_folder, deletions, match_local, needs_confirmation, paths, plan,
+    FolderState, Matched, PlanInput, check_folder, deletions, match_local, needs_confirmation,
+    paths, plan,
 };
 use super::pull::pull;
 use super::scan::{SkipReason, disk_path, is_ignored, read_content, scan};
 use super::state::{State, state_path};
-use crate::account;
+use crate::account::{self, blocking};
 use crate::config::Paths;
 use crate::error::{Error, ErrorKind, Result};
 use crate::keystore::KeyStore;
@@ -235,7 +238,8 @@ impl Syncer {
         prompt: &mut (dyn Prompt + Send),
     ) -> Result<Report> {
         let device = &self.session.config.device_name;
-        let mut report = run(
+        let meter = Arc::new(Meter::new(prompt.interactive()));
+        let ran = run(
             &self.session,
             &self.keys,
             &self.folder,
@@ -243,8 +247,11 @@ impl Syncer {
             &self.state,
             options,
             prompt,
+            &meter,
         )
-        .await?;
+        .await;
+        meter.finish();
+        let mut report = ran?;
         report.folder = self.folder.clone();
         Ok(report)
     }
@@ -267,6 +274,7 @@ pub async fn sync(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     session: &account::Session,
     keys: &Arc<NamespaceKeys>,
@@ -275,6 +283,7 @@ async fn run(
     state: &State,
     options: &Options,
     prompt: &mut (dyn Prompt + Send),
+    meter: &Arc<Meter>,
 ) -> Result<Report> {
     let namespace = session.config.namespace_id;
     let mut synced = state.synced().await?;
@@ -303,6 +312,7 @@ async fn run(
             slots: super::transfer::slots(),
             stop_after: None,
             actions: 0,
+            meter: meter.clone(),
         };
         let stuck = applier.recover().await?;
         if !stuck.is_empty() {
@@ -318,29 +328,21 @@ async fn run(
         synced = applier.synced;
 
         report.unreadable = pull(&session.client, namespace, keys, state).await?.len();
-        let found = scan(folder)?;
-        report.skipped.extend(
-            found
-                .skipped
-                .iter()
-                .filter(|s| s.reason != SkipReason::Busy)
-                .map(|s| s.describe()),
-        );
-        let mut matched = match_local(&found.items, &synced, &mut EntryId::random);
-        for (id, path) in &matched.needs_content {
-            let view = matched.local.get_mut(id).expect("matched");
-            match read_content(&disk_path(folder, path), keys) {
-                Ok(Some((content, fingerprint))) => {
-                    view.node.content = Some(content);
-                    view.fingerprint = fingerprint;
-                    report.files_read += 1;
-                }
-                Ok(None) => report.busy.push(path.join("/")),
-                Err(e) => report
-                    .skipped
-                    .push(format!("{}: not synced, {e}", path.join("/"))),
-            }
-        }
+        // Scanning the folder and reading what changed, which can take minutes, run on a
+        // blocking thread: the daemon answers its signals and its watcher meanwhile.
+        let (back, matched, read) = {
+            let (folder, keys, meter) = (folder.to_owned(), keys.clone(), meter.clone());
+            let synced = std::mem::take(&mut synced);
+            blocking(move || {
+                let (matched, read) = scan_and_read(&folder, &synced, &keys, &meter)?;
+                Ok((synced, matched, read))
+            })
+            .await?
+        };
+        synced = back;
+        report.skipped.extend(read.skipped);
+        report.busy.extend(read.busy);
+        report.files_read += read.files_read;
 
         let remote = state.remote().await?;
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -372,6 +374,7 @@ async fn run(
             slots: super::transfer::slots(),
             stop_after: options.stop_after,
             actions: 0,
+            meter: meter.clone(),
         };
         let applied = applier.apply(&plan).await?;
         synced = applier.synced;
@@ -394,6 +397,50 @@ async fn run(
             .await?;
     }
     Ok(report)
+}
+
+/// What reading the folder found, besides the items themselves.
+#[derive(Default)]
+struct Read {
+    skipped: Vec<String>,
+    busy: Vec<String>,
+    files_read: usize,
+}
+
+/// Scans the folder, matches what is there to the synced entries, and reads the content
+/// of every file that needs it.
+fn scan_and_read(
+    folder: &Path,
+    synced: &SyncedTree,
+    keys: &NamespaceKeys,
+    meter: &Meter,
+) -> Result<(Matched, Read)> {
+    let found = scan(folder)?;
+    let mut read = Read::default();
+    read.skipped.extend(
+        found
+            .skipped
+            .iter()
+            .filter(|s| s.reason != SkipReason::Busy)
+            .map(|s| s.describe()),
+    );
+    let mut matched = match_local(&found.items, synced, &mut EntryId::random);
+    for (id, path) in &matched.needs_content {
+        let view = matched.local.get_mut(id).expect("matched");
+        match read_content(&disk_path(folder, path), keys) {
+            Ok(Some((content, fingerprint))) => {
+                meter.read(content.size);
+                view.node.content = Some(content);
+                view.fingerprint = fingerprint;
+                read.files_read += 1;
+            }
+            Ok(None) => read.busy.push(path.join("/")),
+            Err(e) => read
+                .skipped
+                .push(format!("{}: not synced, {e}", path.join("/"))),
+        }
+    }
+    Ok((matched, read))
 }
 
 /// Asks before a run that deletes many entries, at a terminal; refuses otherwise.

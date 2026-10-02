@@ -349,6 +349,7 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
         slots: klenba_client::sync::transfer::slots(),
         stop_after: None,
         actions: 0,
+        meter: std::sync::Arc::new(klenba_client::sync::meter::Meter::off()),
     };
     let applied = applier.apply(&stale).await.unwrap();
     assert_eq!(
@@ -364,6 +365,75 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
     assert_eq!(b.read(&copy), "x, desktop");
     a.synced().await;
     assert_eq!(a.tree(), b.tree());
+}
+
+/// A file that changes between being read and being uploaded, keeping its size: the
+/// chunk read back no longer has the planned ID, so nothing of it is committed, and the
+/// next sync sends what it holds now.
+#[tokio::test]
+async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
+    use klenba_client::sync::apply::Applier;
+    use klenba_client::sync::plan::{PlanInput, match_local, plan};
+    use klenba_client::sync::scan::{disk_path, read_content, scan};
+    use klenba_client::sync::state::{State, state_path};
+    use klenba_core::EntryId;
+
+    let (_server, a, b) = two_computers().await;
+    a.synced().await;
+    a.write("notes.txt", "first version");
+
+    let (session, keys) = a.namespace_keys().await;
+    let keys = std::sync::Arc::new(keys);
+    let state = State::open(&state_path(&a.paths)).await.unwrap();
+    let synced = state.synced().await.unwrap();
+    let remote = state.remote().await.unwrap();
+    let found = scan(&a.folder).unwrap();
+    let mut matched = match_local(&found.items, &synced, &mut EntryId::random);
+    for (id, path) in &matched.needs_content {
+        let (content, fingerprint) = read_content(&disk_path(&a.folder, path), &keys)
+            .unwrap()
+            .unwrap();
+        let view = matched.local.get_mut(id).unwrap();
+        view.node.content = Some(content);
+        view.fingerprint = fingerprint;
+    }
+    let planned = plan(
+        PlanInput {
+            local: matched.local,
+            synced: &synced,
+            remote: &remote,
+            device: "laptop",
+            date: "2026-10-02",
+        },
+        &mut EntryId::random,
+    )
+    .unwrap();
+    // Same length, other bytes.
+    a.write("notes.txt", "other version");
+    let mut applier = Applier {
+        root: &a.folder,
+        client: &session.client,
+        namespace: session.config.namespace_id,
+        keys: &keys,
+        state: &state,
+        synced,
+        slots: klenba_client::sync::transfer::slots(),
+        stop_after: None,
+        actions: 0,
+        meter: std::sync::Arc::new(klenba_client::sync::meter::Meter::off()),
+    };
+    let applied = applier.apply(&planned).await.unwrap();
+    assert_eq!(applied.uploaded, 0);
+    assert!(
+        applied.skipped.iter().any(|s| s.contains("changed while syncing")),
+        "{:?}",
+        applied.skipped
+    );
+    state.close().await;
+
+    a.synced().await;
+    b.synced().await;
+    assert_eq!(b.read("notes.txt"), "other version");
 }
 
 #[tokio::test]
