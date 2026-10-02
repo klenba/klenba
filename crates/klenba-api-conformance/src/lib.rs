@@ -211,6 +211,7 @@ macro_rules! api_conformance {
             ten_failures_throttle_the_username_until_the_window_passes,
             the_recovery_key_fetches_the_bundle,
             wrong_recovery_keys_and_unknown_users_look_the_same,
+            a_username_no_account_could_have_is_answered_as_unknown,
             recovery_bundle_guessing_is_throttled_and_disabled_users_refused,
         );
         $crate::__api_cases!(chunks, $make, [$(#[$attr])*];

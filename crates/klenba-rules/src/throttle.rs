@@ -14,14 +14,18 @@ pub const MAX_FAILURES: usize = 10;
 /// ...within this many seconds.
 pub const WINDOW_SECS: i64 = 15 * 60;
 
-fn keys(username: &str, ip: IpAddr) -> [String; 2] {
-    [format!("ip:{ip}"), format!("user:{username}")]
+/// The IP's key, and the username's when there is one: None for a name no account could
+/// have, which is never stored.
+fn keys(username: Option<&str>, ip: IpAddr) -> Vec<String> {
+    let mut keys = vec![format!("ip:{ip}")];
+    keys.extend(username.map(|u| format!("user:{u}")));
+    keys
 }
 
 /// 429, with how long to wait, when the username or the IP must wait before trying again.
 pub async fn check<T: AccountTx>(
     tx: &mut T,
-    username: &str,
+    username: Option<&str>,
     ip: IpAddr,
     now: i64,
 ) -> ApiResult<()> {
@@ -43,7 +47,7 @@ pub async fn check<T: AccountTx>(
 /// old to count. The caller commits, then answers with its error.
 pub async fn record_failure<T: AccountTx>(
     tx: &mut T,
-    username: &str,
+    username: Option<&str>,
     ip: IpAddr,
     now: i64,
 ) -> ApiResult<()> {

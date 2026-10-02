@@ -557,6 +557,64 @@ pub async fn wrong_recovery_keys_and_unknown_users_look_the_same<B: Backend>(ser
     assert_eq!(format!("{wrong}"), format!("{unknown}"));
 }
 
+/// A username no account could have, here 1 MiB long, is answered as an unknown one in
+/// every call that signs in, and counts against the client's address.
+pub async fn a_username_no_account_could_have_is_answered_as_unknown<B: Backend>(server: B) {
+    let bob = server.signup("bob", "pw").await;
+    let long = "x".repeat(1 << 20);
+    let login = |username: &str| LoginRequest {
+        username: username.into(),
+        password_auth_key: [0; 32],
+        device_name: "desktop".into(),
+    };
+    let unknown = server.client().login(&login("nobody")).await.unwrap_err();
+    let invalid = server.client().login(&login(&long)).await.unwrap_err();
+    assert_eq!((status(&unknown), status(&invalid)), (401, 401));
+    assert_eq!(format!("{unknown}"), format!("{invalid}"));
+
+    let unknown = server
+        .client()
+        .recovery_bundle(&bundle_request("nobody", [0; 32]))
+        .await
+        .unwrap_err();
+    let invalid = server
+        .client()
+        .recovery_bundle(&bundle_request(&long, [0; 32]))
+        .await
+        .unwrap_err();
+    assert_eq!((status(&unknown), status(&invalid)), (401, 401));
+    assert_eq!(format!("{unknown}"), format!("{invalid}"));
+
+    let invalid = server
+        .client()
+        .recover(&RecoverRequest {
+            username: long.clone(),
+            recovery_auth_key: [0; 32],
+            new_bundle: Vec::new(),
+            new_password_auth_key: [0; 32],
+            device_name: "desktop".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(status(&invalid), 401, "{invalid}");
+
+    // Five failures so far from this address; five more make ten.
+    for _ in 0..5 {
+        let err = server.client().login(&login(&long)).await.unwrap_err();
+        assert_eq!(status(&err), 401);
+    }
+    let throttled = server
+        .client()
+        .login(&login_request(&bob, bob.password_auth()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        status(&throttled),
+        429,
+        "the address is throttled, for Bob too"
+    );
+}
+
 pub async fn recovery_bundle_guessing_is_throttled_and_disabled_users_refused<B: Backend>(
     server: B,
 ) {

@@ -258,11 +258,11 @@ pub async fn failed_sign_ins_are_kept_per_key<S: AccountStore>(store: S) {
 use std::net::IpAddr;
 
 use klenba_core::keys::{Argon2Params, create_account};
-use klenba_protocol::{ErrorCode, LoginRequest, SignupRequest};
+use klenba_protocol::{ErrorCode, LoginRequest, RecoverBundleRequest, SignupRequest};
 
 use crate::accounts::{
     OwnerQuota, authenticate, create_invite, invite_info, login, namespace_quota, namespaces,
-    owned_namespaces, signup,
+    owned_namespaces, recovery_bundle, signup,
 };
 use crate::throttle::WINDOW_SECS;
 
@@ -409,4 +409,47 @@ pub async fn ten_failed_sign_ins_throttle_until_the_window_passes<S: AccountStor
     login(&store, here, &right, WINDOW_SECS)
         .await
         .expect("allowed again once the first failure is 15 minutes old");
+}
+
+/// A username no account could have is answered as an unknown one, and its failures are
+/// kept under the address alone: nothing is ever stored under the name.
+pub async fn a_username_no_account_could_have_is_never_stored<S: AccountStore>(store: S) {
+    let here: IpAddr = "203.0.113.5".parse().unwrap();
+    let long = "x".repeat(64 * 1024);
+    let names = [long.as_str(), "Not A Username", ""];
+    for (n, username) in names.iter().enumerate() {
+        let at = n as i64;
+        let attempt = LoginRequest {
+            username: (*username).into(),
+            password_auth_key: [0; 32],
+            device_name: "phone".into(),
+        };
+        let err = login(&store, here, &attempt, at).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthenticated);
+        let bundle = RecoverBundleRequest {
+            username: (*username).into(),
+            recovery_auth_key: [0; 32],
+        };
+        let err = recovery_bundle(&store, here, &bundle, at)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthenticated);
+    }
+    let mut read = store.read_accounts().await.unwrap();
+    for username in names {
+        let key = format!("user:{username}");
+        assert!(
+            read.auth_failures(&key, -1).await.unwrap().is_empty(),
+            "nothing under {:.20}",
+            username
+        );
+    }
+    assert_eq!(
+        read.auth_failures("ip:203.0.113.5", -1)
+            .await
+            .unwrap()
+            .len(),
+        names.len() * 2,
+        "every attempt counts against the address"
+    );
 }

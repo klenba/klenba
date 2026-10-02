@@ -236,7 +236,7 @@ pub async fn prelogin<S: AccountStore>(
 /// Counts a failed attempt, commits it, and returns `error` for the caller to answer.
 async fn failed<T: AccountTx>(
     mut tx: T,
-    username: &str,
+    username: Option<&str>,
     ip: IpAddr,
     now: i64,
     error: ApiError,
@@ -252,16 +252,26 @@ async fn failed<T: AccountTx>(
     }
 }
 
+/// The username, if an account could have it. One that could not is answered as an
+/// unknown username is, and never stored, even as a failed attempt.
+fn could_exist(username: &str) -> Option<&str> {
+    validate_username(username).ok().map(|()| username)
+}
+
 pub async fn login<S: AccountStore>(
     store: &S,
     ip: IpAddr,
     request: &LoginRequest,
     now: i64,
 ) -> ApiResult<LoginResponse> {
+    let username = could_exist(&request.username);
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, &request.username, ip, now).await?;
+    throttle::check(&mut tx, username, ip, now).await?;
     validate_device_name(&request.device_name)?;
-    let user = tx.user_by_username(&request.username).await?;
+    let user = match username {
+        Some(username) => tx.user_by_username(username).await?,
+        None => None,
+    };
     let verified = match &user {
         Some(u) => matches(&u.password_verifier, &request.password_auth_key),
         None => {
@@ -272,7 +282,7 @@ pub async fn login<S: AccountStore>(
     };
     let Some(user) = user.filter(|_| verified) else {
         let wrong = ApiError::new(ErrorCode::Unauthenticated, "wrong username or password");
-        return Err(failed(tx, &request.username, ip, now, wrong).await);
+        return Err(failed(tx, username, ip, now, wrong).await);
     };
     if user.disabled {
         return Err(ApiError::forbidden("this account is disabled"));
@@ -484,14 +494,14 @@ async fn change_slot<S: AccountStore>(
     now: i64,
 ) -> ApiResult<BundleUpdated> {
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, &user.username, ip, now).await?;
+    throttle::check(&mut tx, Some(&user.username), ip, now).await?;
     let stored = tx
         .user(user.id)
         .await?
         .ok_or_else(ApiError::unauthenticated)?;
     if !matches(&stored.password_verifier, current_password_auth_key) {
         let wrong = ApiError::new(ErrorCode::Unauthenticated, "the current password is wrong");
-        return Err(failed(tx, &stored.username, ip, now, wrong).await);
+        return Err(failed(tx, Some(&stored.username), ip, now, wrong).await);
     }
     if bundle_rev != stored.bundle_rev {
         return Err(ApiError::new(
@@ -582,11 +592,14 @@ pub async fn change_recovery_key<S: AccountStore>(
 async fn verify_recovery_key<T: AccountTx>(
     mut tx: T,
     ip: IpAddr,
-    username: &str,
+    username: Option<&str>,
     recovery_auth_key: &[u8; 32],
     now: i64,
 ) -> ApiResult<(T, UserRow)> {
-    let user = tx.user_by_username(username).await?;
+    let user = match username {
+        Some(username) => tx.user_by_username(username).await?,
+        None => None,
+    };
     let verified = match &user {
         Some(u) => matches(&u.recovery_verifier, recovery_auth_key),
         None => {
@@ -612,10 +625,10 @@ pub async fn recovery_bundle<S: AccountStore>(
     request: &RecoverBundleRequest,
     now: i64,
 ) -> ApiResult<RecoverBundleResponse> {
+    let username = could_exist(&request.username);
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, &request.username, ip, now).await?;
-    let (_, user) =
-        verify_recovery_key(tx, ip, &request.username, &request.recovery_auth_key, now).await?;
+    throttle::check(&mut tx, username, ip, now).await?;
+    let (_, user) = verify_recovery_key(tx, ip, username, &request.recovery_auth_key, now).await?;
     Ok(RecoverBundleResponse {
         bundle: user.bundle,
         bundle_rev: user.bundle_rev,
@@ -628,11 +641,12 @@ pub async fn recover<S: AccountStore>(
     request: &RecoverRequest,
     now: i64,
 ) -> ApiResult<DeviceSession> {
+    let username = could_exist(&request.username);
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, &request.username, ip, now).await?;
+    throttle::check(&mut tx, username, ip, now).await?;
     validate_device_name(&request.device_name)?;
     let (mut tx, user) =
-        verify_recovery_key(tx, ip, &request.username, &request.recovery_auth_key, now).await?;
+        verify_recovery_key(tx, ip, username, &request.recovery_auth_key, now).await?;
     let old = decode_bundle(&user.bundle)?;
     let new = decode_bundle(&request.new_bundle)?;
     if !only_password_changed(&old, &new) {

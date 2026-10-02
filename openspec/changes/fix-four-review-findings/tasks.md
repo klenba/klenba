@@ -10,7 +10,7 @@
 
 ## 2. The rules
 
-- [ ] 2.1 Validate the username in `login`, `recover` and `recovery_bundle`, and count an invalid one against the address only (D2). Verify:
+- [x] 2.1 Validate the username in `login`, `recover` and `recovery_bundle`, and count an invalid one against the address only (D2). Verify:
   - a shared API suite case, passing on the home server and under Miniflare: a 1 MiB username is answered as an unknown one in all three calls, and ten such attempts throttle the address;
   - a `klenba-rules` accounts conformance case: no failure is stored under the long name.
 - [ ] 2.2 Refuse creating the root (D3). Verify a `klenba-rules` namespace conformance case passing on SQLite and under Miniflare: a `create` with the root's ID fails with `exists`, and the changes feed has no such entry.
