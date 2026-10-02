@@ -121,6 +121,9 @@ pub enum AccountsCall {
     },
     /// What the object holds, for an import's report: an [`AccountsReport`].
     ImportReport,
+    /// Everything the object holds, and the server secret, for a backup: an
+    /// [`AccountsImport`], read in one transaction.
+    Export,
 }
 
 /// The accounts' share of an import's report.
@@ -205,6 +208,7 @@ impl DurableObject for AccountsObject {
                 ["__test", _, "__clock"] => {
                     return conformance::clock(&self.store, req.method(), &body);
                 }
+                ["__test", _, "__export"] => return self.call(AccountsCall::Export).await,
                 _ => {}
             }
         }
@@ -347,6 +351,10 @@ impl AccountsObject {
                     namespaces: rows.owners.iter().map(|o| o.namespace).collect(),
                 })
             }),
+            AccountsCall::Export => run!(Ok(AccountsImport {
+                secret: s.secret()?,
+                accounts: s.export_rows()?,
+            })),
         }
     }
 }

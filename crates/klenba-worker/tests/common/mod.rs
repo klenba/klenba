@@ -11,12 +11,13 @@
 
 use std::fs::File;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use klenba_api_conformance::Backend;
 use klenba_core::metadata::EntryKind;
-use klenba_core::{EntryId, NameTag, NamespaceId};
+use klenba_core::{EntryId, NameTag, NamespaceId, UserId};
 use klenba_protocol::{ChunkRef, DeviceId, Op};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -274,4 +275,108 @@ pub async fn seq(w: &Worker, ns: &str) -> u64 {
     let (status, answer) = w.get(&format!("/ns/{ns}/seq")).await;
     assert_eq!(status, 200, "{answer}");
     answer.as_u64().unwrap()
+}
+
+// ---- A test instance as a backend --------------------------------------------------------
+
+/// A test instance of the Worker, as the shared API suite drives a backend: its own
+/// Accounts object and clock, through the real admin routes.
+pub struct OnWorker {
+    pub worker: &'static Worker,
+    pub instance: String,
+}
+
+impl OnWorker {
+    pub async fn new() -> OnWorker {
+        OnWorker {
+            worker: worker().await,
+            instance: namespace(),
+        }
+    }
+
+    pub async fn admin(&self, method: reqwest::Method, path: &str, body: Value) -> (u16, Value) {
+        let response = client()
+            .request(method, format!("{}{path}", self.url()))
+            .bearer_auth(admin_token())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let text = response.text().await.unwrap_or_default();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
+    }
+}
+
+impl Backend for OnWorker {
+    fn url(&self) -> String {
+        format!("{}/__test/{}", self.worker.url, self.instance)
+    }
+
+    async fn try_invite(&self, username: &str) -> Result<String, String> {
+        let body = json!({ "username": username });
+        match self
+            .admin(reqwest::Method::POST, "/v1/admin/invites", body)
+            .await
+        {
+            (200, answer) => Ok(answer["code"].as_str().unwrap().to_owned()),
+            (_, answer) => Err(answer["message"].as_str().unwrap_or_default().to_owned()),
+        }
+    }
+
+    async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) {
+        let path = format!("/v1/admin/users/{username}/quota");
+        let body = json!({ "quota_bytes": quota_bytes });
+        let (status, answer) = self.admin(reqwest::Method::PUT, &path, body).await;
+        assert_eq!(status, 204, "{answer}");
+    }
+
+    async fn set_disabled(&self, username: &str, disabled: bool) {
+        let path = format!("/v1/admin/users/{username}/disabled");
+        let body = json!({ "disabled": disabled });
+        let (status, answer) = self.admin(reqwest::Method::PUT, &path, body).await;
+        assert_eq!(status, 204, "{answer}");
+    }
+
+    async fn advance_clock(&self, seconds: i64) {
+        let path = format!("/__test/{}/__clock", self.instance);
+        let (status, answer) = self.worker.post(&path, json!({ "advance": seconds })).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    async fn add_namespace(&self, namespace: NamespaceId, owner: UserId) {
+        let path = format!("/__test/{}/__namespace", self.instance);
+        let body = json!({ "namespace": namespace.to_hex(), "owner": owner.to_hex() });
+        let (status, answer) = self.worker.post(&path, body).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    async fn add_mount(&self, user: UserId, namespace: NamespaceId, path: &str) {
+        let route = format!("/__test/{}/__mount", self.instance);
+        let body = json!({ "user": user.to_hex(), "namespace": namespace.to_hex(), "path": path });
+        let (status, answer) = self.worker.post(&route, body).await;
+        assert_eq!(status, 200, "{answer}");
+    }
+
+    /// Every file the Worker's objects keep their storage in, under Miniflare. A deployed
+    /// Worker's cannot be read.
+    fn stored_files(&self) -> Option<Vec<PathBuf>> {
+        fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, files);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        let storage = self.worker.storage.as_ref()?;
+        let mut files = Vec::new();
+        walk(&storage.join("do"), &mut files);
+        Some(files)
+    }
 }

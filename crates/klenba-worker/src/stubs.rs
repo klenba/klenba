@@ -203,6 +203,11 @@ impl AccountsStub {
     pub async fn import_report(&self) -> ApiResult<AccountsReport> {
         self.call(&AccountsCall::ImportReport).await
     }
+
+    /// Everything the accounts hold, and the server secret, as of one moment.
+    pub async fn export(&self) -> ApiResult<AccountsImport> {
+        self.call(&AccountsCall::Export).await
+    }
 }
 
 /// A namespace's object.
@@ -301,6 +306,11 @@ impl NamespaceStub {
 
     pub async fn report(&self) -> ApiResult<NamespaceReport> {
         self.get("report").await
+    }
+
+    /// Everything the namespace holds, as of one moment.
+    pub async fn export(&self) -> ApiResult<NamespaceExport> {
+        self.get("export").await
     }
 }
 

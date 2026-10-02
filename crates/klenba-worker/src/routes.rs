@@ -187,6 +187,10 @@ pub async fn handle(
             let report = crate::import::namespace_report(store.clone(), ns.id());
             answer(in_call(state, &store.0, report).await?)
         }
+        (Method::Get, ["export"]) => {
+            let export = crate::import::namespace_export(store.clone(), ns.id());
+            answer(in_call(state, &store.0, export).await?)
+        }
         _ => error(ApiError::not_found()),
     }
 }

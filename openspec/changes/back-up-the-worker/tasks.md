@@ -10,7 +10,7 @@
 
 ## 2. Taking backups on the Worker
 
-- [ ] 2.1 Add an `export` call to each kind of object, answering its rows in one read transaction, and the due rule and retention as plain functions (D3). Verify:
+- [x] 2.1 Add an `export` call to each kind of object, answering its rows in one read transaction, and the due rule and retention as plain functions (D3). Verify:
   - native tests: due with none, not due at 23 hours, due after 24, with no key nothing at all; retention keeping the 7 newest of the Worker's kind only;
   - a test under Miniflare: an instance's export calls answer what `GET /v1/admin/import/report` counts.
 - [ ] 2.2 Add the hourly check (D3):

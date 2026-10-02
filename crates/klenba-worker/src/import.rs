@@ -146,9 +146,14 @@ pub async fn import_namespace(store: DoStore, export: NamespaceExport) -> ApiRes
     Ok(Imported::Imported)
 }
 
+/// Everything one namespace's object holds, in one read transaction: a backup's share.
+pub async fn namespace_export(store: DoStore, id: NamespaceId) -> ApiResult<NamespaceExport> {
+    Ok(store.read_namespace(id).await?.export_rows(id)?)
+}
+
 /// What one namespace's object holds, to compare with the file.
 pub async fn namespace_report(store: DoStore, id: NamespaceId) -> ApiResult<NamespaceReport> {
-    let rows = store.read_namespace(id).await?.export_rows(id)?;
+    let rows = namespace_export(store, id).await?;
     Ok(NamespaceReport {
         id,
         seq: rows.seq,

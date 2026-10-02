@@ -17,6 +17,7 @@
 
 pub mod account_store;
 pub mod accounts;
+pub mod backup;
 pub mod body;
 pub mod call;
 pub mod cleanup;
