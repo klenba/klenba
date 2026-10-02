@@ -18,7 +18,7 @@
   - a tampered generation, namespace ID or slot fails the MAC;
   - a rolled-back bundle is refused by the client;
   - a lower generation is refused by both servers.
-- [ ] 1.5 Property tests: random and mutated input to the core decoders and `envelope::open`, plus an RFC 5869 HKDF vector. Verify they run in `cargo test`.
+- [x] 1.5 Property tests: random and mutated input to the core decoders and `envelope::open`, plus an RFC 5869 HKDF vector. Verify they run in `cargo test`.
 
 ## 2. Protocol and rules
 

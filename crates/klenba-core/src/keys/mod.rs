@@ -135,6 +135,16 @@ fn hkdf(ikm: &[u8], label: &str) -> Secret32 {
 mod tests {
     use super::*;
 
+    /// RFC 5869, test case 3: SHA-256, no salt, no info. The first 32 bytes of its OKM.
+    #[test]
+    fn hkdf_matches_rfc_5869() {
+        let okm = hkdf(&[0x0b; 22], "");
+        assert_eq!(
+            hex::encode(okm.expose()),
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d"
+        );
+    }
+
     #[test]
     fn debug_output_hides_key_bytes() {
         let secret = Secret32::from_slice(&[0x42; 32]).unwrap();

@@ -22,6 +22,8 @@ pub mod size;
 pub mod types;
 
 #[cfg(test)]
+mod mutation;
+#[cfg(test)]
 mod vectors;
 
 pub use error::{Error, RecoveryKeyProblem};
