@@ -407,8 +407,9 @@ restore` instead.
 
    It opens the backup on the Worker with its key, says when it was taken and what it
    holds, and changes nothing. On the running Worker, it also says that a restore there
-   would be refused: it holds data. A backup that does not open is found now, while the
-   data is still there.
+   would be refused, as it holds other data, or, if nothing has changed since the backup,
+   that it already holds exactly that. A backup that does not open is found now, while
+   the data is still there.
 3. Delete the Worker: `npx wrangler delete`. This removes its objects and its domain.
 4. Deploy it again, fresh and empty: `npx wrangler deploy`. Its domain comes back from
    `wrangler.toml`.

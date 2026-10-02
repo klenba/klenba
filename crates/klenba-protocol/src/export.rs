@@ -200,6 +200,9 @@ pub struct BackupCheck {
     pub holds: ImportReport,
     /// Why restoring it here would be refused, if it would: this server holds other data.
     pub refused: Option<String>,
+    /// Whether this server already holds exactly what the backup does, as just after it
+    /// was taken: restoring it here would change nothing.
+    pub already_there: bool,
 }
 
 /// What restoring a backup answers: when it was taken, what it holds, and what the

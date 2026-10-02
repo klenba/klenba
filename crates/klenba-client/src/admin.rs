@@ -198,12 +198,15 @@ impl Admin {
         for ns in &check.holds.namespaces {
             prompt.say(&format!("Namespace {}: {}.", ns.id, namespace_counts(ns)));
         }
-        prompt.say(&match check.refused {
-            None => "This server is empty: the backup can be restored here.".to_owned(),
-            Some(why) => format!(
+        prompt.say(&match (check.refused, check.already_there) {
+            (Some(why), _) => format!(
                 "Restoring it here would be refused ({why}). Restore it into a freshly \
                  deployed Worker (docs/server.md)."
             ),
+            (None, true) => "This server already holds exactly what the backup does: \
+                             restoring it here would change nothing."
+                .to_owned(),
+            (None, false) => "This server is empty: the backup can be restored here.".to_owned(),
         });
         Ok(())
     }

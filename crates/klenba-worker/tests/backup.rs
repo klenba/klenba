@@ -308,6 +308,7 @@ async fn a_backup_is_checked_then_restored_into_an_empty_worker() {
     assert_eq!(check.taken_at, TAKEN_AT);
     assert_eq!(check.holds, export.expected_report());
     assert_eq!(check.refused, None, "this server is empty");
+    assert!(!check.already_there);
     assert_eq!(report(&server).await, empty, "checking changes nothing");
 
     let (status, restored) = on_backup(&server, &name, "restore").await;
@@ -429,6 +430,17 @@ async fn klenba_admin_restore_backup_lists_checks_and_restores() {
         .unwrap()
         .with_token(&bob.session.device_token);
     assert_eq!(on_worker.account().await.unwrap().username, "bob");
+
+    // Checked again now, as just after a backup is taken: nothing would change.
+    let mut check = owner();
+    admin.check_backup(&name, &mut check).await.unwrap();
+    assert!(
+        check.transcript().ends_with(
+            "already holds exactly what the backup does: restoring it here would change nothing."
+        ),
+        "{}",
+        check.transcript()
+    );
 
     // On a server that holds data, a check says a restore would be refused, and a
     // restore is, saying why.

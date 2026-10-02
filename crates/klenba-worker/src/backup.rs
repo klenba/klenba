@@ -8,7 +8,9 @@
 
 use klenba_core::backup::{self, BackupKey, format, name};
 use klenba_protocol::ErrorCode;
-use klenba_protocol::export::{AccountsImport, BackupCheck, EXPORT_VERSION, Export, Restored};
+use klenba_protocol::export::{
+    AccountsImport, BackupCheck, EXPORT_VERSION, Export, Imported, Restored,
+};
 use klenba_rules::error::{ApiError, ApiResult};
 use worker::{Env, console_warn};
 use zeroize::Zeroizing;
@@ -213,17 +215,19 @@ pub async fn open(env: &Env, accounts: &str, key: &BackupKey, name: &str) -> Api
 }
 
 /// Asks the Accounts object, and each namespace in `export`, what importing it would do,
-/// writing nothing: the first refusal, if any.
-async fn dry_run(env: &Env, accounts: &AccountsStub, export: &Export) -> ApiResult<()> {
+/// writing nothing: the first refusal, if any, or else whether every object already
+/// holds exactly what `export` does.
+async fn dry_run(env: &Env, accounts: &AccountsStub, export: &Export) -> ApiResult<bool> {
     let import = AccountsImport {
         secret: export.secret,
         accounts: export.accounts.clone(),
     };
-    accounts.import_accounts(import, true).await?;
+    let mut all_there = accounts.import_accounts(import, true).await? == Imported::AlreadyThere;
     for ns in &export.namespaces {
-        NamespaceStub::new(env, ns.id)?.import(ns, true).await?;
+        let done = NamespaceStub::new(env, ns.id)?.import(ns, true).await?;
+        all_there &= done == Imported::AlreadyThere;
     }
-    Ok(())
+    Ok(all_there)
 }
 
 /// Opens the backup called `name` and says what it holds, and whether this server would
@@ -236,15 +240,16 @@ pub async fn check_backup(
 ) -> ApiResult<BackupCheck> {
     let export = open(env, accounts, key, name).await?;
     let stub = AccountsStub::new(env, accounts)?;
-    let refused = match dry_run(env, &stub, &export).await {
-        Ok(()) => None,
-        Err(e) if e.code == ErrorCode::Malformed => Some(e.message),
+    let (refused, already_there) = match dry_run(env, &stub, &export).await {
+        Ok(all_there) => (None, all_there),
+        Err(e) if e.code == ErrorCode::Malformed => (Some(e.message), false),
         Err(e) => return Err(e),
     };
     Ok(BackupCheck {
         taken_at: export.exported_at,
         holds: export.expected_report(),
         refused,
+        already_there,
     })
 }
 
