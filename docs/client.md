@@ -151,7 +151,9 @@ since that would delete everything everywhere. Reconnect the drive or put the fo
 ### What is not synced
 
 - **Ignored**, silently: `.DS_Store`, `._*`, `*.swp`, `~$*`, `Thumbs.db`, `desktop.ini`,
-  and the folder's own `.klenba` directory, which holds downloads in progress.
+  and the folder's own `.klenba` directory, which holds downloads in progress. Since some
+  computers ignore case, anything at the top of the folder named `.klenba` in any case is
+  never synced either way.
 - **Skipped** with a warning, and the command exits with an error so scripts notice: names
   that could not exist on every computer (with `: * ? " < > | \`, ending in a space or a
   dot, or reserved on Windows such as `CON`), symbolic links, and special files.

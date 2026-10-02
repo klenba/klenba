@@ -25,7 +25,7 @@ pub fn is_ignored(name: &str, at_root: bool) -> bool {
         || name.starts_with("~$")
         || name == "Thumbs.db"
         || name == "desktop.ini"
-        || (at_root && name == WORK_DIR)
+        || (at_root && super::pull::is_work_dir(name))
 }
 
 /// A file or folder found in the folder.
