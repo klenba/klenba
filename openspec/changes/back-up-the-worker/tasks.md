@@ -45,12 +45,13 @@
 
 ## 5. With the owner
 
-- [ ] 5.1 Deploy, and set `KLENBA_BACKUP_KEY` from the password manager. Then `klenba admin backup`, `restore-backup` to list it, and `restore-backup <name> --check`. Record the results here.
+- [x] 5.1 Deploy, and set `KLENBA_BACKUP_KEY` from the password manager. Then `klenba admin backup`, `restore-backup` to list it, and `restore-backup <name> --check`. Record the results here.
 
   Results, 2026-10-02:
   - The owner deployed (`schedule: 0 * * * *` on `api.klenba.app`). Before the key was set, `klenba admin restore-backup` said "No backups in the bucket yet": the home server's 7 in `klenba-local` were not counted. `klenba admin backup` said to set `KLENBA_BACKUP_KEY`.
   - The owner set the key from their password manager. `klenba admin backup` took `20261002T010102Z` (266.1 KiB), and the listing showed it.
   - `--check` opened it: 1 user, 1 invite, 1 device and 1 namespace (sequence value 178, 1.2 GiB, 164 entries, 178 revisions, 589 chunks). It then wrongly said the server was empty: every object already held exactly the backup, taken a minute before. Fixed in `13320a4`: the check now says the server already holds exactly what the backup does.
+  - The owner deployed the fix. `--check` then said a restore here would be refused: the device's sync had since updated its row in the accounts, so the Worker no longer held exactly the backup. The "already holds exactly" answer is covered under Miniflare.
 - [ ] 5.2 A restore drill on a throwaway `cloudtest` deployment, with a throwaway backup key:
   1. `klenba admin invite drill`, then `klenba admin backup`;
   2. `npx wrangler delete --env cloudtest`, then deploy it again, and set both secrets;
