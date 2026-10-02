@@ -338,6 +338,12 @@ pub trait NamespaceTx: Send + Sized {
         entry: EntryId,
         rev: u64,
     ) -> impl Future<Output = StoreResult<Option<RevisionRow>>> + Send;
+    /// Those of the revisions `(entry, rev)` that are stored, each with its chunks, read
+    /// in batches of [`BATCH`].
+    fn revisions_for(
+        &mut self,
+        keys: &[(EntryId, u64)],
+    ) -> impl Future<Output = StoreResult<HashMap<(EntryId, u64), RevisionRow>>> + Send;
     fn live_child_exists(
         &mut self,
         parent: EntryId,
@@ -376,7 +382,7 @@ pub trait NamespaceTx: Send + Sized {
 
     // Chunks and usage.
 
-    /// The stored sizes of those of `ids` that are stored.
+    /// The stored sizes of those of `ids` that are stored, read in batches of [`BATCH`].
     fn chunk_sizes(
         &mut self,
         ids: &[ChunkId],
@@ -403,4 +409,24 @@ pub trait NamespaceTx: Send + Sized {
     fn add_usage(&mut self, delta: i64) -> impl Future<Output = StoreResult<()>> + Send;
     /// The total size of the chunks stored: 0 before anything was stored.
     fn usage(&mut self) -> impl Future<Output = StoreResult<u64>> + Send;
+}
+
+/// How many IDs a batched read takes in one query. They go as one JSON parameter, read
+/// with `json_each` and `unhex`: one parameter whatever the count, and well under a
+/// Durable Object's 2 MB limit on a value.
+pub const BATCH: usize = 1000;
+
+/// IDs as a JSON array of hex strings: `["ab01…", …]`.
+pub fn json_ids<T: fmt::Display>(ids: &[T]) -> String {
+    let items: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
+    format!("[{}]", items.join(","))
+}
+
+/// Revision keys as a JSON array of `[entry hex, rev]` pairs.
+pub fn json_revision_keys(keys: &[(EntryId, u64)]) -> String {
+    let items: Vec<String> = keys
+        .iter()
+        .map(|(entry, rev)| format!("[\"{entry}\",{rev}]"))
+        .collect();
+    format!("[{}]", items.join(","))
 }

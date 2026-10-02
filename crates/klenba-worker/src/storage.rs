@@ -12,9 +12,12 @@ use worker::SqlStorageValue as V;
 
 use klenba_protocol::export::{ExportedChunk, ExportedEntry, ExportedRevision, NamespaceExport};
 use klenba_rules::blob::BlobName;
-use klenba_rules::store::{EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreResult};
+use klenba_rules::store::{
+    BATCH, EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreResult, json_ids,
+    json_revision_keys,
+};
 
-use crate::sql::{Row, Sql, SqlTx, blob, err, int};
+use crate::sql::{Row, Sql, SqlTx, blob, err, int, text};
 
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK (id = 1), \
@@ -122,6 +125,21 @@ impl DoTx {
             })
             .collect()
     }
+}
+
+/// Rows of `entry_id, rev, chunk_id, encrypted_len`, in order, by revision.
+fn chunks_by_revision(rows: &[Row]) -> StoreResult<HashMap<(EntryId, u64), Vec<ChunkRef>>> {
+    let mut chunks: HashMap<(EntryId, u64), Vec<ChunkRef>> = HashMap::new();
+    for row in rows {
+        chunks
+            .entry((EntryId::from_bytes(row.bytes(0)?), row.uint(1)?))
+            .or_default()
+            .push(ChunkRef {
+                id: ChunkId::from_bytes(row.bytes(2)?),
+                encrypted_len: u32::try_from(row.uint(3)?).map_err(err)?,
+            });
+    }
+    Ok(chunks)
 }
 
 /// For the import from a home server (`crate::import`): what `NamespaceTx` does not set.
@@ -247,6 +265,37 @@ impl NamespaceTx for DoTx {
         Ok(Some(revision_row(&row, chunks)?))
     }
 
+    async fn revisions_for(
+        &mut self,
+        keys: &[(EntryId, u64)],
+    ) -> StoreResult<HashMap<(EntryId, u64), RevisionRow>> {
+        let mut found = HashMap::new();
+        for batch in keys.chunks(BATCH) {
+            let keys = json_revision_keys(batch);
+            let rows = self.0.rows(
+                &format!(
+                    "SELECT {REVISION_COLUMNS} FROM revisions JOIN json_each(?) k \
+                     ON entry_id = unhex(json_extract(k.value, '$[0]')) \
+                     AND rev = json_extract(k.value, '$[1]')"
+                ),
+                vec![text(&keys)],
+            )?;
+            let chunk_rows = self.0.rows(
+                "SELECT c.entry_id, c.rev, c.chunk_id, c.encrypted_len FROM revision_chunks c \
+                 JOIN json_each(?) k ON c.entry_id = unhex(json_extract(k.value, '$[0]')) \
+                 AND c.rev = json_extract(k.value, '$[1]') ORDER BY c.entry_id, c.rev, c.position",
+                vec![text(&keys)],
+            )?;
+            let mut chunks = chunks_by_revision(&chunk_rows)?;
+            for row in &rows {
+                let key = (EntryId::from_bytes(row.bytes(0)?), row.uint(1)?);
+                let revision = revision_row(row, chunks.remove(&key).unwrap_or_default())?;
+                found.insert(key, revision);
+            }
+        }
+        Ok(found)
+    }
+
     async fn live_child_exists(&mut self, parent: EntryId) -> StoreResult<bool> {
         let row = self.0.row(
             "SELECT EXISTS (SELECT 1 FROM entries WHERE parent_id = ? AND deleted = 0)",
@@ -353,26 +402,34 @@ impl NamespaceTx for DoTx {
             &format!("SELECT {REVISION_COLUMNS} FROM revisions WHERE seq > ? ORDER BY seq LIMIT ?"),
             vec![int(since), int(u64::from(limit))],
         )?;
-        let mut revisions = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let (entry, rev) = (EntryId::from_bytes(row.bytes(0)?), row.uint(1)?);
-            let chunks = self.chunks_of(entry, rev)?;
-            revisions.push(revision_row(row, chunks)?);
-        }
-        Ok(revisions)
+        let Some(last) = rows.last() else {
+            return Ok(Vec::new());
+        };
+        // The page's chunks in one query.
+        let chunk_rows = self.0.rows(
+            "SELECT c.entry_id, c.rev, c.chunk_id, c.encrypted_len FROM revision_chunks c \
+             JOIN revisions r ON r.entry_id = c.entry_id AND r.rev = c.rev \
+             WHERE r.seq > ? AND r.seq <= ? ORDER BY c.entry_id, c.rev, c.position",
+            vec![int(since), int(last.uint(2)?)],
+        )?;
+        let mut chunks = chunks_by_revision(&chunk_rows)?;
+        rows.iter()
+            .map(|row| {
+                let key = (EntryId::from_bytes(row.bytes(0)?), row.uint(1)?);
+                revision_row(row, chunks.remove(&key).unwrap_or_default())
+            })
+            .collect()
     }
 
     async fn chunk_sizes(&mut self, ids: &[ChunkId]) -> StoreResult<HashMap<ChunkId, u64>> {
         let mut sizes = HashMap::new();
-        for id in ids {
-            if sizes.contains_key(id) {
-                continue;
-            }
-            if let Some(row) = self.0.row(
-                "SELECT size FROM chunks WHERE chunk_id = ?",
-                vec![blob(id.as_bytes())],
+        for batch in ids.chunks(BATCH) {
+            for row in self.0.rows(
+                "SELECT chunk_id, size FROM chunks \
+                 WHERE chunk_id IN (SELECT unhex(value) FROM json_each(?))",
+                vec![text(&json_ids(batch))],
             )? {
-                sizes.insert(*id, row.uint(0)?);
+                sizes.insert(ChunkId::from_bytes(row.bytes(0)?), row.uint(1)?);
             }
         }
         Ok(sizes)

@@ -33,9 +33,10 @@ async fn a_new_namespace_is_empty() {
 
 // ---- klenba-rules' namespace cases, inside the Worker ------------------------------------
 
-const CASES: [&str; 15] = [
+const CASES: [&str; 16] = [
     "an_empty_namespace_reads_empty",
     "entries_revisions_and_chunks",
+    "batched_reads",
     "operations_and_revisions",
     "revision_conflicts",
     "tree_rules",

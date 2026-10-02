@@ -115,6 +115,76 @@ pub async fn entries_revisions_and_chunks<S: FreshNamespace>(store: S) {
     tx.commit().await.unwrap();
 }
 
+/// Chunk sizes and revisions read in batches: more than a batch at once, with IDs and
+/// revisions that are not stored, and chunks kept in their order.
+pub async fn batched_reads<S: FreshNamespace>(store: S) {
+    use crate::store::BATCH;
+    let ns = store.fresh_namespace(1).await;
+    let mut tx = store.write_namespace(ns).await.unwrap();
+    let chunk = |n: usize| {
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
+        ChunkId::from_bytes(bytes)
+    };
+    let entry_id = |n: usize| {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
+        EntryId::from_bytes(bytes)
+    };
+    let stored = BATCH + 200;
+    for n in 0..stored {
+        tx.insert_chunk(chunk(n), n as u64 + 1, 10, &BlobName::Old)
+            .await
+            .unwrap();
+    }
+    let revisions = BATCH + 100;
+    for n in 0..revisions {
+        tx.insert_revision(&RevisionRow {
+            entry_id: entry_id(n),
+            rev: 1,
+            seq: n as u64 + 1,
+            parent_id: EntryId::ROOT,
+            kind: EntryKind::File,
+            name_tag: NameTag::from_bytes([(n % 251) as u8; 32]),
+            deleted: false,
+            encrypted_metadata: vec![1],
+            device_id: None,
+            created_at: 0,
+            // Out of ID order, so an order by ID would show.
+            chunks: [n + 1, n]
+                .iter()
+                .map(|&c| ChunkRef {
+                    id: chunk(c),
+                    encrypted_len: c as u32 + 1,
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let mut tx = store.read_namespace(ns).await.unwrap();
+    let mut ids: Vec<ChunkId> = (0..stored + 5).map(chunk).collect();
+    ids.push(chunk(3));
+    let sizes = tx.chunk_sizes(&ids).await.unwrap();
+    assert_eq!(sizes.len(), stored);
+    assert_eq!(sizes[&chunk(BATCH + 7)], BATCH as u64 + 8);
+
+    let mut keys: Vec<(EntryId, u64)> = (0..revisions).map(|n| (entry_id(n), 1)).collect();
+    keys.push((entry_id(0), 2));
+    keys.push((entry_id(revisions + 1), 1));
+    let found = tx.revisions_for(&keys).await.unwrap();
+    assert_eq!(found.len(), revisions);
+    let last = &found[&(entry_id(revisions - 1), 1)];
+    assert_eq!(last.seq, revisions as u64);
+    assert_eq!(
+        last.chunks.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![chunk(revisions), chunk(revisions - 1)]
+    );
+    assert!(tx.revisions_for(&[]).await.unwrap().is_empty());
+}
+
 pub async fn namespaces_are_separate<S: FreshNamespace>(store: S) {
     let (a, b) = (
         store.fresh_namespace(1).await,

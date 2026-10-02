@@ -23,8 +23,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use crate::blob::BlobName;
 
 use super::{
-    AccountStore, AccountTx, DeviceRow, EntryRow, InviteRow, NamespaceStore, NamespaceTx,
-    RevisionRow, StoreError, StoreResult, UserListing, UserRow,
+    AccountStore, AccountTx, BATCH, DeviceRow, EntryRow, InviteRow, NamespaceStore, NamespaceTx,
+    RevisionRow, StoreError, StoreResult, UserListing, UserRow, json_ids, json_revision_keys,
 };
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -975,6 +975,55 @@ impl NamespaceTx for SqliteNamespaceTx {
         Ok(Some(revision_row(&row, chunks)?))
     }
 
+    async fn revisions_for(
+        &mut self,
+        keys: &[(EntryId, u64)],
+    ) -> StoreResult<HashMap<(EntryId, u64), RevisionRow>> {
+        let namespace = self.ns;
+        let mut found = HashMap::new();
+        for batch in keys.chunks(BATCH) {
+            let keys = json_revision_keys(batch);
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {REVISION_COLUMNS} FROM revisions JOIN json_each(?) k \
+                 ON entry_id = unhex(json_extract(k.value, '$[0]')) \
+                 AND rev = json_extract(k.value, '$[1]') WHERE namespace_id = ?"
+            )))
+            .bind(&keys)
+            .bind(&namespace.as_bytes()[..])
+            .fetch_all(self.conn()?)
+            .await?;
+            let chunk_rows = sqlx::query(
+                "SELECT c.entry_id, c.rev, c.chunk_id, c.encrypted_len FROM revision_chunks c \
+                 JOIN json_each(?) k ON c.entry_id = unhex(json_extract(k.value, '$[0]')) \
+                 AND c.rev = json_extract(k.value, '$[1]') WHERE c.namespace_id = ? \
+                 ORDER BY c.entry_id, c.rev, c.position",
+            )
+            .bind(&keys)
+            .bind(&namespace.as_bytes()[..])
+            .fetch_all(self.conn()?)
+            .await?;
+            let mut chunks: HashMap<(EntryId, u64), Vec<ChunkRef>> = HashMap::new();
+            for row in &chunk_rows {
+                chunks
+                    .entry((
+                        EntryId::from_bytes(blob(row, "entry_id")?),
+                        uint(row, "rev")?,
+                    ))
+                    .or_default()
+                    .push(chunk_ref(row)?);
+            }
+            for row in &rows {
+                let key = (
+                    EntryId::from_bytes(blob(row, "entry_id")?),
+                    uint(row, "rev")?,
+                );
+                let revision = revision_row(row, chunks.remove(&key).unwrap_or_default())?;
+                found.insert(key, revision);
+            }
+        }
+        Ok(found)
+    }
+
     async fn live_child_exists(&mut self, parent: EntryId) -> StoreResult<bool> {
         let namespace = self.ns;
         let row = sqlx::query(
@@ -1148,18 +1197,20 @@ impl NamespaceTx for SqliteNamespaceTx {
     async fn chunk_sizes(&mut self, ids: &[ChunkId]) -> StoreResult<HashMap<ChunkId, u64>> {
         let namespace = self.ns;
         let mut sizes = HashMap::new();
-        for id in ids {
-            if sizes.contains_key(id) {
-                continue;
-            }
-            let row =
-                sqlx::query("SELECT size FROM chunks WHERE namespace_id = ? AND chunk_id = ?")
-                    .bind(&namespace.as_bytes()[..])
-                    .bind(&id.as_bytes()[..])
-                    .fetch_optional(self.conn()?)
-                    .await?;
-            if let Some(row) = row {
-                sizes.insert(*id, uint(&row, "size")?);
+        for batch in ids.chunks(BATCH) {
+            let rows = sqlx::query(
+                "SELECT chunk_id, size FROM chunks WHERE namespace_id = ? \
+                 AND chunk_id IN (SELECT unhex(value) FROM json_each(?))",
+            )
+            .bind(&namespace.as_bytes()[..])
+            .bind(json_ids(batch))
+            .fetch_all(self.conn()?)
+            .await?;
+            for row in &rows {
+                sizes.insert(
+                    ChunkId::from_bytes(blob(row, "chunk_id")?),
+                    uint(row, "size")?,
+                );
             }
         }
         Ok(sizes)

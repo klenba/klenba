@@ -42,6 +42,7 @@ pub async fn run_case(store: DoStore, name: &str) -> Result<Response> {
     cases!(
         an_empty_namespace_reads_empty,
         entries_revisions_and_chunks,
+        batched_reads,
         operations_and_revisions,
         revision_conflicts,
         tree_rules,

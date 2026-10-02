@@ -10,7 +10,7 @@
 mod chunks;
 mod commit;
 
-use klenba_core::NamespaceId;
+use klenba_core::{EntryId, NamespaceId};
 use klenba_protocol::limits::MAX_CHANGES_PAGE;
 use klenba_protocol::{ChangesResponse, RevisionState, RevisionsResponse};
 
@@ -55,11 +55,12 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
         let more = rows.len() > limit as usize;
         rows.truncate(limit as usize);
         let cursor = rows.last().map_or(since, |r| r.seq);
-        let mut entries = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let revision = tx.revision(row.entry_id, row.rev).await?;
-            entries.push(commit::to_state(row, revision));
-        }
+        let keys: Vec<(EntryId, u64)> = rows.iter().map(|r| (r.entry_id, r.rev)).collect();
+        let mut revisions = tx.revisions_for(&keys).await?;
+        let entries = rows
+            .iter()
+            .map(|row| commit::to_state(row, revisions.remove(&(row.entry_id, row.rev))))
+            .collect();
         Ok(ChangesResponse {
             entries,
             cursor,

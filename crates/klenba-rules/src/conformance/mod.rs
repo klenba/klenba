@@ -83,6 +83,7 @@ macro_rules! namespace_conformance {
         $crate::__conformance_cases!(namespace, $make;
             an_empty_namespace_reads_empty,
             entries_revisions_and_chunks,
+            batched_reads,
             namespaces_are_separate,
             writes_are_serialized,
             reads_see_one_snapshot,
