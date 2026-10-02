@@ -569,6 +569,50 @@ pub async fn a_move_without_its_revision_is_an_error<S: FreshNamespace>(store: S
     assert!(moved.is_err(), "{moved:?}");
 }
 
+/// Too many operations, too much metadata or too many chunks in one: the whole commit is
+/// refused, and nothing is applied.
+pub async fn commit_limits<S: FreshNamespace>(store: S) {
+    use klenba_protocol::limits::{MAX_CHUNKS_PER_OP, MAX_ENCRYPTED_METADATA, MAX_OPS_PER_COMMIT};
+    let f = Fixture::new(store).await;
+    let too_many: Vec<Op> = (0..=MAX_OPS_PER_COMMIT)
+        .map(|n| dir((n % 250) as u8 + 1, EntryId::ROOT, (n % 250) as u8 + 1))
+        .collect();
+    let mut too_big = file(1, EntryId::ROOT, 1);
+    if let Op::Create {
+        encrypted_metadata, ..
+    } = &mut too_big
+    {
+        *encrypted_metadata = vec![0; MAX_ENCRYPTED_METADATA + 1];
+    }
+    let mut too_long = file(2, EntryId::ROOT, 2);
+    if let Op::Create { chunks, .. } = &mut too_long {
+        *chunks = vec![
+            WireChunk {
+                id: ChunkId::from_bytes([1; 32]),
+                len: 10,
+            };
+            MAX_CHUNKS_PER_OP + 1
+        ];
+    }
+    for ops in [
+        too_many,
+        vec![dir(3, EntryId::ROOT, 3), too_big],
+        vec![too_long],
+    ] {
+        let err = f.namespace.commit(DEVICE, &ops, 1000).await.unwrap_err();
+        assert_eq!(err.code, klenba_protocol::ErrorCode::Malformed);
+    }
+    assert_eq!(f.namespace.seq().await.unwrap(), 0, "nothing applied");
+    let mut at_the_limit = file(4, EntryId::ROOT, 4);
+    if let Op::Create {
+        encrypted_metadata, ..
+    } = &mut at_the_limit
+    {
+        *encrypted_metadata = vec![0; MAX_ENCRYPTED_METADATA];
+    }
+    ok(&f.one(at_the_limit).await);
+}
+
 pub async fn chunk_references<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let stored = ChunkId::from_bytes([1; 32]);

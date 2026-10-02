@@ -29,7 +29,7 @@
 - [x] 2.5 Throttling by username refuses only failed attempts. The address stays hard. Update `docs/protocol.md`. Verify:
   - an API suite case: after 10 failures for a username, the right key still signs in, and a wrong one gets 429;
   - the address case unchanged.
-- [ ] 2.6 The rules' accounts cases the review lists, and prelogin parity with default parameters. Verify both servers.
+- [x] 2.6 The rules' accounts cases the review lists, and prelogin parity with default parameters. Verify both servers.
 
 ## 3. Home server
 

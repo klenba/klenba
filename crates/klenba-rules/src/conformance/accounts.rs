@@ -254,12 +254,16 @@ pub async fn failed_sign_ins_are_kept_per_key<S: AccountStore>(store: S) {
 
 use std::net::IpAddr;
 
-use klenba_core::keys::{Argon2Params, create_account};
-use klenba_protocol::{ErrorCode, LoginRequest, RecoverBundleRequest, SignupRequest};
+use klenba_core::keys::{Argon2Params, KeyBundle, NewAccount, create_account};
+use klenba_protocol::{
+    DeviceSession, ErrorCode, LoginRequest, PasswordChangeRequest, RecoverBundleRequest,
+    RecoverRequest, RecoveryKeyChangeRequest, SignupRequest,
+};
 
 use crate::accounts::{
-    OwnerQuota, authenticate, create_invite, invite_info, login, namespace_quota, namespaces,
-    owned_namespaces, recovery_bundle, signup,
+    OwnerQuota, authenticate, change_password, change_recovery_key, create_invite, invite_info,
+    login, namespace_quota, namespaces, owned_namespaces, prelogin, recover, recovery_bundle,
+    revoke_device, signup,
 };
 use crate::throttle::WINDOW_SECS;
 
@@ -451,4 +455,326 @@ pub async fn a_username_no_account_could_have_is_never_stored<S: AccountStore>(s
         names.len() * 2,
         "every attempt counts against the address"
     );
+}
+
+/// A signed-up account with password "pw": its keys, and its first device.
+async fn signed_up<S: AccountStore>(store: &S, username: &str) -> (NewAccount, DeviceSession) {
+    let (code, _) = create_invite(store, username, 0).await.unwrap();
+    let invite = invite_info(store, &code, 0).await.unwrap();
+    let keys = create_account(
+        invite.user_id,
+        invite.namespace_id,
+        "pw",
+        Argon2Params::MINIMUM,
+    )
+    .unwrap();
+    let request = SignupRequest {
+        invite_code: code,
+        bundle: keys.bundle.encode(),
+        password_auth_key: *keys.password_auth_key.as_bytes(),
+        recovery_auth_key: *keys.recovery_auth_key.as_bytes(),
+        device_name: "laptop".into(),
+    };
+    let session = signup(store, &request, 0).await.unwrap();
+    (keys, session)
+}
+
+fn sign_in(username: &str, key: [u8; 32]) -> LoginRequest {
+    LoginRequest {
+        username: username.into(),
+        password_auth_key: key,
+        device_name: "phone".into(),
+    }
+}
+
+fn here() -> IpAddr {
+    IpAddr::from([203, 0, 113, 9])
+}
+
+/// Prelogin for an account made with the default parameters looks like prelogin for a
+/// name nobody has: the same parameters, a salt of the same length, stable for the name.
+pub async fn prelogin_looks_the_same_for_real_and_unknown_users<S: AccountStore>(store: S) {
+    let (code, _) = create_invite(&store, "fay", 0).await.unwrap();
+    let (mut request, _, _) = signup_request(&store, &code).await;
+    // The server reads only the parameters a bundle names, so the case names the default
+    // ones without spending a derivation at that cost.
+    let mut bundle = KeyBundle::decode(&request.bundle).unwrap();
+    bundle.password.params = Argon2Params::DEFAULT;
+    request.bundle = bundle.encode();
+    signup(&store, &request, 0).await.unwrap();
+
+    let secret = [7; 32];
+    let real = prelogin(&store, &secret, "fay").await.unwrap();
+    let unknown = prelogin(&store, &secret, "gus").await.unwrap();
+    let params =
+        |p: &klenba_protocol::PreloginResponse| (p.memory_kib, p.iterations, p.parallelism);
+    let d = Argon2Params::DEFAULT;
+    assert_eq!(params(&real), (d.memory_kib, d.iterations, d.parallelism));
+    assert_eq!(params(&unknown), params(&real));
+    assert_eq!(real.salt, bundle.password.salt);
+    assert_ne!(unknown.salt, real.salt);
+    assert_eq!(prelogin(&store, &secret, "gus").await.unwrap(), unknown);
+    assert_ne!(
+        prelogin(&store, &[8; 32], "gus").await.unwrap().salt,
+        unknown.salt,
+        "the fake salt is keyed by the server secret"
+    );
+}
+
+/// A bundle for another user, or without a key for the invite's namespace, is refused, and
+/// the invite stays unused.
+pub async fn signup_checks_the_bundle_against_the_invite<S: AccountStore>(store: S) {
+    let (code, _) = create_invite(&store, "hal", 0).await.unwrap();
+    let invite = invite_info(&store, &code, 0).await.unwrap();
+    let (request, _, _) = signup_request(&store, &code).await;
+    for (user, namespace) in [
+        (UserId::from_bytes([1; 16]), invite.namespace_id),
+        (invite.user_id, NamespaceId::from_bytes([1; 16])),
+    ] {
+        let other = create_account(user, namespace, "pw", Argon2Params::MINIMUM).unwrap();
+        let mismatched = SignupRequest {
+            bundle: other.bundle.encode(),
+            ..request.clone()
+        };
+        let err = signup(&store, &mismatched, 0).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Malformed);
+    }
+    invite_info(&store, &code, 0)
+        .await
+        .expect("the invite is still unused");
+    signup(&store, &request, 0).await.unwrap();
+}
+
+/// A password change needs the current password, the current revision, a later
+/// generation, and a bundle that changes the password slot alone; then only the new
+/// password signs in. A recovery-key change is the same for its slot.
+pub async fn password_and_recovery_key_changes<S: AccountStore>(store: S) {
+    let (keys, session) = signed_up(&store, "ida").await;
+    let user = authenticate(&store, &session.device_token, 0)
+        .await
+        .unwrap()
+        .user;
+    let master = keys
+        .bundle
+        .unlock_with_password(&keys.bundle.password_keys("pw").unwrap())
+        .unwrap();
+    let current = *keys.password_auth_key.as_bytes();
+    let (new_bundle, new_auth) = keys
+        .bundle
+        .change_password(&master, "new pw", Argon2Params::MINIMUM)
+        .unwrap();
+    let password = |current: [u8; 32], rev: u64, bundle: &KeyBundle| PasswordChangeRequest {
+        current_password_auth_key: current,
+        bundle_rev: rev,
+        new_bundle: bundle.encode(),
+        new_password_auth_key: *new_auth.as_bytes(),
+    };
+    let (recovery_bundle_only, _, _) = keys.bundle.regenerate_recovery_key(&master).unwrap();
+    let stale = KeyBundle {
+        generation: keys.bundle.generation,
+        ..new_bundle.clone()
+    };
+    for (request, code) in [
+        (
+            password([9; 32], 1, &new_bundle),
+            ErrorCode::Unauthenticated,
+        ),
+        (password(current, 7, &new_bundle), ErrorCode::BundleConflict),
+        (password(current, 1, &stale), ErrorCode::BundleConflict),
+        (
+            password(current, 1, &recovery_bundle_only),
+            ErrorCode::Malformed,
+        ),
+    ] {
+        let err = change_password(&store, here(), &user, &request, 10)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, code);
+    }
+    let updated = change_password(
+        &store,
+        here(),
+        &user,
+        &password(current, 1, &new_bundle),
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.bundle_rev, 2);
+    let err = login(&store, here(), &sign_in("ida", current), 11)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthenticated, "the old password");
+    login(&store, here(), &sign_in("ida", *new_auth.as_bytes()), 11)
+        .await
+        .unwrap();
+
+    // The recovery key, from the bundle the password change stored.
+    let (with_recovery, newer_recovery, newer_recovery_auth) =
+        new_bundle.regenerate_recovery_key(&master).unwrap();
+    let recovery = |bundle: &KeyBundle| RecoveryKeyChangeRequest {
+        current_password_auth_key: *new_auth.as_bytes(),
+        bundle_rev: 2,
+        new_bundle: bundle.encode(),
+        new_recovery_auth_key: *newer_recovery_auth.as_bytes(),
+    };
+    let err = change_recovery_key(&store, here(), &user, &recovery(&recovery_bundle_only), 12)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        ErrorCode::Malformed,
+        "it undoes the password change"
+    );
+    let updated = change_recovery_key(&store, here(), &user, &recovery(&with_recovery), 12)
+        .await
+        .unwrap();
+    assert_eq!(updated.bundle_rev, 3);
+    let fetched = recovery_bundle(
+        &store,
+        here(),
+        &RecoverBundleRequest {
+            username: "ida".into(),
+            recovery_auth_key: *newer_recovery.auth_key().as_bytes(),
+        },
+        13,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched.bundle, with_recovery.encode());
+    let err = recovery_bundle(
+        &store,
+        here(),
+        &RecoverBundleRequest {
+            username: "ida".into(),
+            recovery_auth_key: *keys.recovery_auth_key.as_bytes(),
+        },
+        13,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthenticated, "the old recovery key");
+}
+
+/// The recovery key fetches the bundle and sets a new password, keeping the other
+/// devices; a wrong key is refused; a disabled user gets 403.
+pub async fn recovery_bundle_and_recover<S: AccountStore>(store: S) {
+    let (keys, session) = signed_up(&store, "jo").await;
+    let key = *keys.recovery_auth_key.as_bytes();
+    let fetched = recovery_bundle(
+        &store,
+        here(),
+        &RecoverBundleRequest {
+            username: "jo".into(),
+            recovery_auth_key: key,
+        },
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (fetched.bundle, fetched.bundle_rev),
+        (keys.bundle.encode(), 1)
+    );
+
+    let (reset, new_auth) = keys
+        .bundle
+        .reset_password(&keys.recovery_key, "new pw", Argon2Params::MINIMUM)
+        .unwrap();
+    let request = |key: [u8; 32], bundle: &KeyBundle| RecoverRequest {
+        username: "jo".into(),
+        recovery_auth_key: key,
+        new_bundle: bundle.encode(),
+        new_password_auth_key: *new_auth.as_bytes(),
+        device_name: "new laptop".into(),
+    };
+    let err = recover(&store, here(), &request([0; 32], &reset), 1)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthenticated);
+    let master = keys
+        .bundle
+        .unlock_with_recovery_key(&keys.recovery_key)
+        .unwrap();
+    let (other_slot, _, _) = keys.bundle.regenerate_recovery_key(&master).unwrap();
+    let err = recover(&store, here(), &request(key, &other_slot), 1)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Malformed);
+
+    let recovered = recover(&store, here(), &request(key, &reset), 1)
+        .await
+        .unwrap();
+    authenticate(&store, &recovered.device_token, 2)
+        .await
+        .expect("the new device");
+    authenticate(&store, &session.device_token, 2)
+        .await
+        .expect("the other devices stay signed in");
+    login(&store, here(), &sign_in("jo", *new_auth.as_bytes()), 2)
+        .await
+        .unwrap();
+
+    crate::admin::set_disabled(&store, "jo", true)
+        .await
+        .unwrap();
+    let err = recovery_bundle(
+        &store,
+        here(),
+        &RecoverBundleRequest {
+            username: "jo".into(),
+            recovery_auth_key: key,
+        },
+        3,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+}
+
+/// A revoked device's token stops working at once; a disabled user's devices and sign-ins
+/// get 403 until the user is enabled again.
+pub async fn revoked_devices_and_disabled_users<S: AccountStore>(store: S) {
+    let (keys, laptop) = signed_up(&store, "kim").await;
+    let password = *keys.password_auth_key.as_bytes();
+    let phone = login(&store, here(), &sign_in("kim", password), 1)
+        .await
+        .unwrap();
+    let user = authenticate(&store, &laptop.device_token, 1)
+        .await
+        .unwrap()
+        .user;
+
+    revoke_device(&store, &user, phone.device_id).await.unwrap();
+    let err = authenticate(&store, &phone.device_token, 2)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unauthenticated);
+    let err = revoke_device(&store, &user, phone.device_id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound, "already revoked");
+
+    crate::admin::set_disabled(&store, "kim", true)
+        .await
+        .unwrap();
+    let err = authenticate(&store, &laptop.device_token, 3)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    let err = login(&store, here(), &sign_in("kim", password), 3)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    let err = crate::admin::set_disabled(&store, "nobody", true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+
+    crate::admin::set_disabled(&store, "kim", false)
+        .await
+        .unwrap();
+    authenticate(&store, &laptop.device_token, 4)
+        .await
+        .expect("enabled again");
 }

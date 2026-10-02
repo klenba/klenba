@@ -47,6 +47,7 @@ pub async fn run_case(store: DoStore, name: &str) -> Result<Response> {
         revision_conflicts,
         tree_rules,
         the_root_cannot_be_created,
+        commit_limits,
         a_move_without_its_revision_is_an_error,
         chunk_references,
         one_conflict_does_not_sink_the_batch,
@@ -82,6 +83,11 @@ pub async fn run_accounts_case(store: DoAccountStore, name: &str) -> Result<Resp
         failed_sign_ins_are_kept_per_key,
         ten_failed_sign_ins_throttle_until_the_window_passes,
         a_username_no_account_could_have_is_never_stored,
+        prelogin_looks_the_same_for_real_and_unknown_users,
+        signup_checks_the_bundle_against_the_invite,
+        password_and_recovery_key_changes,
+        recovery_bundle_and_recover,
+        revoked_devices_and_disabled_users,
     );
     Response::ok("passed")
 }
