@@ -456,6 +456,27 @@ pub async fn tree_rules<S: FreshNamespace>(store: S) {
     );
 }
 
+/// The root always exists: creating an entry with its ID fails, as a folder or a file,
+/// and the changes feed never carries one.
+pub async fn the_root_cannot_be_created<S: FreshNamespace>(store: S) {
+    let f = Fixture::new(store).await;
+    for kind in [EntryKind::Dir, EntryKind::File] {
+        let root = Op::Create {
+            entry_id: EntryId::ROOT,
+            parent_id: EntryId::ROOT,
+            kind,
+            name_tag: tag(1),
+            encrypted_metadata: vec![0],
+            chunks: vec![],
+        };
+        assert_eq!(conflict(&f.one(root).await), ConflictCode::Exists);
+    }
+    ok(&f.one(dir(1, EntryId::ROOT, 1)).await);
+    let page = f.namespace.changes(0, None).await.unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert!(page.entries.iter().all(|e| e.entry_id != EntryId::ROOT));
+}
+
 pub async fn chunk_references<S: FreshNamespace>(store: S) {
     let f = Fixture::new(store).await;
     let stored = ChunkId::from_bytes([1; 32]);

@@ -131,7 +131,8 @@ async fn check_and_write<T: NamespaceTx>(
             encrypted_metadata,
             chunks,
         } => {
-            if tx.entry(*entry_id).await?.is_some() {
+            // The root always exists, though it has no row.
+            if *entry_id == EntryId::ROOT || tx.entry(*entry_id).await?.is_some() {
                 return Ok(Err(Refused(ConflictCode::Exists)));
             }
             check!(parent_is_live_folder(tx, *parent_id).await?);
