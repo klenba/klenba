@@ -9,7 +9,7 @@
 
 ## What Changes
 
-- **Retry when the network changes.** While the daemon is offline, a change in the computer's network starts a retry at once, rather than waiting out the backoff. A change means an interface coming up or going down, or an address being added or removed. On Linux the daemon learns of it from the kernel's routing socket (netlink). On macOS it learns of it from the system's network path monitor. Where neither can be used, the backoff alone retries, as now. While the daemon is online, a network change starts nothing.
+- **Retry when the network changes.** While the daemon is offline, a change in the computer's network addresses (one added, removed or changed on any interface) starts a retry within a few seconds, rather than waiting out the backoff. The daemon notices it by reading the addresses every 2 seconds, only while offline, the same way on Linux and macOS. While the daemon is online, a network change starts nothing.
 - **The background sync, checked on a real Mac** against `api.klenba.app`, and recorded here:
   - `klenba start` builds the app bundle and starts the launch agent;
   - changes reach the server and come back, both ways;
@@ -31,8 +31,8 @@ None.
 ## Impact
 
 - `crates/klenba-client/src/daemon/`:
-  - a source of network changes beside the folder watcher and the commit waiter: netlink on Linux, the network path monitor on macOS;
+  - a source of the computer's addresses, read every 2 seconds while offline;
   - the state machine (`machine.rs`) takes network changes as an input, and retries on one only while offline.
-- Possibly new dependencies for the two platform interfaces. Each needs an entry in the dependency review that `klenba-core/tests/dependency_policy.rs` checks.
+- One new dependency of the client, `if-addrs`, which reads the interface addresses on Linux and macOS. Its only dependency there, `libc`, is already in the tree.
 - `docs/client.md`: what the daemon does when the network returns.
 - The owner's Mac, for the checks.

@@ -1,0 +1,20 @@
+# Tasks
+
+## 1. Retry when the network changes
+
+- [ ] 1.1 `Machine::network_changed(now)`: while offline and idle, due now (or at the server's `Retry-After` if later); while offline and running, another cycle wanted; while online, nothing. The backoff count is not reset. Verify machine tests with the fake clock for all three, and for `Retry-After`.
+- [ ] 1.2 A `Network` source of the computer's addresses, real (`if-addrs`) and scripted for tests, and the driver reading it every 2 seconds while offline, feeding a change to the machine. A failed reading is no change. Verify a `daemon_run` test: offline against an unreachable server at full backoff, the scripted addresses change and the server becomes reachable, and the daemon syncs within a few seconds.
+- [ ] 1.3 `docs/client.md`: what the daemon does when the network comes back. Verify the workspace tests, clippy on Linux and the macOS CI job.
+
+## 2. Record and CI
+
+- [ ] 2.1 Push, and verify all four CI jobs pass on the last pushed commit.
+
+## 3. On the owner's Mac
+
+- [ ] 3.1 Install the new client on the Mac, signed in to `api.klenba.app`. Run `klenba start`: the app bundle is built and the launch agent runs. Record here.
+- [ ] 3.2 A file added on the Mac reaches Linux, and one added on Linux reaches the Mac, with no manual sync. Record here.
+- [ ] 3.3 After a log out and log in, and after a reboot, `klenba status` shows the daemon running and synced. Record here.
+- [ ] 3.4 After sleep and wake, a change made on Linux during sleep arrives within a minute. Record here.
+- [ ] 3.5 With Wi-Fi off, `klenba status` shows offline; turning it on, the daemon syncs within seconds, not a minute. Record here.
+- [ ] 3.6 `klenba stop`: no daemon runs, and the launch agent and app bundle are gone. Record here.
