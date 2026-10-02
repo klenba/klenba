@@ -52,7 +52,16 @@ impl Admin {
         tokens: Arc<dyn TokenStore>,
         prompt: &mut dyn Prompt,
     ) -> Result<Admin> {
-        let client = Client::new(server)?;
+        Admin::connect_with(Client::new(server)?, tokens, prompt).await
+    }
+
+    /// As [`Admin::connect`], through `client`: for tests, whose server may want headers
+    /// of its own on every request.
+    pub async fn connect_with(
+        client: Client,
+        tokens: Arc<dyn TokenStore>,
+        prompt: &mut dyn Prompt,
+    ) -> Result<Admin> {
         let server = client.base().to_owned();
         let stored = {
             let (tokens, server) = (tokens.clone(), server.clone());

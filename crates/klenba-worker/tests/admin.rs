@@ -26,7 +26,7 @@ fn nobody() -> ScriptedPrompt<impl FnMut(&str, &[String]) -> Option<String>> {
 
 /// Signs a new user up with an invite code: their device, signed in.
 async fn signup(base: &str, code: &str) -> Client {
-    let client = Client::new(base).unwrap();
+    let client = Client::with_http(base, common::client()).unwrap();
     let info = client.invite(code).await.unwrap();
     let keys =
         create_account(info.user_id, info.namespace_id, "pw", Argon2Params::MINIMUM).unwrap();
@@ -54,9 +54,13 @@ async fn the_owners_commands() {
     let base = format!("{}/__test/{}", w.url, namespace());
     let tokens = MemoryKeyStore::default();
     let mut prompt = owner();
-    let admin = Admin::connect(&base, Arc::new(tokens.clone()), &mut prompt)
-        .await
-        .unwrap();
+    let admin = Admin::connect_with(
+        common::api_client(&base),
+        Arc::new(tokens.clone()),
+        &mut prompt,
+    )
+    .await
+    .unwrap();
     assert_eq!(prompt.asked, vec![format!("Admin token for {base}: ")]);
     assert!(tokens.load_token(&base).unwrap().is_some(), "kept");
 
@@ -116,7 +120,7 @@ async fn the_owners_commands() {
 
     // The next command uses the kept token without asking.
     let mut quiet = nobody();
-    let again = Admin::connect(&base, Arc::new(tokens), &mut quiet)
+    let again = Admin::connect_with(common::api_client(&base), Arc::new(tokens), &mut quiet)
         .await
         .unwrap();
     again.users(&mut quiet).await.unwrap();
@@ -132,9 +136,13 @@ async fn a_refused_token_is_forgotten() {
     tokens.save_token(&base, "not-the-admin-token").unwrap();
 
     let mut quiet = nobody();
-    let admin = Admin::connect(&base, Arc::new(tokens.clone()), &mut quiet)
-        .await
-        .unwrap();
+    let admin = Admin::connect_with(
+        common::api_client(&base),
+        Arc::new(tokens.clone()),
+        &mut quiet,
+    )
+    .await
+    .unwrap();
     let e = admin.users(&mut quiet).await.unwrap_err();
     assert_eq!(e.kind, ErrorKind::Auth);
     assert!(e.to_string().contains("forgotten"), "{e}");
@@ -142,9 +150,13 @@ async fn a_refused_token_is_forgotten() {
 
     // So the next command asks for it again.
     let mut prompt = owner();
-    let admin = Admin::connect(&base, Arc::new(tokens.clone()), &mut prompt)
-        .await
-        .unwrap();
+    let admin = Admin::connect_with(
+        common::api_client(&base),
+        Arc::new(tokens.clone()),
+        &mut prompt,
+    )
+    .await
+    .unwrap();
     admin.users(&mut prompt).await.unwrap();
     assert_eq!(prompt.asked.len(), 1);
     assert!(tokens.load_token(&base).unwrap().is_some());

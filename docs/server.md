@@ -460,7 +460,10 @@ cargo test -p klenba-worker --test admin --test api --test backup --test import 
 cargo test -p klenba-worker --test failing_case -- --ignored
 ```
 
-Both values are throwaway: they go with the Worker.
+Both values are throwaway: they go with the Worker. The test routes answer only
+requests that carry the admin token in an `X-Klenba-Test-Token` header, as the tests'
+requests do; to anyone else they are not there. Until the admin token is set, nothing
+can use them.
 
 The failing case runs last, on its own, because it makes the Worker panic. Afterwards,
 delete the Worker with `npx wrangler delete --env cloudtest`. Then empty the bucket in the

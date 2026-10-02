@@ -79,6 +79,18 @@ pub enum Target<'a> {
     Bucket(&'a str),
 }
 
+impl Target<'_> {
+    /// Whether this is a test route: anything but the front door itself.
+    pub fn is_test(&self) -> bool {
+        !matches!(self, Target::Front { instance: None, .. })
+    }
+}
+
+/// The header a test sends to use the test routes: the admin token. A build with them is
+/// deployed only to test, but is then on the internet.
+#[cfg(feature = "conformance")]
+pub const TEST_TOKEN: &str = "X-Klenba-Test-Token";
+
 /// Where the request for `path` goes. Without the `conformance` feature, everything goes
 /// to the front door.
 pub fn target(path: &str) -> Target<'_> {
@@ -153,6 +165,21 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             }
         }
     };
+    #[cfg(feature = "conformance")]
+    if target.is_test() {
+        let configured = env.var(front::ADMIN_TOKEN).ok().map(|v| v.to_string());
+        let sent = req
+            .headers()
+            .get(TEST_TOKEN)?
+            .map(|token| format!("Bearer {token}"));
+        if front::admin_access(configured.as_deref(), sent.as_deref())
+            != front::AdminAccess::Allowed
+        {
+            // As if there were no such route; an upload's body is read through first.
+            body::drain(&req).await;
+            return wire::error(ApiError::not_found());
+        }
+    }
     match target {
         Target::Front { instance, path } => {
             let (accounts, now) = match instance {

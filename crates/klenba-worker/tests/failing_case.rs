@@ -17,6 +17,7 @@ async fn a_failing_case_is_reported() {
         .build()
         .unwrap()
         .post(format!("{}/__conformance/namespace/always_fails", w.url))
+        .header(common::TEST_TOKEN, common::admin_token())
         .send()
         .await;
     // Its request fails, or never answers.

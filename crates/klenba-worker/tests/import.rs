@@ -31,7 +31,9 @@ fn owner() -> ScriptedPrompt<impl FnMut(&str, &[String]) -> Option<String>> {
 /// `klenba admin` for the Worker's test instance `base`, as the owner runs it.
 async fn admin(base: &str) -> Admin {
     let tokens = Arc::new(MemoryKeyStore::default());
-    Admin::connect(base, tokens, &mut owner()).await.unwrap()
+    Admin::connect_with(common::api_client(base), tokens, &mut owner())
+        .await
+        .unwrap()
 }
 
 /// The home server's export, written to a file as `klenba-server admin export` writes it.
@@ -46,7 +48,9 @@ async fn export(home: &Home, name: &str) -> (Export, PathBuf) {
 }
 
 async fn report(base: &str) -> ImportReport {
-    let client = Client::new(base).unwrap().with_token(common::admin_token());
+    let client = Client::with_http(base, common::client())
+        .unwrap()
+        .with_token(common::admin_token());
     client.import_report().await.unwrap()
 }
 
@@ -115,7 +119,7 @@ async fn a_home_servers_device_carries_on_against_the_worker() {
     assert_eq!(report(&base).await, export.expected_report());
 
     // Bob's first device, still signed in, against the Worker.
-    let on_worker = Client::new(&base)
+    let on_worker = Client::with_http(&base, common::client())
         .unwrap()
         .with_token(&bob.session.device_token);
     assert_eq!(on_worker.account().await.unwrap().username, "bob");

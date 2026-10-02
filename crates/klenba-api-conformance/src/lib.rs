@@ -55,8 +55,14 @@ pub trait Backend {
 
     // ---- Provided: talking to the server as a client would ------------------------------
 
+    /// The HTTP client every request goes through, with any headers the backend needs
+    /// on each.
+    fn http(&self) -> reqwest::Client {
+        reqwest::Client::new()
+    }
+
     fn client(&self) -> Client {
-        Client::new(self.url()).expect("a valid server URL")
+        Client::with_http(self.url(), self.http()).expect("a valid server URL")
     }
 
     async fn invite(&self, username: &str) -> String {

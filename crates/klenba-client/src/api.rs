@@ -100,11 +100,17 @@ impl Client {
     /// except to this computer (`localhost`, `127.0.0.1`, `::1`), so device tokens and
     /// auth keys never cross a network in the clear.
     pub fn new(base: impl Into<String>) -> ApiResult<Client> {
+        Client::with_http(base, reqwest::Client::new())
+    }
+
+    /// A client sending its requests through `http`: for tests, whose server may want
+    /// headers of its own on every request.
+    pub fn with_http(base: impl Into<String>, http: reqwest::Client) -> ApiResult<Client> {
         let base = base.into().trim_end_matches('/').to_owned();
         check_url(&base)?;
         Ok(Client {
             base,
-            http: reqwest::Client::new(),
+            http,
             token: None,
         })
     }

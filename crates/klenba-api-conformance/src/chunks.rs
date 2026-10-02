@@ -119,7 +119,8 @@ pub async fn an_interrupted_upload_stores_nothing<B: Backend>(server: B) {
         server.url(),
         bob.namespace_id
     );
-    let _unfinished = reqwest::Client::new()
+    let _unfinished = server
+        .http()
         .put(url)
         .bearer_auth(&bob.session.device_token)
         .header("Content-Type", "application/octet-stream")

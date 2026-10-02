@@ -3,7 +3,9 @@
 // point calls the Worker inside the same workerd process. The harness
 // (tests/common/mod.rs) builds the Worker, starts this, and stops it when the tests end.
 //
-//   node tests/miniflare.mjs <crate directory> <port> <storage directory>
+//   node tests/miniflare.mjs <crate directory> <port, or 0 for any> <storage directory>
+//
+// It prints `ready on <url>` once it listens, which the harness reads.
 //
 // The objects and the bucket are the deployed Worker's (wrangler.toml); the bucket's
 // contents, the objects' storage and the admin token are the tests' own.

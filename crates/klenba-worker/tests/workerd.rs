@@ -73,6 +73,73 @@ async fn the_rules_log_lines_reach_the_console() {
     }
 }
 
+/// The quota is checked by the length an upload declares, before R2 reads its body: an
+/// upload over quota is refused as such even when its bytes are not an envelope, which
+/// is found only by reading back what was stored.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn an_upload_over_quota_is_refused_before_it_is_stored() {
+    use klenba_api_conformance::Backend;
+    let server = common::OnWorker::new().await;
+    let bob = server.signup("bob", "pw").await;
+    server.set_quota("bob", Some(10)).await;
+    let id = ChunkId::from_bytes([7; 32]);
+    let status = common::client()
+        .put(format!(
+            "{}/v1/namespaces/{}/chunks/{id}",
+            server.url(),
+            bob.namespace_id
+        ))
+        .bearer_auth(&bob.session.device_token)
+        .header("Content-Type", "application/octet-stream")
+        .body(vec![0u8; 100])
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(status, 507);
+    assert_eq!(
+        bob.client
+            .missing_chunks(bob.namespace_id, &[id])
+            .await
+            .unwrap(),
+        vec![id]
+    );
+}
+
+/// The test routes answer only requests with the test token, the admin token: without it,
+/// or with a wrong one, they are not there. The front door needs none.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn test_routes_need_the_test_token() {
+    let w = worker().await;
+    let plain = reqwest::Client::new();
+    for path in [
+        "/__conformance/namespace/tree_rules".to_owned(),
+        "/__conformance/accounts/reachable".to_owned(),
+        "/__conformance/schema".to_owned(),
+        format!("/ns/{}/seq", namespace()),
+        "/__test/someone/v1/health".to_owned(),
+        "/__test/someone/__clock".to_owned(),
+    ] {
+        for token in [None, Some("not-the-token")] {
+            let mut request = plain.post(format!("{}{path}", w.url));
+            if let Some(token) = token {
+                request = request.header(common::TEST_TOKEN, token);
+            }
+            let status = request.send().await.unwrap().status().as_u16();
+            assert_eq!(status, 404, "{path} with {token:?}");
+        }
+    }
+    let health = plain
+        .get(format!("{}/v1/health", w.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status().as_u16(), 200);
+}
+
 // ---- klenba-rules' namespace cases, inside the Worker ------------------------------------
 
 const CASES: [&str; 17] = [

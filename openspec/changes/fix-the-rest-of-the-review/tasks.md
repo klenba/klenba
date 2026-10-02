@@ -47,8 +47,8 @@
 
 - [x] 4.1 Schema versions with ordered migrations for every object, and 503 after a failed schema. Verify tests that a version is recorded, and that a second apply is a no-op.
 - [x] 4.2 A tracing subscriber that forwards to the console. Verify a rule's error line reaches Miniflare's output.
-- [ ] 4.3 The quota checked by declared length before an upload's R2 put. `int` saturates. Verify an over-quota upload leaves nothing stored.
-- [ ] 4.4 Test routes require `X-Klenba-Test-Token`, the admin token. The harness parses `ready on <url>` instead of guessing a port. Verify every Worker test passes, and a test route without the token answers 404.
+- [x] 4.3 The quota checked by declared length before an upload's R2 put. `int` saturates. Verify an over-quota upload leaves nothing stored.
+- [x] 4.4 Test routes require `X-Klenba-Test-Token`, the admin token. The harness parses `ready on <url>` instead of guessing a port. Verify every Worker test passes, and a test route without the token answers 404.
 
 ## 5. Client
 

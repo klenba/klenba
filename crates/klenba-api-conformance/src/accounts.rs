@@ -543,7 +543,8 @@ pub async fn ten_failures_throttle_the_address_until_the_window_passes<B: Backen
 pub async fn failures_for_a_username_never_refuse_the_right_key<B: Backend>(server: B) {
     let bob = server.signup("bob", "pw").await;
     let login_from = |address: String, key: [u8; 32]| {
-        let request = reqwest::Client::new()
+        let request = server
+            .http()
             .post(format!("{}/v1/login", server.url()))
             .header(server.address_header(), address)
             .json(&login_request(&bob, key));

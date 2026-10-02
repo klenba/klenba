@@ -15,7 +15,7 @@ use klenba_protocol::limits::{MAX_CHUNK_BODY, MAX_JSON_BODY, WAIT_DEFAULT_SECS, 
 use klenba_protocol::*;
 use klenba_rules::accounts::sha256;
 use klenba_rules::error::{ApiError, ApiResult};
-use klenba_rules::namespace::RecordOutcome;
+use klenba_rules::namespace::{QuotaLimit, RecordOutcome};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
@@ -185,6 +185,13 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
         .filter(|t| !t.is_empty())
+}
+
+fn over_quota() -> ApiError {
+    ApiError::new(
+        ErrorCode::OverQuota,
+        "this upload would exceed the storage quota",
+    )
 }
 
 /// The client's address, as Cloudflare reports it. Missing only outside Cloudflare; such
@@ -451,6 +458,18 @@ impl Front<'_> {
         if stub.missing(vec![id]).await?.missing.is_empty() {
             return no_content(); // Write-once: already stored.
         }
+        // Checked by the length the client declared, before R2 reads a byte, so an
+        // upload over quota costs nothing to store. Recording checks again.
+        let quota = self.quota_for(accounts, ns).await?;
+        if let Some(q) = &quota {
+            let limit = QuotaLimit {
+                quota: q.quota,
+                used_elsewhere: q.used_elsewhere,
+            };
+            if limit.exceeded_by(stub.usage().await?, self.content_length()?) {
+                return Err(over_quota());
+            }
+        }
         let chunks = Chunks::new(self.env).map_err(internal)?;
         let body = self.req.inner().body();
         let (name, size) = chunks.put_stream(ns, id, body).await.map_err(internal)?;
@@ -460,7 +479,6 @@ impl Front<'_> {
             let head = chunks.prefix(ns, id, &name, envelope::OVERHEAD as u64, size);
             envelope::parse_header(&head.await.map_err(internal)?)
                 .map_err(|e| ApiError::malformed(format!("not a chunk envelope: {e}")))?;
-            let quota = self.quota_for(accounts, ns).await?;
             stub.record(id, size, &name, self.now, quota).await
         }
         .await;
@@ -474,10 +492,7 @@ impl Front<'_> {
         }
         match recorded? {
             RecordOutcome::Recorded | RecordOutcome::AlreadyStored => no_content(),
-            RecordOutcome::OverQuota => Err(ApiError::new(
-                ErrorCode::OverQuota,
-                "this upload would exceed the storage quota",
-            )),
+            RecordOutcome::OverQuota => Err(over_quota()),
         }
     }
 

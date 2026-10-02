@@ -162,8 +162,10 @@ pub fn blob(bytes: &[u8]) -> V {
     V::Blob(bytes.to_vec())
 }
 
+/// An unsigned value as SQLite's signed integer: one past `i64::MAX` is kept as the
+/// largest, never wrapped to a negative.
 pub fn int(value: u64) -> V {
-    V::Integer(value as i64)
+    V::Integer(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
 pub fn text(value: &str) -> V {

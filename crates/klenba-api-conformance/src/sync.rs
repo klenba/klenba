@@ -140,7 +140,8 @@ pub async fn feed_queries_are_checked<B: Backend>(server: B) {
             "since=9223372036854775808",
             "since=18446744073709551615",
         ] {
-            let response = reqwest::Client::new()
+            let response = server
+                .http()
                 .get(format!(
                     "{}/v1/namespaces/{ns}/{feed}?{query}",
                     server.url()

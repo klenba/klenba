@@ -61,7 +61,7 @@ async fn with_a_file<B: Backend>(server: &B, username: &str) -> Account {
 
 /// The instance's admin routes, signed in with the admin token.
 fn admin_client(server: &OnWorker) -> Client {
-    Client::new(server.url())
+    Client::with_http(server.url(), common::client())
         .unwrap()
         .with_token(common::admin_token())
 }
@@ -233,7 +233,7 @@ fn owner() -> ScriptedPrompt<impl FnMut(&str, &[String]) -> Option<String>> {
 /// `klenba admin` for the instance, as the owner runs it.
 async fn klenba_admin(server: &OnWorker) -> Admin {
     let tokens = Arc::new(MemoryKeyStore::default());
-    Admin::connect(&server.url(), tokens, &mut owner())
+    Admin::connect_with(common::api_client(&server.url()), tokens, &mut owner())
         .await
         .unwrap()
 }
@@ -322,7 +322,7 @@ async fn a_backup_is_checked_then_restored_into_an_empty_worker() {
     );
 
     // Bob's device, signed in before the backup, carries on, with the same feed.
-    let on_worker = Client::new(server.url())
+    let on_worker = Client::with_http(server.url(), common::client())
         .unwrap()
         .with_token(&bob.session.device_token);
     assert_eq!(on_worker.account().await.unwrap().username, "bob");
@@ -426,7 +426,7 @@ async fn klenba_admin_restore_backup_lists_checks_and_restores() {
         "{said}"
     );
     assert!(said.ends_with("until then it can miss changes."), "{said}");
-    let on_worker = Client::new(server.url())
+    let on_worker = Client::with_http(server.url(), common::client())
         .unwrap()
         .with_token(&bob.session.device_token);
     assert_eq!(on_worker.account().await.unwrap().username, "bob");

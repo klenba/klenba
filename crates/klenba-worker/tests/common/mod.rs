@@ -1,7 +1,8 @@
 //! The harness for the Worker's tests: the Worker, built with the `conformance` feature,
-//! under Miniflare (`tests/miniflare.mjs`) on a free port, started once per test binary
-//! and stopped when it exits. Miniflare serves it inside its own workerd process, so no
-//! proxy sits between the tests and the Worker.
+//! under Miniflare (`tests/miniflare.mjs`) on a port it chooses, started once per test
+//! binary and stopped when it exits. Miniflare serves it inside its own workerd process,
+//! so no proxy sits between the tests and the Worker. Every request the harness sends
+//! carries the test token the test routes need: the admin token.
 //!
 //! With `KLENBA_WORKER_URL` set, the tests run against that Worker instead, deployed with
 //! the same feature (`wrangler.toml`'s `cloudtest` environment), and with
@@ -10,7 +11,6 @@
 #![allow(dead_code)]
 
 use std::fs::File;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -76,12 +76,12 @@ async fn start() -> Worker {
             log: None,
             _miniflare: None,
         },
-        Err(_) => start_miniflare(),
+        Err(_) => start_miniflare().await,
     };
     let deadline = Instant::now() + Duration::from_secs(5 * 60);
     let probe = format!("{}/ns/{}/seq", worker.url, NamespaceId::random().to_hex());
     loop {
-        if let Ok(response) = reqwest::get(&probe).await
+        if let Ok(response) = client().get(&probe).send().await
             && response.status().is_success()
         {
             return worker;
@@ -95,7 +95,7 @@ async fn start() -> Worker {
     }
 }
 
-fn start_miniflare() -> Worker {
+async fn start_miniflare() -> Worker {
     let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let name = env!("CARGO_CRATE_NAME");
@@ -119,11 +119,6 @@ fn start_miniflare() -> Worker {
         &out,
     );
 
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     // Stops Miniflare, and the workerd it starts, when the tests end: the wrapper's
     // stdin closes with this process, `read` returns, and the job's process group is
     // stopped. The same if the wrapper itself is stopped, as a timeout around the tests
@@ -132,7 +127,8 @@ fn start_miniflare() -> Worker {
                   job=$!; trap 'kill -TERM -$job 2>/dev/null; exit' TERM INT HUP; \
                   read _; kill -TERM -$job 2>/dev/null; wait";
     let miniflare = Command::new("sh")
-        .args(["-c", script, "sh", &port.to_string()])
+        // Port 0: Miniflare takes a free one, and says which.
+        .args(["-c", script, "sh", "0"])
         .arg(&storage)
         .current_dir(&crate_dir)
         .stdin(Stdio::piped())
@@ -140,21 +136,48 @@ fn start_miniflare() -> Worker {
         .stderr(out)
         .spawn()
         .expect("sh runs");
+    // `tests/miniflare.mjs` prints `ready on <url>` once it listens.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let url = loop {
+        let printed = std::fs::read_to_string(&log).unwrap_or_default();
+        if let Some(url) = printed
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("ready on "))
+        {
+            break url.trim_end_matches('/').to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Miniflare did not say where it listens:\n{printed}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     Worker {
-        url: format!("http://127.0.0.1:{port}"),
+        url,
         storage: Some(storage),
         log: Some(log),
         _miniflare: Some(miniflare),
     }
 }
 
-/// Requests that get no answer in time fail: a case that panics inside the Worker never
-/// answers.
+/// The header the test routes need, and its value: the admin token.
+pub const TEST_TOKEN: &str = "X-Klenba-Test-Token";
+
+/// Every request carries the test token. Requests that get no answer in time fail: a
+/// case that panics inside the Worker never answers.
 pub fn client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(TEST_TOKEN, admin_token().parse().unwrap());
     reqwest::Client::builder()
+        .default_headers(headers)
         .timeout(Duration::from_secs(60))
         .build()
         .unwrap()
+}
+
+/// The API client for `base`, sending the test token with every request.
+pub fn api_client(base: &str) -> klenba_client::api::Client {
+    klenba_client::api::Client::with_http(base, client()).expect("a valid URL")
 }
 
 impl Worker {
@@ -325,6 +348,10 @@ impl OnWorker {
 impl Backend for OnWorker {
     fn url(&self) -> String {
         format!("{}/__test/{}", self.worker.url, self.instance)
+    }
+
+    fn http(&self) -> reqwest::Client {
+        client()
     }
 
     async fn try_invite(&self, username: &str) -> Result<String, String> {
