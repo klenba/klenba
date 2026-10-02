@@ -28,4 +28,9 @@
 
 ## 5. With the owner
 
-- [ ] 5.1 Redeploy the Worker and install the new client. Then check, against `api.klenba.app`, that a request declaring a 64 MiB body is answered 413, and that `klenba status` still answers. Record the results here.
+- [x] 5.1 Redeploy the Worker and install the new client. Then check, against `api.klenba.app`, that a request declaring a 64 MiB body is answered 413, and that `klenba status` still answers. Record the results here.
+
+  Done 2026-10-02:
+  - The owner redeployed: `api.klenba.app (custom domain)` and `schedule: 0 * * * *`. `/v1/health` answered 200, and the test-only route 404, as the live build does.
+  - A 64 MiB body to `/v1/login` was answered 413 `too_large`, after all 67,108,864 bytes had gone up (7 seconds). `/v1/health` answered 200 straight after.
+  - The new client is installed at `~/.local/bin/klenba`, and `klenba start` put background sync on it at 16:41. It synced straight away, and `klenba status` showed 1.2 GiB.
