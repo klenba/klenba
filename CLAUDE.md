@@ -1,10 +1,90 @@
-# klenba
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+klenba is a self-hosted, end-to-end-encrypted Dropbox alternative in Rust. Clients encrypt everything before upload; servers store data they cannot read. It runs live as a Cloudflare Worker at `https://api.klenba.app`, and can also run as a home server (Docker).
+
+## Commands
+
+The toolchain is pinned in `rust-toolchain.toml` (1.98.1). CI (`.forgejo/workflows/ci.yml`) runs, and expects clean:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo check -p klenba-rules --target wasm32-unknown-unknown
+cargo check -p klenba-worker --target wasm32-unknown-unknown
+```
+
+Single tests: `cargo test -p klenba-client --test sync_run <name>`, or `cargo test -p klenba-server --lib <filter>`.
+
+The Worker's tests run it in workerd under Miniflare. They need Node.js, `worker-build` 0.8.7 and `npm ci` in `crates/klenba-worker`, and are `#[ignore]`d otherwise:
+
+```sh
+cargo test -p klenba-worker -- --ignored
+```
+
+With `KLENBA_WORKER_URL`, `KLENBA_ADMIN_TOKEN` and `KLENBA_BACKUP_KEY` set, they run against a deployed Worker instead (the `cloudtest` environment, `docs/server.md`).
+
+`KLENBA_WRITE_VECTORS=1 cargo test -p klenba-core` regenerates `vectors/format-v1.json` after a format change. Check that the diff only adds lines.
+
+Deploys of the live Worker (`npx wrangler deploy` in `crates/klenba-worker`) are run by the owner, not by an agent. Any `[env.*]` in `wrangler.toml` must keep `routes = []`, because environments inherit `routes`, and a test deploy once took over `api.klenba.app`.
+
+## Architecture
+
+Crates, bottom up:
+- `klenba-core`: the crypto and the formats (`docs/format.md`):
+  - the key hierarchy and key bundle;
+  - envelopes;
+  - chunking;
+  - encrypted metadata;
+  - CBOR;
+  - backups.
+
+  `#![forbid(unsafe_code)]`. Its direct dependencies are limited to a reviewed list (`tests/dependency_policy.rs`).
+- `klenba-protocol`: the HTTP API's types and limits (`limits.rs`), as `docs/protocol.md` describes them.
+- `klenba-rules`: the server's rules (accounts, throttling, namespace sync, chunks), written once against storage traits (`store.rs`: `AccountStore`/`AccountTx`, `NamespaceStore`/`NamespaceTx`; `blob.rs`: `BlobStore`). It builds for native and wasm32.
+- `klenba-server`: the home server. Axum, one SQLite database (sqlx), chunks on disk or in an S3 bucket.
+- `klenba-worker`: the same rules on Cloudflare:
+  - an Accounts Durable Object, and one Durable Object per namespace, each on its own SQLite;
+  - chunk bytes in R2;
+  - a front door (`front.rs`) that routes `/v1` to the objects.
+- `klenba-client`: the `klenba` CLI and background daemon.
+- `klenba-api-conformance`: the HTTP API's black-box suite.
+
+**Two servers, one set of rules.** Behaviour belongs in `klenba-rules`, and is tested by suites that every backend runs:
+- `klenba-rules`' conformance cases (`conformance/`), run by `accounts_conformance!`/`namespace_conformance!` on SQLite, and inside the Worker through test routes, listed in `klenba-worker/src/conformance.rs` and `tests/workerd.rs`;
+- `klenba-api-conformance`'s `api_conformance!`, run over HTTP against both servers (`klenba-server/tests/api.rs`, `klenba-worker/tests/api.rs`).
+
+A new rule gets a case in one of these, registered for both backends. Atomicity differs by backend: per transaction on SQLite, per call on a Durable Object (`call::in_call`). A Durable Object's SQLite takes at most 100 bound parameters and 2 MB per value, so batched reads pass IDs as one JSON parameter (`json_each`/`unhex`; `store::BATCH`).
+
+**The Worker** never panics in request paths: a panic kills the isolate. Its test-only routes (`/__conformance/*`, `/__test/<instance>/…`, `/ns/*`) exist only with the `conformance` feature, and answer only with the admin token in `X-Klenba-Test-Token`. Each object records schema versions and runs ordered migrations at start (`sql::migrate`); append migrations, never edit one.
+
+**The client's sync** (`crates/klenba-client/src/sync/`):
+1. `pull` reads the changes feed into `state`, a local SQLite.
+2. `scan` reads the folder; `plan::match_local` pairs what is on disk with synced entries.
+3. `plan::plan` merges local, synced and remote trees into a target and steps.
+4. `apply` carries the steps out, recording progress after each, so an interrupted run is finished by the next.
+
+The folder's `.klenba/` directory holds downloads in progress and stashed items. The daemon (`daemon/`) drives cycles from a pure state machine (`machine.rs`), tested with a fake clock. Its inputs are folder events, server commits, the clock, and network changes while offline.
+
+**Docs are tested.** Tests keep the docs and the code agreeing:
+- `klenba-protocol/tests/protocol_doc.rs` checks the limits and error codes in `docs/protocol.md`;
+- `client_doc.rs` and `server_doc.rs` run every command shown in `docs/client.md` and `docs/server.md`;
+- the client's exit-code table is tested against `docs/client.md`.
+
+Change the doc with the code.
+
+## Conventions
+
+- Commits are plain prose, with no co-author or AI attribution lines.
+- The workspace has 500+ native tests; run the affected crate's tests before the whole suite.
 
 ## Agent skills
 
 ### Issue tracker
 
-Work is tracked as OpenSpec changes under `openspec/changes/`, not Forgejo issues. See `docs/agents/issue-tracker.md`.
+Work is tracked as OpenSpec changes under `openspec/changes/`, not Forgejo issues. See `docs/agents/issue-tracker.md`. The CLI runs through mise: `mise exec node@24.15.0 -- openspec <command>` (for example `validate <change> --strict`).
 
 ### Triage labels
 
@@ -12,4 +92,4 @@ The five default triage labels, recorded as a `Status:` line in each change's `p
 
 ### Domain docs
 
-Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root, created lazily (neither exists yet). See `docs/agents/domain.md`. The current behaviour contracts are the specs in `openspec/specs/`.
