@@ -98,7 +98,7 @@ async fn sign_up(
         &mut prompt,
         &computer.storage(),
         &server.url,
-        &code,
+        Some(&code),
         "laptop",
     )
     .await
@@ -147,7 +147,7 @@ async fn signup_confirms_the_recovery_key_then_signs_in() {
         &mut prompt,
         &laptop.storage(),
         &server.url,
-        &code,
+        Some(&code),
         "laptop",
     )
     .await
@@ -192,12 +192,40 @@ async fn signup_confirms_the_recovery_key_then_signs_in() {
         &mut ScriptedPrompt::new(person(STRONG)),
         &laptop.storage(),
         &server.url,
-        &code,
+        Some(&code),
         "x",
     )
     .await
     .unwrap_err();
     assert_eq!(err.kind, ErrorKind::AlreadySignedIn);
+}
+
+/// Without an invite code on the command line, where other users of the computer could
+/// see it, signup asks for one.
+#[tokio::test]
+async fn signup_asks_for_the_invite_code_when_not_given() {
+    let server = TestServer::start().await;
+    let computer = Computer::new();
+    let code = server.invite("bob").await;
+    let mut password = person(STRONG);
+    let mut prompt = ScriptedPrompt::new(move |label, said| {
+        if label == "Invite code: " {
+            Some(format!("  {code}\n"))
+        } else {
+            password(label, said)
+        }
+    });
+    account::signup(
+        &computer.paths,
+        &mut prompt,
+        &computer.storage(),
+        &server.url,
+        None,
+        "laptop",
+    )
+    .await
+    .unwrap();
+    assert_eq!(prompt.asked[0], "Invite code: ");
 }
 
 #[tokio::test]
@@ -215,7 +243,7 @@ async fn weak_or_mismatched_passwords_are_asked_again() {
         &mut prompt,
         &laptop.storage(),
         &server.url,
-        &code,
+        Some(&code),
         "laptop",
     )
     .await
@@ -244,7 +272,7 @@ async fn an_abandoned_signup_leaves_nothing_behind() {
         &mut prompt,
         &laptop.storage(),
         &server.url,
-        &code,
+        Some(&code),
         "laptop",
     )
     .await
@@ -278,7 +306,7 @@ async fn an_invalid_invite_fails_before_any_password_prompt() {
         &mut prompt,
         &laptop.storage(),
         &server.url,
-        "0000",
+        Some("0000"),
         "laptop",
     )
     .await
@@ -315,7 +343,7 @@ async fn a_wrong_word_is_named_and_asked_again() {
         &mut prompt,
         &laptop.storage(),
         &server.url,
-        &code,
+        Some(&code),
         "laptop",
     )
     .await
@@ -412,6 +440,11 @@ async fn recover_with_the_words() {
     )
     .await
     .unwrap();
+    assert_eq!(
+        prompt.hidden.first().map(String::as_str),
+        Some("Recovery key (the 24 words): "),
+        "the words are not shown as they are typed"
+    );
     assert!(
         prompt
             .transcript()
@@ -693,7 +726,7 @@ async fn no_keyring_stops_before_anything_is_created() {
         &mut prompt,
         &no_keyring,
         &server.url,
-        &code,
+        Some(&code),
         "x",
     )
     .await
@@ -742,7 +775,7 @@ async fn the_key_file_is_chosen_explicitly_and_remembered() {
         &mut prompt,
         &storage,
         &server.url,
-        &code,
+        Some(&code),
         "server",
     )
     .await

@@ -14,8 +14,9 @@ Your server's admin gives you an invite code. Then:
 klenba signup https://files.example.org 3f9c2a7e5b1d4c8f9e0a6b2d7c4e1f8a
 ```
 
-klenba asks for a new password twice. It must be hard to guess (see
-[Choosing a password](#choosing-a-password)).
+Leave the code off and klenba asks for it instead, which keeps it out of the list of
+running programs that others on the computer can see. klenba asks for a new password
+twice. It must be hard to guess (see [Choosing a password](#choosing-a-password)).
 
 ## Your recovery key
 

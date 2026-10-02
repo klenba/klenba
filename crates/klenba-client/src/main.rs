@@ -32,7 +32,8 @@ enum Command {
     Signup {
         /// The server's address, such as https://files.example.org
         server: String,
-        invite_code: String,
+        /// Asked for when not given, which keeps it out of the process list.
+        invite_code: Option<String>,
         #[command(flatten)]
         sign_in: SignIn,
     },
@@ -204,7 +205,7 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                 &mut prompt,
                 &storage,
                 &server,
-                &invite_code,
+                invite_code.as_deref(),
                 &device(&sign_in),
             )
             .await?;

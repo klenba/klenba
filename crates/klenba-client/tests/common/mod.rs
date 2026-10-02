@@ -73,7 +73,7 @@ impl Computer {
             &mut Self::person(),
             &self.storage(),
             &server.url,
-            &code,
+            Some(&code),
             &self.name,
         )
         .await

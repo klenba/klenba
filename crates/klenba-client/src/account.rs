@@ -239,10 +239,20 @@ pub async fn signup(
     prompt: &mut dyn Prompt,
     storage: &Storage,
     server: &str,
-    invite_code: &str,
+    invite_code: Option<&str>,
     device_name: &str,
 ) -> Result<AccountConfig> {
     let client = prepare(paths, prompt, storage, server).await?;
+    // Asked for when not given, so it need not be on the command line, where other
+    // users of the computer can see it.
+    let asked;
+    let invite_code = match invite_code {
+        Some(code) => code,
+        None => {
+            asked = prompt.line("Invite code: ")?;
+            asked.trim()
+        }
+    };
     let invite = client
         .invite(invite_code)
         .await
@@ -359,7 +369,8 @@ pub async fn recover(
     device_name: &str,
 ) -> Result<AccountConfig> {
     let client = prepare(paths, prompt, storage, server).await?;
-    let words = Zeroizing::new(prompt.line("Recovery key (the 24 words): ")?);
+    // Not shown as it is typed, so it is not left on the screen or in its scrollback.
+    let words = prompt.secret("Recovery key (the 24 words): ")?;
     let recovery_key = RecoveryKey::parse(&words)?;
     let fetched = client
         .recovery_bundle(&RecoverBundleRequest {

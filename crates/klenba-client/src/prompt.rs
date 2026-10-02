@@ -105,6 +105,8 @@ pub struct ScriptedPrompt<F: FnMut(&str, &[String]) -> Option<String>> {
     answer: F,
     pub said: Vec<String>,
     pub asked: Vec<String>,
+    /// The labels of what was asked without being shown, as a password is.
+    pub hidden: Vec<String>,
     at_terminal: bool,
 }
 
@@ -114,6 +116,7 @@ impl<F: FnMut(&str, &[String]) -> Option<String>> ScriptedPrompt<F> {
             answer,
             said: Vec::new(),
             asked: Vec::new(),
+            hidden: Vec::new(),
             at_terminal: false,
         }
     }
@@ -137,6 +140,7 @@ impl<F: FnMut(&str, &[String]) -> Option<String>> ScriptedPrompt<F> {
 
 impl<F: FnMut(&str, &[String]) -> Option<String>> Prompt for ScriptedPrompt<F> {
     fn secret(&mut self, label: &str) -> Result<Zeroizing<String>> {
+        self.hidden.push(label.to_owned());
         self.ask(label).map(Zeroizing::new)
     }
 

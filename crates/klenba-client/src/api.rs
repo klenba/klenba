@@ -2,15 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Duration;
 
 use klenba_core::{ChunkId, NamespaceId};
 use klenba_protocol::export::{
     AccountsImport, BackupCheck, ImportReport, Imported, NamespaceExport, Restored,
 };
+use klenba_protocol::limits::WAIT_MAX_SECS;
 use klenba_protocol::*;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use zeroize::Zeroizing;
 
 /// Why a request failed.
 #[derive(Debug)]
@@ -83,8 +86,17 @@ pub type ApiResult<T> = Result<T, ApiError>;
 pub struct Client {
     base: String,
     http: reqwest::Client,
-    token: Option<String>,
+    /// The device token, wiped from memory when the last copy goes.
+    token: Option<Zeroizing<String>>,
 }
+
+/// How long connecting to the server may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the server may go without sending anything before a request is given up: well
+/// past the longest wait for changes, and long enough for a slow upload of a large chunk,
+/// but not forever, so a connection that died quietly fails rather than hangs.
+const READ_TIMEOUT: Duration = Duration::from_secs(WAIT_MAX_SECS + 210);
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -100,7 +112,11 @@ impl Client {
     /// except to this computer (`localhost`, `127.0.0.1`, `::1`), so device tokens and
     /// auth keys never cross a network in the clear.
     pub fn new(base: impl Into<String>) -> ApiResult<Client> {
-        Client::with_http(base, reqwest::Client::new())
+        let http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .build()?;
+        Client::with_http(base, http)
     }
 
     /// A client sending its requests through `http`: for tests, whose server may want
@@ -123,7 +139,7 @@ impl Client {
     /// The same server, signed in with a device token.
     pub fn with_token(&self, token: impl Into<String>) -> Client {
         Client {
-            token: Some(token.into()),
+            token: Some(Zeroizing::new(token.into())),
             ..self.clone()
         }
     }
@@ -131,7 +147,7 @@ impl Client {
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let builder = self.http.request(method, format!("{}{path}", self.base));
         match &self.token {
-            Some(token) => builder.bearer_auth(token),
+            Some(token) => builder.bearer_auth(token.as_str()),
             None => builder,
         }
     }
@@ -179,7 +195,8 @@ impl Client {
     }
 
     pub async fn invite(&self, code: &str) -> ApiResult<InviteInfo> {
-        Self::json(self.request(Method::GET, &format!("/v1/invites/{code}"))).await
+        let path = format!("/v1/invites/{}", segment(code));
+        Self::json(self.request(Method::GET, &path)).await
     }
 
     pub async fn signup(&self, request: &SignupRequest) -> ApiResult<DeviceSession> {
@@ -334,14 +351,14 @@ impl Client {
     }
 
     pub async fn admin_set_disabled(&self, username: &str, disabled: bool) -> ApiResult<()> {
-        let path = format!("/v1/admin/users/{username}/disabled");
+        let path = format!("/v1/admin/users/{}/disabled", segment(username));
         let body = AdminDisabledRequest { disabled };
         Self::empty(self.request(Method::PUT, &path).json(&body)).await
     }
 
     /// None: unlimited.
     pub async fn admin_set_quota(&self, username: &str, quota_bytes: Option<u64>) -> ApiResult<()> {
-        let path = format!("/v1/admin/users/{username}/quota");
+        let path = format!("/v1/admin/users/{}/quota", segment(username));
         let body = AdminQuotaRequest { quota_bytes };
         Self::empty(self.request(Method::PUT, &path).json(&body)).await
     }
@@ -378,18 +395,32 @@ impl Client {
 
     /// Opens the backup called `name` on the server, changing nothing.
     pub async fn admin_check_backup(&self, name: &str) -> ApiResult<BackupCheck> {
-        let path = format!("/v1/admin/backups/{name}/check");
+        let path = format!("/v1/admin/backups/{}/check", segment(name));
         Self::json(self.request(Method::POST, &path)).await
     }
 
     /// Restores the backup called `name` into the server, which must be empty.
     pub async fn admin_restore_backup(&self, name: &str) -> ApiResult<Restored> {
-        let path = format!("/v1/admin/backups/{name}/restore");
+        let path = format!("/v1/admin/backups/{}/restore", segment(name));
         Self::json(self.request(Method::POST, &path)).await
     }
 }
 
 /// Refuses anything but HTTPS, except plain HTTP to this computer.
+/// `value` as one segment of a URL's path: every byte but letters, digits and `-._~`
+/// percent-encoded, so a `/`, `?` or `#` in it cannot change the route.
+pub fn segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for &b in value.as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 pub fn check_url(url: &str) -> ApiResult<()> {
     let parsed = reqwest::Url::parse(url).map_err(|_| ApiError::InvalidUrl(url.to_owned()))?;
     let local = matches!(
@@ -414,6 +445,14 @@ pub fn is_too_large(error: &ApiError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_segments_cannot_change_the_route() {
+        assert_eq!(segment("bob.smith-1_~"), "bob.smith-1_~");
+        assert_eq!(segment("a/b?c#d e%"), "a%2Fb%3Fc%23d%20e%25");
+        assert_eq!(segment("../x"), "..%2Fx");
+        assert_eq!(segment("ü"), "%C3%BC");
+    }
 
     #[test]
     fn only_https_or_this_computer() {
