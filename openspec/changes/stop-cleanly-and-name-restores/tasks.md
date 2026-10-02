@@ -19,4 +19,6 @@
 
 ## 4. With the owner
 
-- [ ] 4.1 Install the new client, and preview a restore of the owner's folder at `2026-10-01 08:04`, declining: it names `split-check-2026-10-01.bin`. Record the result here.
+- [x] 4.1 Install the new client, and preview a restore of the owner's folder at `2026-10-01 08:04`, declining: it names `split-check-2026-10-01.bin`. Record the result here.
+
+  Done 2026-10-02: installed at `~/.local/bin/klenba`. The preview, with no answer given, said "2 files brought back" and named them, `r2-check.bin` and `split-check-2026-10-01.bin`: the owner had deleted both since. It changed nothing.
