@@ -31,5 +31,10 @@ axum = ["dep:axum"]
 # single-threaded runtime and timer, which the cases that race threads use natively.
 conformance = ["tokio/rt", "tokio/time"]
 
+[dev-dependencies]
+# This crate's own tests run on tokio's runtime, with its timer: without these, they
+# compiled only in a workspace build, where other crates turn them on.
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
 [lints]
 workspace = true
