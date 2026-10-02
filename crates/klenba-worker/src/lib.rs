@@ -37,6 +37,8 @@ pub mod wire;
 use worker::*;
 
 use klenba_core::NamespaceId;
+use klenba_protocol::ErrorCode;
+use klenba_protocol::limits::MAX_JSON_BODY;
 use klenba_rules::error::ApiError;
 use klenba_rules::namespace::Namespace;
 use klenba_rules::notify::LocalNotifier;
@@ -135,8 +137,13 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let body = if streamed {
         body::Body::empty()
     } else {
-        match body::Body::read(&req).await {
-            Ok(body) => body,
+        match body::Body::read_limited(&req, MAX_JSON_BODY).await {
+            Ok(Some(body)) => body,
+            // As the front door would answer it, unheld.
+            Ok(None) => {
+                let refused = ApiError::new(ErrorCode::TooLarge, "length limit exceeded");
+                return wire::error(refused);
+            }
             Err(e) => {
                 let unread = format!("the request body could not be read: {e}");
                 return wire::error(ApiError::malformed(unread));

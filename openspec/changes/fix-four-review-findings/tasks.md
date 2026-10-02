@@ -2,7 +2,7 @@
 
 ## 1. Bodies on the Worker
 
-- [ ] 1.1 Read non-upload bodies only up to `MAX_JSON_BODY` on the Worker, refusing by declared length or once passed, and draining the rest (design D1). Verify, under Miniflare:
+- [x] 1.1 Read non-upload bodies only up to `MAX_JSON_BODY` on the Worker, refusing by declared length or once passed, and draining the rest (design D1). Verify, under Miniflare:
   - a body declaring 64 MiB is answered 413, and the requests beside it are answered;
   - a chunked body over 16 MiB, with no declared length, is answered 413;
   - a small chunked JSON body is accepted;

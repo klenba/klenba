@@ -19,13 +19,11 @@ use klenba_rules::namespace::RecordOutcome;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
-use worker::wasm_bindgen_futures::JsFuture;
-use worker::web_sys::WritableStream;
 use worker::{Date, Delay, Env, Method, Request, Response, console_warn};
 
 use crate::accounts::Session;
 use crate::backup;
-use crate::body::Body;
+use crate::body::{Body, drain};
 use crate::r2::Chunks;
 use crate::routes::Quota;
 use crate::stubs::{AccountsStub, NamespaceStub, namespace_id};
@@ -589,23 +587,6 @@ impl Front<'_> {
 /// A chunk ID the front door could not read is simply not found.
 fn chunk_id(text: &str) -> ApiResult<ChunkId> {
     ChunkId::from_hex(text).ok_or_else(ApiError::not_found)
-}
-
-/// Reads the rest of a body nothing took, and discards it: an upload turned away, or
-/// already stored. Answered with its body unread, a client's connection is left unusable,
-/// and the next request it sends on it fails. The bytes go to a sink in JavaScript,
-/// never through the Worker's memory.
-async fn drain(req: &Request) {
-    let request = req.inner();
-    if request.body_used() {
-        return;
-    }
-    let (Some(body), Ok(sink)) = (request.body(), WritableStream::new()) else {
-        return;
-    };
-    if let Err(e) = JsFuture::from(body.pipe_to(&sink)).await {
-        console_warn!("could not read the rest of a body: {e:?}");
-    }
 }
 
 fn json<T: Serialize>(value: &T) -> ApiResult<Response> {

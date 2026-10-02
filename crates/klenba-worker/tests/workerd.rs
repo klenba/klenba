@@ -373,6 +373,54 @@ async fn requests_turned_away_early_leave_the_others_answered() {
     }
 }
 
+/// A body over the limit is refused without the Worker holding it: by its declared length,
+/// or, with none declared, once it passes the limit. The requests beside it are answered.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn bodies_over_the_limit_are_refused_unheld() {
+    let w = worker().await;
+    let base = format!("{}/__test/{}", w.url, namespace());
+    let limit = klenba_protocol::limits::MAX_JSON_BODY;
+
+    // Declared at 64 MiB, beside a stream of health checks.
+    let login = format!("{base}/v1/login");
+    let huge = common::client()
+        .post(&login)
+        .header("Content-Type", "application/json")
+        .body(vec![b'x'; 64 << 20]);
+    let refused = tokio::spawn(common::fetch(huge));
+    let mut beside = Vec::new();
+    for _ in 0..10 {
+        let health = common::client().get(format!("{base}/v1/health"));
+        beside.push(tokio::spawn(common::fetch(health)));
+    }
+    let (status, answer) = refused.await.unwrap().unwrap();
+    assert_eq!(status, 413, "{answer}\n{}", w.log_tail());
+    assert_eq!(answer["error"], "too_large");
+    for health in beside {
+        assert_eq!(health.await.unwrap().unwrap().0, 200);
+    }
+
+    // No declared length: a chunked body, a megabyte at a time, past the limit.
+    let chunks = (0..=limit / (1 << 20)).map(|_| Ok::<_, std::io::Error>(vec![b'x'; 1 << 20]));
+    let chunked = common::client()
+        .post(&login)
+        .header("Content-Type", "application/json")
+        .body(reqwest::Body::wrap_stream(futures::stream::iter(chunks)));
+    let (status, answer) = common::fetch(chunked).await.unwrap();
+    assert_eq!(status, 413, "{answer}\n{}", w.log_tail());
+
+    // A small body without a declared length is read as any other.
+    let username = serde_json::to_vec(&json!({ "username": "someone" })).unwrap();
+    let small = futures::stream::iter([Ok::<_, std::io::Error>(username)]);
+    let prelogin = common::client()
+        .post(format!("{base}/v1/prelogin"))
+        .header("Content-Type", "application/json")
+        .body(reqwest::Body::wrap_stream(small));
+    let (status, answer) = common::fetch(prelogin).await.unwrap();
+    assert_eq!(status, 200, "{answer}");
+}
+
 /// The admin routes take the admin token and nothing else.
 #[tokio::test]
 #[ignore = "needs Node.js and worker-build: run with --ignored"]

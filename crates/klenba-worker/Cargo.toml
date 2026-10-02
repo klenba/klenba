@@ -34,7 +34,7 @@ klenba-api-conformance.workspace = true
 klenba-client.workspace = true
 # The home server, in-process, for the test of moving its data in.
 klenba-server = { workspace = true, features = ["test-support"] }
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 
