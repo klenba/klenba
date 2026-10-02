@@ -60,7 +60,7 @@
 ## 6. Record and CI
 
 - [x] 6.1 CI actions pinned by commit, and `tower-http` one version (done before this list).
-- [ ] 6.2 Note in `docs/review-2026-10-02.md` what was fixed, and what cannot be and why. Push, and verify all four CI jobs pass on the last pushed commit.
+- [x] 6.2 Note in `docs/review-2026-10-02.md` what was fixed, and what cannot be and why. Push, and verify all four CI jobs pass on the last pushed commit.
 
 ## 7. With the owner
 
