@@ -174,8 +174,9 @@ pub trait AccountStore: Clone + Send + Sync + 'static {
 /// The questions and changes the account rules need, inside one transaction.
 ///
 /// Dropping a transaction without calling [`AccountTx::commit`] rolls it back.
-pub trait AccountTx: Send {
-    fn commit(&mut self) -> impl Future<Output = StoreResult<()>> + Send;
+pub trait AccountTx: Send + Sized {
+    /// Commits, and ends the transaction: nothing can use it after.
+    fn commit(self) -> impl Future<Output = StoreResult<()>> + Send;
 
     /// Fails if the database is unreachable.
     fn ping(&mut self) -> impl Future<Output = StoreResult<()>> + Send;
@@ -321,8 +322,9 @@ pub trait NamespaceStore: Clone + Send + Sync + 'static {
 /// the namespace it was opened on.
 ///
 /// Dropping a transaction without calling [`NamespaceTx::commit`] rolls it back.
-pub trait NamespaceTx: Send {
-    fn commit(&mut self) -> impl Future<Output = StoreResult<()>> + Send;
+pub trait NamespaceTx: Send + Sized {
+    /// Commits, and ends the transaction: nothing can use it after.
+    fn commit(self) -> impl Future<Output = StoreResult<()>> + Send;
 
     // Entries and revisions.
 

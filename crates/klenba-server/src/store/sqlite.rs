@@ -376,7 +376,7 @@ impl NamespaceStore for SqliteStore {
 
 pub struct SqliteTx {
     tx: Option<Transaction<'static, Sqlite>>,
-    /// Held until the transaction is dropped, including after commit.
+    /// Held until the transaction commits or is dropped.
     _guard: Option<OwnedMutexGuard<()>>,
 }
 
@@ -388,8 +388,8 @@ impl SqliteTx {
         }
     }
 
-    /// Commits. The write lock is held until the transaction is dropped.
-    pub async fn commit(&mut self) -> StoreResult<()> {
+    /// Commits, and releases the write lock.
+    pub async fn commit(mut self) -> StoreResult<()> {
         match self.tx.take() {
             Some(tx) => Ok(tx.commit().await?),
             None => Err(StoreError::new("transaction already committed")),
@@ -605,7 +605,7 @@ impl SqliteAccountTx {
 }
 
 impl AccountTx for SqliteAccountTx {
-    async fn commit(&mut self) -> StoreResult<()> {
+    async fn commit(self) -> StoreResult<()> {
         self.0.commit().await
     }
 
@@ -928,7 +928,7 @@ impl SqliteNamespaceTx {
 }
 
 impl NamespaceTx for SqliteNamespaceTx {
-    async fn commit(&mut self) -> StoreResult<()> {
+    async fn commit(self) -> StoreResult<()> {
         self.tx.commit().await
     }
 
@@ -1354,7 +1354,6 @@ pub(crate) mod tests {
         tx.insert_user(&user(2)).await.unwrap();
         tx.insert_namespace(b, user(2).id).await.unwrap();
         tx.commit().await.unwrap();
-        drop(tx);
         old_commit(store, a, 1, 1, false).await;
         old_commit(store, b, 3, 1, false).await;
         old_commit(store, a, 2, 1, false).await;
@@ -1486,7 +1485,6 @@ pub(crate) mod tests {
             .unwrap();
         tx.insert_chunk(b, 20, 0, &BlobName::Old).await.unwrap();
         tx.commit().await.unwrap();
-        drop(tx);
 
         let mut tx = store.begin_write().await.unwrap();
         assert!(tx.has_chunks().await.unwrap());
@@ -1501,7 +1499,6 @@ pub(crate) mod tests {
         let moved = BlobName::Suffix("moved".into());
         tx.set_every_chunk_name(&moved).await.unwrap();
         tx.commit().await.unwrap();
-        drop(tx);
         let mut tx = store.read_namespace(ns).await.unwrap();
         assert_eq!(tx.chunk_name(b).await.unwrap(), Some(moved));
     }

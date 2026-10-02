@@ -109,7 +109,8 @@ impl SqlTx {
         self.rows(query, bindings)
     }
 
-    pub fn commit(&mut self) {
+    /// Commits: the call keeps what this transaction wrote.
+    pub fn commit(mut self) {
         self.committed = true;
     }
 }

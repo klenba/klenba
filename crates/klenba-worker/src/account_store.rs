@@ -258,7 +258,7 @@ fn namespace_ids(rows: Vec<Row>) -> StoreResult<Vec<NamespaceId>> {
 }
 
 impl AccountTx for DoAccountTx {
-    async fn commit(&mut self) -> StoreResult<()> {
+    async fn commit(self) -> StoreResult<()> {
         self.0.commit();
         Ok(())
     }

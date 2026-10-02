@@ -152,7 +152,6 @@ pub(crate) async fn move_until(
     tx.set_server_meta("chunk_store", &ChunkStore::S3(bucket.clone()).identity())
         .await?;
     tx.commit().await?;
-    drop(tx);
     data.store.close().await;
     Ok(copied)
 }
@@ -204,7 +203,6 @@ mod tests {
             .await
             .unwrap();
         tx.commit().await.unwrap();
-        drop(tx);
         data.store.close().await;
         (dir, ns)
     }

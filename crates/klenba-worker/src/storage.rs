@@ -220,7 +220,7 @@ impl DoTx {
 }
 
 impl NamespaceTx for DoTx {
-    async fn commit(&mut self) -> StoreResult<()> {
+    async fn commit(self) -> StoreResult<()> {
         self.0.commit();
         Ok(())
     }

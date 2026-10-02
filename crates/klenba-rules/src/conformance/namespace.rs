@@ -129,7 +129,6 @@ pub async fn namespaces_are_separate<S: FreshNamespace>(store: S) {
     tx.insert_chunk(chunk, 10, 0, &BlobName::Old).await.unwrap();
     tx.add_usage(10).await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
 
     let mut tx = store.read_namespace(b).await.unwrap();
     assert_eq!(tx.seq().await.unwrap(), 0);
@@ -176,7 +175,6 @@ pub async fn reads_see_one_snapshot<S: FreshNamespace>(store: S) {
     let mut tx = store.write_namespace(ns).await.unwrap();
     tx.next_seq().await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
     assert_eq!(
         read.seq().await.unwrap(),
         0,
@@ -494,7 +492,6 @@ pub async fn a_move_without_its_revision_is_an_error<S: FreshNamespace>(store: S
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
     let moved = f
         .namespace
         .commit(DEVICE, &[mv(1, 1, EntryKind::File, EntryId::ROOT, 2)], 1000)

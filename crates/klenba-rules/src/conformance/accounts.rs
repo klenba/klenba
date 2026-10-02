@@ -138,7 +138,6 @@ pub async fn namespaces_and_mounts<S: AccountStore>(store: S) {
     tx.insert_mount(alice, extra, "/extra").await.unwrap();
     tx.insert_device(&device(3, alice, 10)).await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
 
     let mut tx = store.read_accounts().await.unwrap();
     assert_eq!(
@@ -215,7 +214,6 @@ pub async fn failed_sign_ins_are_kept_per_key<S: AccountStore>(store: S) {
     }
     tx.record_auth_failure("ip:203.0.113.5", 100).await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
 
     let mut read = store.read_accounts().await.unwrap();
     assert_eq!(
@@ -238,7 +236,6 @@ pub async fn failed_sign_ins_are_kept_per_key<S: AccountStore>(store: S) {
     let mut tx = store.write_accounts().await.unwrap();
     tx.forget_auth_failures(102).await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
     let mut read = store.read_accounts().await.unwrap();
     assert_eq!(
         read.auth_failures("user:bob", 0).await.unwrap(),
@@ -296,7 +293,6 @@ pub async fn owners_and_their_quota<S: AccountStore>(store: S) {
     let mut tx = store.write_accounts().await.unwrap();
     tx.insert_namespace(extra, alice).await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
 
     let mut all = namespaces(&store).await.unwrap();
     all.sort();
@@ -311,7 +307,6 @@ pub async fn owners_and_their_quota<S: AccountStore>(store: S) {
     let mut tx = store.write_accounts().await.unwrap();
     tx.set_quota("user1", Some(50)).await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
     assert_eq!(
         namespace_quota(&store, home).await.unwrap(),
         Some(OwnerQuota {
@@ -352,7 +347,6 @@ pub async fn a_failed_signup_leaves_nothing<S: AccountStore>(store: S) {
     let mut tx = store.write_accounts().await.unwrap();
     tx.insert_namespace(namespace, someone).await.unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
 
     assert!(signup(&store, &request, 0).await.is_err());
     let mut read = store.read_accounts().await.unwrap();

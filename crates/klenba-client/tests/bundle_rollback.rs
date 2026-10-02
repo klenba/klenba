@@ -47,7 +47,6 @@ async fn a_rolled_back_key_bundle_is_refused() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    drop(tx);
 
     let refused = laptop.sync().await.unwrap_err();
     assert!(
