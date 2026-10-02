@@ -425,7 +425,10 @@ async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
     let applied = applier.apply(&planned).await.unwrap();
     assert_eq!(applied.uploaded, 0);
     assert!(
-        applied.skipped.iter().any(|s| s.contains("changed while syncing")),
+        applied
+            .skipped
+            .iter()
+            .any(|s| s.contains("changed while syncing")),
         "{:?}",
         applied.skipped
     );

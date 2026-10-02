@@ -10,7 +10,7 @@
 - The home server never logs a presigned S3 URL: request errors are formatted without the URL.
 - Login throttling stops locking out a user who knows the password. The address limit stays hard. The username limit refuses only attempts that fail, so a guesser is throttled and the owner is not.
 - Argon2 parameters have a ceiling, as well as a floor, so a tampered bundle cannot make a client allocate terabytes or spin forever.
-- The key bundle carries a generation, bound into its encryption with the namespace ID. A client refuses a bundle older than one it has already unlocked, so a server cannot roll back a password change or a recovery-key replacement.
+- The key bundle carries a generation, under a MAC keyed from the master key. A client refuses a bundle older than one it has already unlocked, so a server cannot roll back a password change or a recovery-key replacement.
 - The client:
   - reads the recovery key in `recover` without echo;
   - accepts the invite code at a prompt, not only as an argument visible in `ps`;
@@ -19,14 +19,14 @@
   - treats a server entry named `.klenba` at the root as unreadable, never as files to sync.
 - Core:
   - zeroizes the chunker's secret-derived table and the recovery words;
-  - drops `PartialEq` on the backup key;
+  - compares backup keys in constant time;
   - checks every entry name when metadata is decoded.
 
 **Supply chain and operations**
 - CI actions are pinned by commit, not tag.
 - The Worker's Durable Objects record a schema version and migrate in order.
 - Its rules' log lines reach `wrangler tail`.
-- A failed schema answers 503.
+- A failed schema answers 503 `unavailable`, a new error code.
 - The test build's routes need a test token, so a throwaway deployment's routes are not open to anyone.
 - The home server's backups use a temporary file of their own.
 - Its image has a health check.
@@ -77,4 +77,4 @@ None.
 
 ## Impact
 
-Every crate, CI, the Dockerfile and the docs. The protocol gains two limits, documented in `docs/protocol.md`. The key bundle format gains a version, documented in `docs/format.md`. Existing bundles stay readable, and are rewritten in the new version at their next password or recovery-key change.
+Every crate, CI, the Dockerfile and the docs. The protocol gains two limits and the 503 `unavailable` error, documented in `docs/protocol.md`. The key bundle format gains a version, documented in `docs/format.md`. Existing bundles stay readable, and are rewritten in the new version at their next password or recovery-key change.
