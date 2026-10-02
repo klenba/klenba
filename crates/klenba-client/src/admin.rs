@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use klenba_core::size::{format_size, parse_size};
+use klenba_protocol::AdminBackup;
 use klenba_protocol::AdminUser;
 use klenba_protocol::export::{
     AccountsImport, EXPORT_VERSION, Export, ImportReport, Imported, NamespaceReport,
@@ -166,6 +167,72 @@ impl Admin {
         Ok(())
     }
 
+    /// The server's backups, newest first, as `klenba-server admin restore-backup` lists
+    /// them.
+    pub async fn backups(&self, prompt: &mut dyn Prompt) -> Result<()> {
+        let backups = self.call(self.client.admin_backups()).await?;
+        if backups.is_empty() {
+            prompt.say("No backups in the bucket yet.");
+        }
+        for backup in &backups {
+            prompt.say(&backup_line(backup));
+        }
+        Ok(())
+    }
+
+    /// Opens the backup called `name` on the server, and says when it was taken, what it
+    /// holds, and whether this server would take it. Changes nothing.
+    pub async fn check_backup(&self, name: &str, prompt: &mut dyn Prompt) -> Result<()> {
+        let name = backup_name(name);
+        let check = self.call(self.client.admin_check_backup(name)).await?;
+        let holds = &check.holds;
+        prompt.say(&format!(
+            "The backup {name}, taken {}, opens with this server's backup key. It holds {}, \
+             {}, {} and {}.",
+            format_time(check.taken_at),
+            plural(holds.users, "user"),
+            plural(holds.invites, "invite"),
+            plural(holds.devices, "device"),
+            plural(holds.namespaces.len() as u64, "namespace")
+        ));
+        for ns in &check.holds.namespaces {
+            prompt.say(&format!("Namespace {}: {}.", ns.id, namespace_counts(ns)));
+        }
+        prompt.say(&match check.refused {
+            None => "This server is empty: the backup can be restored here.".to_owned(),
+            Some(why) => format!(
+                "Restoring it here would be refused ({why}). Restore it into a freshly \
+                 deployed Worker (docs/server.md)."
+            ),
+        });
+        Ok(())
+    }
+
+    /// Restores the backup called `name` into the server, which must be empty: then
+    /// compares, namespace by namespace, what the server holds with the backup, and fails
+    /// if any of it differs.
+    pub async fn restore_backup(&self, name: &str, prompt: &mut dyn Prompt) -> Result<()> {
+        let name = backup_name(name);
+        let restored = self.call(self.client.admin_restore_backup(name)).await?;
+        let (lines, agrees) = compare(&restored.backup, &restored.server, "the backup");
+        for line in &lines {
+            prompt.say(line);
+        }
+        if !agrees {
+            return Err(Error::other(format!(
+                "{} does not hold what the backup {name} does (above)",
+                self.server
+            )));
+        }
+        let taken = format_time(restored.taken_at);
+        prompt.say(&format!("Restored the backup {name}, taken {taken}."));
+        prompt.say(&format!(
+            "Every computer that synced since {taken} must sign out and in again (`klenba \
+             logout`, then `klenba login`): until then it can miss changes."
+        ));
+        Ok(())
+    }
+
     /// `size` as people write it: `10GiB`, `500MB`, or `unlimited`.
     pub async fn set_quota(
         &self,
@@ -216,7 +283,7 @@ impl Admin {
         }
 
         let held = self.call(self.client.import_report()).await?;
-        let (lines, agrees) = compare(&expected, &held);
+        let (lines, agrees) = compare(&expected, &held, "the file");
         for line in &lines {
             prompt.say(line);
         }
@@ -233,6 +300,23 @@ impl Admin {
         ));
         Ok(())
     }
+}
+
+/// A backup's name as given: with or without its extension.
+fn backup_name(given: &str) -> &str {
+    given
+        .strip_suffix(klenba_core::backup::name::WORKER_EXTENSION)
+        .unwrap_or(given)
+}
+
+/// As `klenba-server admin restore-backup` lists a backup.
+fn backup_line(backup: &AdminBackup) -> String {
+    format!(
+        "{}  taken {}  {}",
+        backup.name,
+        format_time(backup.taken_at),
+        format_size(backup.size)
+    )
 }
 
 /// As `klenba-server admin users` prints a user.
@@ -316,34 +400,34 @@ fn namespace_counts(ns: &NamespaceReport) -> String {
     )
 }
 
-/// What the server holds against what the file says, a line for the accounts and one for
-/// each namespace, and whether all of it agrees.
-fn compare(file: &ImportReport, held: &ImportReport) -> (Vec<String>, bool) {
+/// What the server holds against what `source` (the file, or the backup) says: a line
+/// for the accounts and one for each namespace, and whether all of it agrees.
+fn compare(expected: &ImportReport, held: &ImportReport, source: &str) -> (Vec<String>, bool) {
     let mut lines = Vec::new();
     let mut agrees = true;
-    let (in_file, on_server) = (accounts_counts(file), accounts_counts(held));
-    if in_file == on_server {
-        lines.push(format!("Accounts: {in_file}, as in the file."));
+    let (in_source, on_server) = (accounts_counts(expected), accounts_counts(held));
+    if in_source == on_server {
+        lines.push(format!("Accounts: {in_source}, as in {source}."));
     } else {
         agrees = false;
         lines.push(format!(
-            "Accounts: the file has {in_file}, but the server holds {on_server}."
+            "Accounts: {source} has {in_source}, but the server holds {on_server}."
         ));
     }
-    for expected in &file.namespaces {
-        let id = expected.id;
+    for wanted in &expected.namespaces {
+        let id = wanted.id;
         match held.namespaces.iter().find(|ns| ns.id == id) {
-            Some(ns) if ns == expected => {
+            Some(ns) if ns == wanted => {
                 lines.push(format!(
-                    "Namespace {id}: {}, as in the file.",
+                    "Namespace {id}: {}, as in {source}.",
                     namespace_counts(ns)
                 ));
             }
             Some(ns) => {
                 agrees = false;
                 lines.push(format!(
-                    "Namespace {id}: the file has {}, but the server holds {}.",
-                    namespace_counts(expected),
+                    "Namespace {id}: {source} has {}, but the server holds {}.",
+                    namespace_counts(wanted),
                     namespace_counts(ns)
                 ));
             }
@@ -354,10 +438,10 @@ fn compare(file: &ImportReport, held: &ImportReport) -> (Vec<String>, bool) {
         }
     }
     for ns in &held.namespaces {
-        if !file.namespaces.iter().any(|expected| expected.id == ns.id) {
+        if !expected.namespaces.iter().any(|wanted| wanted.id == ns.id) {
             agrees = false;
             lines.push(format!(
-                "Namespace {}: on the server, but not in the file.",
+                "Namespace {}: on the server, but not in {source}.",
                 ns.id
             ));
         }
@@ -394,7 +478,7 @@ mod tests {
     #[test]
     fn a_report_that_agrees() {
         let file = report(vec![namespace(7)]);
-        let (lines, agrees) = compare(&file, &file.clone());
+        let (lines, agrees) = compare(&file, &file.clone(), "the file");
         assert!(agrees);
         assert_eq!(
             lines[0],
@@ -416,7 +500,7 @@ mod tests {
         let mut held = report(vec![namespace(7), namespace(9)]);
         held.namespaces[0].entries = 0;
         held.devices = 1;
-        let (lines, agrees) = compare(&file, &held);
+        let (lines, agrees) = compare(&file, &held, "the file");
         assert!(!agrees);
         assert_eq!(
             lines[0],

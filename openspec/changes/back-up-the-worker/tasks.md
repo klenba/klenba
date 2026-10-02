@@ -34,7 +34,7 @@
   - the device's token then works, and the changes feed is as exported;
   - a restore into an instance with a user is refused, changing nothing;
   - a backup sealed with another key is refused as unreadable, changing nothing.
-- [ ] 3.2 Add `klenba admin restore-backup [name] [--check]` (D4): the listing, the check, and the restore with the comparison and the sign-out notice. Document restoring on Cloudflare in `docs/server.md` with D6's steps. Verify:
+- [x] 3.2 Add `klenba admin restore-backup [name] [--check]` (D4): the listing, the check, and the restore with the comparison and the sign-out notice. Document restoring on Cloudflare in `docs/server.md` with D6's steps. Verify:
   - Miniflare tests of all three through the client's code;
   - `klenba admin --help` lists `backup` and `restore-backup`;
   - each documented command checked against the code.

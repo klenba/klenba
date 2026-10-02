@@ -386,3 +386,66 @@ async fn a_restore_is_refused_over_other_data_or_with_another_key() {
     let (status, missing) = on_backup(&empty, "20200101T000000Z", "restore").await;
     assert_eq!(status, 404, "{missing}");
 }
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn klenba_admin_restore_backup_lists_checks_and_restores() {
+    let server = OnWorker::new().await;
+    let (_home, bob, _export, name) = plant_a_backup(&server, &common::backup_key()).await;
+    let admin = klenba_admin(&server).await;
+
+    let mut listing = owner();
+    admin.backups(&mut listing).await.unwrap();
+    assert_eq!(listing.said.len(), 1, "{}", listing.transcript());
+    assert!(listing.said[0].starts_with(&format!("{name}  taken ")));
+
+    let mut check = owner();
+    admin.check_backup(&name, &mut check).await.unwrap();
+    let said = check.transcript();
+    assert!(
+        said.contains("opens with this server's backup key. It holds 1 user, 1 invite, 1 device and 1 namespace."),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("This server is empty: the backup can be restored here."),
+        "{said}"
+    );
+
+    // Named with its extension, as it appears in the bucket.
+    let mut restore = owner();
+    let file = format!("{name}.klenba-worker-backup");
+    admin.restore_backup(&file, &mut restore).await.unwrap();
+    let said = restore.transcript();
+    assert!(
+        said.contains("Accounts: 1 user, 1 invite and 1 device, as in the backup."),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("Restored the backup {name}, taken ")),
+        "{said}"
+    );
+    assert!(said.ends_with("until then it can miss changes."), "{said}");
+    let on_worker = Client::new(server.url())
+        .unwrap()
+        .with_token(&bob.session.device_token);
+    assert_eq!(on_worker.account().await.unwrap().username, "bob");
+
+    // On a server that holds data, a check says a restore would be refused, and a
+    // restore is, saying why.
+    let other = OnWorker::new().await;
+    let (_home, _bob, _export, name) = plant_a_backup(&other, &common::backup_key()).await;
+    other.signup("dora", "pw").await;
+    let admin = klenba_admin(&other).await;
+    let mut check = owner();
+    admin.check_backup(&name, &mut check).await.unwrap();
+    assert!(
+        check
+            .transcript()
+            .contains("Restoring it here would be refused")
+    );
+    let refused = admin.restore_backup(&name, &mut owner()).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("already holds other accounts"),
+        "{refused}"
+    );
+}

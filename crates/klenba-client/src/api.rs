@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use klenba_core::{ChunkId, NamespaceId};
-use klenba_protocol::export::{AccountsImport, ImportReport, Imported, NamespaceExport};
+use klenba_protocol::export::{
+    AccountsImport, BackupCheck, ImportReport, Imported, NamespaceExport, Restored,
+};
 use klenba_protocol::*;
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::Serialize;
@@ -366,6 +368,18 @@ impl Client {
         Self::json::<AdminBackupsResponse>(self.request(Method::GET, "/v1/admin/backups"))
             .await
             .map(|r| r.backups)
+    }
+
+    /// Opens the backup called `name` on the server, changing nothing.
+    pub async fn admin_check_backup(&self, name: &str) -> ApiResult<BackupCheck> {
+        let path = format!("/v1/admin/backups/{name}/check");
+        Self::json(self.request(Method::POST, &path)).await
+    }
+
+    /// Restores the backup called `name` into the server, which must be empty.
+    pub async fn admin_restore_backup(&self, name: &str) -> ApiResult<Restored> {
+        let path = format!("/v1/admin/backups/{name}/restore");
+        Self::json(self.request(Method::POST, &path)).await
     }
 }
 

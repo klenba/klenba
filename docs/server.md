@@ -385,6 +385,53 @@ klenba admin backup
 It prints the backup's name. Without the key, the Worker takes no backups, and
 `klenba admin backup` says so.
 
+### Restore on Cloudflare
+
+A backup is restored only into a Worker that holds nothing, so a restore never mixes
+with live data. To get one, you delete the Worker and deploy it again. Its objects go
+with it, but the bucket, with every chunk and backup, stays. Restoring is for when the
+Worker's data is lost or broken: a file deleted by mistake comes back with `klenba
+restore` instead.
+
+1. List the backups, newest first:
+
+   ```sh
+   klenba admin restore-backup
+   ```
+
+2. Check the one to restore, usually the newest:
+
+   ```sh
+   klenba admin restore-backup 20261003T030000Z --check
+   ```
+
+   It opens the backup on the Worker with its key, says when it was taken and what it
+   holds, and changes nothing. On the running Worker, it also says that a restore there
+   would be refused: it holds data. A backup that does not open is found now, while the
+   data is still there.
+3. Delete the Worker: `npx wrangler delete`. This removes its objects and its domain.
+4. Deploy it again, fresh and empty: `npx wrangler deploy`. Its domain comes back from
+   `wrangler.toml`.
+5. Set both secrets again, from your password manager:
+
+   ```sh
+   npx wrangler secret put KLENBA_ADMIN_TOKEN
+   npx wrangler secret put KLENBA_BACKUP_KEY
+   ```
+
+6. Restore:
+
+   ```sh
+   klenba admin restore-backup 20261003T030000Z
+   ```
+
+   It refuses, changing nothing, if the Worker holds anything, or if the backup does not
+   open with its key. Otherwise it restores it, compares what the Worker then holds with
+   the backup, namespace by namespace, and says when the backup was taken. If it was interrupted, run it again:
+   what is already there is skipped.
+7. **Every computer that synced since the backup was taken must sign out and in again**
+   (`klenba logout`, then `klenba login`), as after a home server's restore.
+
 ### Test it on Cloudflare first
 
 `wrangler.toml`'s `cloudtest` environment is a throwaway Worker, `klenba-cloudtest`, with

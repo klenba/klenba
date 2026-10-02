@@ -138,6 +138,14 @@ enum AdminAction {
     /// Back the server up now, sealed with its backup key, beside its daily backups in the
     /// bucket. Prints the backup's name.
     Backup,
+    /// List the server's backups, check one with --check, or restore one by name into a
+    /// freshly deployed, empty server (see docs/server.md).
+    RestoreBackup {
+        name: Option<String>,
+        /// Open the backup on the server and say what it holds, changing nothing.
+        #[arg(long, requires = "name")]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -384,6 +392,15 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                 }
                 AdminAction::Import { file } => admin.import(&file, &mut prompt).await?,
                 AdminAction::Backup => admin.backup(&mut prompt).await?,
+                AdminAction::RestoreBackup { name: None, .. } => admin.backups(&mut prompt).await?,
+                AdminAction::RestoreBackup {
+                    name: Some(name),
+                    check: true,
+                } => admin.check_backup(&name, &mut prompt).await?,
+                AdminAction::RestoreBackup {
+                    name: Some(name),
+                    check: false,
+                } => admin.restore_backup(&name, &mut prompt).await?,
             }
         }
     }
