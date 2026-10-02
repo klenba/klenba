@@ -64,4 +64,10 @@
 
 ## 7. With the owner
 
-- [ ] 7.1 Redeploy the Worker, and install the new client. Then check `klenba status`, a sync, and a test route answering 404 without the token. Record here.
+- [x] 7.1 Redeploy the Worker, and install the new client. Then check `klenba status`, a sync, and a test route answering 404 without the token. Record here.
+
+  Done 2026-10-02:
+  - Worker deployed as version `8425930c-36f6-4367-86e9-b5d3770609c9`, on `api.klenba.app` with the hourly schedule. `/v1/health` answered 200, so the accounts object came up under its recorded schema version.
+  - The client was installed and `klenba start` restarted the daemon on it; its first cycle ended idle, synced at 22:23.
+  - `klenba sync` answered "Everything is up to date." and exited 0.
+  - `/__test/x/__clock`, `/__conformance/...` and `/ns/.../seq` all answered 404.
