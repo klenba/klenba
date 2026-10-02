@@ -1,10 +1,12 @@
 //! klenba's shared format: everything the client and server must agree on.
 //!
 //! This crate does no I/O. It takes bytes and keys and returns bytes and types.
-//! The normative description of every format here lives in `docs/format.md`.
+//! The normative description of every client format here lives in `docs/format.md`;
+//! the servers' backup format is described in [`backup::format`].
 
 #![forbid(unsafe_code)]
 
+pub mod backup;
 mod cbor;
 pub mod chunking;
 pub mod envelope;

@@ -2,7 +2,7 @@
 
 ## 1. The sealing, shared
 
-- [ ] 1.1 Move the backup key, names and format from `klenba-server` to `klenba_core::backup` (design D2). `seal` and `open` take a version and the bytes after `taken_at`, with version 1 for the home server's contents and version 2 for an export (D1). Verify:
+- [x] 1.1 Move the backup key, names and format from `klenba-server` to `klenba_core::backup` (design D2). `seal` and `open` take a version and the bytes after `taken_at`, with version 1 for the home server's contents and version 2 for an export (D1). Verify:
   - the moved tests pass in `klenba-core`: a wrong key, an altered byte, a renamed backup, the wrong time inside;
   - new tests: a version 2 round trip, and each version refused by the other's reader;
   - `klenba-server`'s backup and restore tests pass unchanged;

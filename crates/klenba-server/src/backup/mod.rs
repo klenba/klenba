@@ -15,11 +15,7 @@ use zeroize::Zeroizing;
 use crate::blob::S3BlobStore;
 use crate::store::SqliteStore;
 
-/// How many backups are kept: the newest.
-pub const KEPT: usize = 7;
-
-/// A backup is due when the newest is more than this old.
-pub const DUE_AFTER_SECS: i64 = 24 * 60 * 60;
+pub use klenba_core::backup::{BackupKey, DUE_AFTER_SECS, KEPT};
 
 /// A backup in the bucket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,10 +62,8 @@ impl Backups {
     /// Whether a backup is due at `now`: there is none, or the newest is more than a
     /// day old.
     pub async fn due(&self, now: i64) -> Result<bool, BackupError> {
-        Ok(match self.list().await?.first() {
-            None => true,
-            Some(newest) => now - newest.taken_at > DUE_AFTER_SECS,
-        })
+        let newest = self.list().await?.first().map(|b| b.taken_at);
+        Ok(klenba_core::backup::due(now, newest))
     }
 
     /// Takes a backup now: a consistent copy of the database with the secret, sealed
@@ -157,42 +151,6 @@ pub async fn list(bucket: &S3BlobStore) -> Result<Vec<Stored>, BackupError> {
     Ok(stored)
 }
 
-/// The key backups are encrypted with: 256 random bits, written as 64 hex digits.
-#[derive(Clone, PartialEq, Eq)]
-pub struct BackupKey(Zeroizing<[u8; 32]>);
-
-impl BackupKey {
-    /// A new key from the operating system's random generator.
-    pub fn random() -> BackupKey {
-        let mut key = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *key).expect("operating system random number generator failed");
-        BackupKey(key)
-    }
-
-    /// A key from its 64 hex digits, surrounding whitespace ignored.
-    pub fn parse(text: &str) -> Option<BackupKey> {
-        let text = text.trim().as_bytes();
-        if text.len() != 64 {
-            return None;
-        }
-        let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-        let mut key = Zeroizing::new([0u8; 32]);
-        for (byte, pair) in key.iter_mut().zip(text.chunks(2)) {
-            *byte = digit(pair[0])? << 4 | digit(pair[1])?;
-        }
-        Some(BackupKey(key))
-    }
-
-    /// The 64 hex digits, as `klenba-server admin backup-key` prints them.
-    pub fn to_hex(&self) -> String {
-        self.0.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    pub(crate) fn bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
 /// Why a backup or a restore failed, said for the operator.
 #[derive(Debug)]
 pub struct BackupError(String);
@@ -220,12 +178,6 @@ impl From<crate::store::StoreError> for BackupError {
 impl From<std::io::Error> for BackupError {
     fn from(e: std::io::Error) -> Self {
         BackupError(e.to_string())
-    }
-}
-
-impl fmt::Debug for BackupKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("BackupKey(hidden)")
     }
 }
 
@@ -322,6 +274,13 @@ pub(crate) mod tests {
             .put_backup("notes.txt", b"the owner's own".to_vec())
             .await
             .unwrap();
+        // The Worker's backups share the bucket, and are not this server's.
+        let worker = "20260901T030000Z.klenba-worker-backup";
+        w.backups
+            .bucket
+            .put_backup(worker, b"the Worker's".to_vec())
+            .await
+            .unwrap();
         for day in 0..8 {
             w.backups.take(T + day * DAY).await.unwrap();
         }
@@ -330,6 +289,8 @@ pub(crate) mod tests {
         assert_eq!(listed[0].taken_at, T + 7 * DAY, "newest first");
         assert_eq!(listed[KEPT - 1].taken_at, T + DAY, "the oldest went");
         assert!(w.bucket.keys().contains(&"backups/notes.txt".to_owned()));
+        assert!(w.bucket.keys().contains(&format!("backups/{worker}")));
+        assert!(listed.iter().all(|b| b.name != "20260901T030000Z"));
     }
 
     /// A server's state over the world's data directory and bucket, at `start`.
