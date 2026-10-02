@@ -96,7 +96,7 @@ A restore SHALL NOT delete, move or rename anything. Paths that exist now but di
 - **THEN** the folder is left as it is and the restore reports the path
 
 ### Requirement: A restore asks first
-Before changing anything, a restore SHALL show what it will do, as counts of files brought back, put back to an earlier version and left alone, and paths it cannot restore, then ask for confirmation. `--yes` SHALL go ahead without asking. Without a terminal and without `--yes`, it SHALL change nothing and exit with an error saying `--yes` is needed. When there is nothing to restore it SHALL say so and change nothing.
+Before changing anything, a restore SHALL show what it will do, as counts of files brought back, put back to an earlier version and left alone, and paths it cannot restore, then ask for confirmation. It SHALL also name the files and folders it brings back, and the files it puts back to an earlier version: up to 10 of each kind, and then how many more there are. `--yes` SHALL go ahead without asking. Without a terminal and without `--yes`, it SHALL change nothing and exit with an error saying `--yes` is needed. When there is nothing to restore it SHALL say so and change nothing.
 
 #### Scenario: Declined
 - **WHEN** a user answers anything other than yes
@@ -109,6 +109,10 @@ Before changing anything, a restore SHALL show what it will do, as counts of fil
 #### Scenario: Already as it was
 - **WHEN** a user restores a file to the version it already has
 - **THEN** the command says there is nothing to restore
+
+#### Scenario: What comes back is named
+- **WHEN** a user restores a folder as it was before 14 of its files were deleted and one was changed
+- **THEN** before asking, the plan names the changed file as put back, names 10 of the deleted files as brought back, and says 4 more are brought back
 
 ### Requirement: A restore is a sync
 A restore SHALL take its turn with other sync runs on the computer, as a sync does. It SHALL first sync, so that local changes not yet on the server are saved as versions before anything is restored, and SHALL stop without changing anything if that sync pauses. It SHALL then commit the restore and sync again, so the folder shows the result when the command ends. Restored content SHALL NOT be uploaded again. Other computers SHALL receive a restore as they receive any other change, and a restore SHALL appear in the history like any other change, so it can itself be undone by a restore.
