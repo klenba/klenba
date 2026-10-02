@@ -41,7 +41,7 @@
   - backups use a unique temporary file, and copy and seal in `spawn_blocking`.
 
   Verify the chunk and backup tests.
-- [ ] 3.4 `main.rs`: separate enums instead of `unreachable!`, and a signal-setup failure as an error. `admin.rs`'s cfg. `disk.rs`'s `map_or`. A `health` subcommand and the Dockerfile's `HEALTHCHECK`. Document both in `docs/server.md`. Verify a test of `health` against a running server.
+- [x] 3.4 `main.rs`: separate enums instead of `unreachable!`, and a signal-setup failure as an error. `admin.rs`'s cfg. `disk.rs`'s `map_or`. A `health` subcommand and the Dockerfile's `HEALTHCHECK`. Document both in `docs/server.md`. Verify a test of `health` against a running server.
 
 ## 4. Worker
 

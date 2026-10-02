@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use klenba_server::admin;
 use klenba_server::backup::{self, BackupKey};
 use klenba_server::blob::S3BlobStore;
 use klenba_server::clock::Clock;
@@ -11,6 +10,7 @@ use klenba_server::config::{ChunkStore, Config};
 use klenba_server::datadir::{self, InitOutcome};
 use klenba_server::http::AppState;
 use klenba_server::move_chunks::move_chunks;
+use klenba_server::{admin, health};
 
 /// The klenba server.
 #[derive(Parser)]
@@ -33,20 +33,15 @@ enum Command {
     /// the chunks to a bucket.
     #[command(subcommand)]
     Admin(Admin),
+    /// Ask the running server whether it is healthy: exits 0 if it answers that it can
+    /// reach its database, 1 otherwise. For a container's health check.
+    Health,
 }
 
 #[derive(Subcommand)]
 enum Admin {
-    /// Create a one-time invite code for a new user (valid for 7 days).
-    Invite { username: String },
-    /// List users with their status, usage, quota and devices.
-    Users,
-    /// Block a user from signing in and from all requests.
-    Disable { username: String },
-    /// Lift a block.
-    Enable { username: String },
-    /// Set a user's storage quota: a size such as 10GiB or 500MB, or `unlimited`.
-    Quota { username: String, size: String },
+    #[command(flatten)]
+    Users(UserAdmin),
     /// Move every chunk from the data directory to the bucket in the S3 settings, then
     /// switch the server to it. Run it with the server stopped; the files stay.
     MoveChunks,
@@ -64,6 +59,21 @@ enum Admin {
     Export { file: std::path::PathBuf },
 }
 
+/// The admin commands that work on users, in the database alone.
+#[derive(Subcommand)]
+enum UserAdmin {
+    /// Create a one-time invite code for a new user (valid for 7 days).
+    Invite { username: String },
+    /// List users with their status, usage, quota and devices.
+    Users,
+    /// Block a user from signing in and from all requests.
+    Disable { username: String },
+    /// Lift a block.
+    Enable { username: String },
+    /// Set a user's storage quota: a size such as 10GiB or 500MB, or `unlimited`.
+    Quota { username: String, size: String },
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // Logs go to standard error, so what a command prints stays clean on standard output.
@@ -76,12 +86,7 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Command::Admin(Admin::BackupKey) = cli.command {
         // Before any settings are read, so a new server can make its key first.
-        println!("{}", BackupKey::random().to_hex());
-        eprintln!(
-            "That is a new backup key. Keep a copy somewhere other than this server and its \
-             bucket, such as a password manager: without it, no backup can be restored. Give \
-             it to the server in a file named by backup_key_file, or in KLENBA_BACKUP_KEY."
-        );
+        print_backup_key();
         return ExitCode::SUCCESS;
     }
     let env: HashMap<String, String> = std::env::vars().collect();
@@ -101,14 +106,26 @@ async fn main() -> ExitCode {
     }
 }
 
+fn print_backup_key() {
+    println!("{}", BackupKey::random().to_hex());
+    eprintln!(
+        "That is a new backup key. Keep a copy somewhere other than this server and its \
+         bucket, such as a password manager: without it, no backup can be restored. Give \
+         it to the server in a file named by backup_key_file, or in KLENBA_BACKUP_KEY."
+    );
+}
+
 /// Completes on Ctrl-C or SIGTERM, which `docker stop` sends: whichever comes first.
-async fn stop_signal() {
+/// Listening for SIGTERM is set up here, so a failure is an error before serving.
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate()).expect("signal handling");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
-    }
+    let mut term = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    })
 }
 
 const NO_BACKUP_KEY: &str = "backups need a backup key: create one with `klenba-server admin \
@@ -131,9 +148,10 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
             let _lock = datadir::lock(&config.data_dir)?;
             let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
             let state = AppState::new(data, Clock::system(), &config);
+            let stop = stop_signal()?;
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             tracing::info!("listening on http://{}", listener.local_addr()?);
-            klenba_server::serve(state, listener, stop_signal()).await?;
+            klenba_server::serve(state, listener, stop).await?;
             tracing::info!("stopped");
         }
         Command::Admin(Admin::MoveChunks) => {
@@ -217,20 +235,22 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
             println!("It holds the server secret: delete it once it is imported.");
             data.store.close().await;
         }
-        Command::Admin(command) => {
+        Command::Admin(Admin::BackupKey) => print_backup_key(),
+        Command::Admin(Admin::Users(command)) => {
             let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
             run_admin(command, &data.store).await?;
         }
+        Command::Health => health::check(config.listen).await?,
     }
     Ok(())
 }
 
 async fn run_admin(
-    command: Admin,
+    command: UserAdmin,
     store: &klenba_server::store::SqliteStore,
 ) -> Result<(), String> {
     match command {
-        Admin::Invite { username } => {
+        UserAdmin::Invite { username } => {
             let (code, expires_at) = admin::invite(store, &username, Clock::system().now()).await?;
             println!(
                 "Invite for {username} (valid until {}):",
@@ -238,7 +258,7 @@ async fn run_admin(
             );
             println!("{code}");
         }
-        Admin::Users => {
+        UserAdmin::Users => {
             let users = admin::users(store).await?;
             if users.is_empty() {
                 println!("No users yet. Create one with `klenba-server admin invite <username>`.");
@@ -259,15 +279,15 @@ async fn run_admin(
                 );
             }
         }
-        Admin::Disable { username } => {
+        UserAdmin::Disable { username } => {
             admin::set_disabled(store, &username, true).await?;
             println!("Disabled {username}.");
         }
-        Admin::Enable { username } => {
+        UserAdmin::Enable { username } => {
             admin::set_disabled(store, &username, false).await?;
             println!("Enabled {username}.");
         }
-        Admin::Quota { username, size } => {
+        UserAdmin::Quota { username, size } => {
             let quota = admin::parse_size(&size)?;
             admin::set_quota(store, &username, quota).await?;
             match quota {
@@ -277,11 +297,6 @@ async fn run_admin(
                 None => println!("{username} now has no quota."),
             }
         }
-        Admin::MoveChunks => unreachable!("handled before the data directory opens"),
-        Admin::BackupKey => unreachable!("handled before the settings are read"),
-        Admin::Backup => unreachable!("handled with the data directory's secret"),
-        Admin::RestoreBackup { .. } => unreachable!("handled without opening the database"),
-        Admin::Export { .. } => unreachable!("handled with the data directory's secret"),
     }
     Ok(())
 }

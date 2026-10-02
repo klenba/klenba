@@ -17,7 +17,9 @@ docker run -d --name klenba -v klenba-data:/data -p 127.0.0.1:8080:8080 klenba-s
 ```
 
 The image runs as an unprivileged user, keeps everything under `/data`, and listens on
-port 8080 inside the container. Admin commands run in the same container:
+port 8080 inside the container. It checks its own health every 30 seconds with
+`klenba-server health`, so `docker ps` shows it as healthy or unhealthy. Admin commands
+run in the same container:
 `docker exec klenba klenba-server admin users`. `docker stop klenba` stops it cleanly
 within a few seconds: requests in flight finish, and clients waiting for changes are
 answered at once.
@@ -79,7 +81,10 @@ klenba-server --config /etc/klenba/klenba.toml serve
 ```
 
 The server applies any pending database migrations, then serves the API. `GET /v1/health`
-answers 200 while the database is reachable. Uploaded chunks that no commit ever uses
+answers 200 while the database is reachable. `klenba-server health`, with the same
+settings, asks the server on this machine: it exits 0 when the server answers that it is
+healthy, and 1 with the reason when it does not or does not answer within 5 seconds. A
+server listening on every interface (`0.0.0.0` or `::`) is asked on the loopback one. Uploaded chunks that no commit ever uses
 are removed after 24 hours; committed data is never removed by this version.
 
 ## Put it behind a reverse proxy

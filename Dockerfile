@@ -26,5 +26,9 @@ ENV KLENBA_DATA_DIR=/data \
     KLENBA_LISTEN=0.0.0.0:8080
 VOLUME /data
 EXPOSE 8080
+# Asks the server beside it whether it can reach its database; `docker ps` shows the
+# answer. It reads the same settings, so it finds the server where it listens.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD ["klenba-server", "health"]
 ENTRYPOINT ["klenba-server"]
 CMD ["serve"]

@@ -61,7 +61,11 @@ fn modified_secs(meta: &std::fs::Metadata) -> i64 {
 fn subdirectories(dir: &Path) -> io::Result<Vec<std::fs::DirEntry>> {
     match std::fs::read_dir(dir) {
         Ok(entries) => entries
-            .filter(|e| e.as_ref().map_or(true, |e| e.path().is_dir()))
+            // Errors are kept, to be returned.
+            .filter(|e| match e {
+                Ok(e) => e.path().is_dir(),
+                Err(_) => true,
+            })
             .collect(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),

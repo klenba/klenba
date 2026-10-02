@@ -11,6 +11,7 @@ pub mod chunks;
 pub mod clock;
 pub mod config;
 pub mod datadir;
+pub mod health;
 pub mod http;
 pub mod move_chunks;
 pub mod store;
