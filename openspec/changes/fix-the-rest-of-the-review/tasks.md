@@ -26,7 +26,7 @@
 - [x] 2.2 `missing` deduplicates every duplicate. Usage sums saturate. A `Move` whose revision row is missing is a store error. `BlobName::random` is fallible. `insert_namespace` documents duplicates. Verify a conformance case with non-adjacent duplicates.
 - [x] 2.3 `commit(self)` on both transaction traits and every implementor. Verify the workspace builds and all tests pass.
 - [x] 2.4 The changes feed reads its page's revisions in one batch (`revisions_for`), and `chunk_sizes` is batched on SQLite and Durable Objects. Verify the conformance suites on both.
-- [ ] 2.5 Throttling by username refuses only failed attempts. The address stays hard. Update `docs/protocol.md`. Verify:
+- [x] 2.5 Throttling by username refuses only failed attempts. The address stays hard. Update `docs/protocol.md`. Verify:
   - an API suite case: after 10 failures for a username, the right key still signs in, and a wrong one gets 429;
   - the address case unchanged.
 - [ ] 2.6 The rules' accounts cases the review lists, and prelogin parity with default parameters. Verify both servers.

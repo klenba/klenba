@@ -372,6 +372,10 @@ impl Backend for OnWorker {
         assert_eq!(status, 200, "{answer}");
     }
 
+    fn address_header(&self) -> &'static str {
+        "CF-Connecting-IP"
+    }
+
     /// Every file the Worker's objects keep their storage in, under Miniflare. A deployed
     /// Worker's cannot be read.
     fn stored_files(&self) -> Option<Vec<PathBuf>> {
@@ -439,5 +443,9 @@ impl Backend for Home {
         let mut tx = self.0.state.store.write_accounts().await.unwrap();
         tx.insert_mount(user, namespace, path).await.unwrap();
         tx.commit().await.unwrap();
+    }
+
+    fn address_header(&self) -> &'static str {
+        "X-Forwarded-For"
     }
 }

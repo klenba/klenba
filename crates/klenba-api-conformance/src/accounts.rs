@@ -504,7 +504,9 @@ pub async fn recover_sets_a_new_password_and_keeps_other_devices<B: Backend>(ser
     );
 }
 
-pub async fn ten_failures_throttle_the_username_until_the_window_passes<B: Backend>(server: B) {
+/// Ten failures from one address: that address is refused even the right key until the
+/// window has passed.
+pub async fn ten_failures_throttle_the_address_until_the_window_passes<B: Backend>(server: B) {
     let bob = server.signup("bob", "pw").await;
     for _ in 0..10 {
         let err = server
@@ -534,6 +536,41 @@ pub async fn ten_failures_throttle_the_username_until_the_window_passes<B: Backe
             .await
             .is_ok()
     );
+}
+
+/// Ten failures for a username, each from its own address: the right key still signs in,
+/// from anywhere, and a wrong one gets 429 until the window has passed.
+pub async fn failures_for_a_username_never_refuse_the_right_key<B: Backend>(server: B) {
+    let bob = server.signup("bob", "pw").await;
+    let login_from = |address: String, key: [u8; 32]| {
+        let request = reqwest::Client::new()
+            .post(format!("{}/v1/login", server.url()))
+            .header(server.address_header(), address)
+            .json(&login_request(&bob, key));
+        async move {
+            let response = request.send().await.unwrap();
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .map(|v| v.to_str().unwrap().to_owned());
+            (response.status().as_u16(), retry_after)
+        }
+    };
+    for n in 1..=10 {
+        assert_eq!(login_from(format!("10.0.0.{n}"), [0; 32]).await.0, 401);
+    }
+    assert_eq!(
+        login_from("10.0.1.1".into(), bob.password_auth()).await.0,
+        200,
+        "the right key, from yet another address"
+    );
+    assert_eq!(
+        login_from("10.0.1.2".into(), [0; 32]).await,
+        (429, Some("900".to_owned())),
+        "a wrong key, while the username has failed too often"
+    );
+    server.advance_clock(15 * 60).await;
+    assert_eq!(login_from("10.0.1.3".into(), [0; 32]).await.0, 401);
 }
 
 pub async fn the_recovery_key_fetches_the_bundle<B: Backend>(server: B) {

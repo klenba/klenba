@@ -248,7 +248,8 @@ pub async fn prelogin<S: AccountStore>(
     })
 }
 
-/// Counts a failed attempt, commits it, and returns `error` for the caller to answer.
+/// Counts a failed attempt, commits it, and returns `error` for the caller to answer, or
+/// a 429 when the username has failed too often.
 async fn failed<T: AccountTx>(
     mut tx: T,
     username: Option<&str>,
@@ -257,12 +258,14 @@ async fn failed<T: AccountTx>(
     error: ApiError,
 ) -> ApiError {
     let recorded = async {
+        let throttled = throttle::check_username(&mut tx, username, now).await;
         throttle::record_failure(&mut tx, username, ip, now).await?;
         tx.commit().await?;
-        ApiResult::Ok(())
+        ApiResult::Ok(throttled)
     };
     match recorded.await {
-        Ok(()) => error,
+        Ok(Ok(())) => error,
+        Ok(Err(throttled)) => throttled,
         Err(e) => e,
     }
 }
@@ -281,7 +284,7 @@ pub async fn login<S: AccountStore>(
 ) -> ApiResult<LoginResponse> {
     let username = could_exist(&request.username);
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, username, ip, now).await?;
+    throttle::check_address(&mut tx, ip, now).await?;
     validate_device_name(&request.device_name)?;
     let user = match username {
         Some(username) => tx.user_by_username(username).await?,
@@ -509,7 +512,7 @@ async fn change_slot<S: AccountStore>(
     now: i64,
 ) -> ApiResult<BundleUpdated> {
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, Some(&user.username), ip, now).await?;
+    throttle::check_address(&mut tx, ip, now).await?;
     let stored = tx
         .user(user.id)
         .await?
@@ -643,7 +646,7 @@ pub async fn recovery_bundle<S: AccountStore>(
 ) -> ApiResult<RecoverBundleResponse> {
     let username = could_exist(&request.username);
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, username, ip, now).await?;
+    throttle::check_address(&mut tx, ip, now).await?;
     let (_, user) = verify_recovery_key(tx, ip, username, &request.recovery_auth_key, now).await?;
     Ok(RecoverBundleResponse {
         bundle: user.bundle,
@@ -659,7 +662,7 @@ pub async fn recover<S: AccountStore>(
 ) -> ApiResult<DeviceSession> {
     let username = could_exist(&request.username);
     let mut tx = store.write_accounts().await?;
-    throttle::check(&mut tx, username, ip, now).await?;
+    throttle::check_address(&mut tx, ip, now).await?;
     validate_device_name(&request.device_name)?;
     let (mut tx, user) =
         verify_recovery_key(tx, ip, username, &request.recovery_auth_key, now).await?;

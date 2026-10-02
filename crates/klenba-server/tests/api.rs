@@ -1,5 +1,6 @@
 //! The shared API suite (`klenba-api-conformance`) against the home server.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
 use klenba_api_conformance::Backend;
@@ -48,6 +49,10 @@ impl Backend for Home {
         tx.commit().await.unwrap();
     }
 
+    fn address_header(&self) -> &'static str {
+        "X-Forwarded-For"
+    }
+
     /// The files at the top of the data directory: the database, and its secret.
     fn stored_files(&self) -> Option<Vec<PathBuf>> {
         let files = std::fs::read_dir(self.0.dir.path())
@@ -59,4 +64,7 @@ impl Backend for Home {
     }
 }
 
-klenba_api_conformance::api_conformance!(async { Home(TestServer::start().await) });
+// The suite signs in from many addresses, as a proxy on this machine would report them.
+klenba_api_conformance::api_conformance!(async {
+    Home(TestServer::start_with(vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]).await)
+});

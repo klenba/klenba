@@ -11,8 +11,8 @@ klenba-client.workspace = true
 klenba-core.workspace = true
 klenba-protocol.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
-# For an upload that stops halfway, over HTTP or HTTPS.
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+# For an upload that stops halfway, and sign-ins from chosen addresses, over HTTP or HTTPS.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints]

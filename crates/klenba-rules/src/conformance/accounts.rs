@@ -387,13 +387,18 @@ pub async fn ten_failed_sign_ins_throttle_until_the_window_passes<S: AccountStor
     assert_eq!(
         (err.code, err.retry_after),
         (ErrorCode::Throttled, Some(890)),
-        "even with the right key, until the first failure is 15 minutes old"
+        "this address, even with the right key, until the first failure is 15 minutes old"
     );
-    let err = login(&store, elsewhere, &right, 10).await.unwrap_err();
+    login(&store, elsewhere, &right, 10)
+        .await
+        .expect("the right key, from elsewhere: failures never lock out the owner");
+    let err = login(&store, elsewhere, &attempt("erin", [0; 32]), 10)
+        .await
+        .unwrap_err();
     assert_eq!(
         err.code,
         ErrorCode::Throttled,
-        "the username, from anywhere"
+        "a wrong key for the username, from anywhere"
     );
     let err = login(&store, here, &attempt("someone", [0; 32]), 10)
         .await

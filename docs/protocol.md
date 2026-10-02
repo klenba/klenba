@@ -126,10 +126,17 @@ token stops working. Another user's device gives 404.
 
 ### Throttling
 
-After 10 failed attempts within 15 minutes for one username or from one client IP
-(wrong password or recovery key at login, recover or recover/bundle, or a wrong current password when
-changing the password or recovery key), further attempts for that username or IP get
-429 until the window has passed, even with the right key.
+A failed attempt is a wrong password or recovery key at login, recover or
+recover/bundle, or a wrong current password when changing the password or recovery key.
+Each counts against the client's IP and the username.
+
+- After 10 failures within 15 minutes from one IP, every further attempt from it gets
+  429 until the window has passed, even with the right key.
+- After 10 failures within 15 minutes for one username, from anywhere, a wrong key for
+  it gets 429 instead of 401 until the window has passed. The right key still succeeds,
+  so failures from elsewhere never lock out the account's owner.
+
+`Retry-After` gives the seconds until the oldest counted failure leaves the window.
 
 ## Chunks
 

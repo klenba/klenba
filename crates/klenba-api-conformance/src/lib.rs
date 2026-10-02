@@ -49,6 +49,10 @@ pub trait Backend {
     /// Mounts `namespace` for `user` at `path`.
     async fn add_mount(&self, user: UserId, namespace: NamespaceId, path: &str);
 
+    /// The request header the server takes a client's address from, as its proxy sets
+    /// it: how a test signs in from many addresses.
+    fn address_header(&self) -> &'static str;
+
     // ---- Provided: talking to the server as a client would ------------------------------
 
     fn client(&self) -> Client {
@@ -208,7 +212,8 @@ macro_rules! api_conformance {
             password_change,
             recovery_key_regeneration,
             recover_sets_a_new_password_and_keeps_other_devices,
-            ten_failures_throttle_the_username_until_the_window_passes,
+            ten_failures_throttle_the_address_until_the_window_passes,
+            failures_for_a_username_never_refuse_the_right_key,
             the_recovery_key_fetches_the_bundle,
             wrong_recovery_keys_and_unknown_users_look_the_same,
             a_username_no_account_could_have_is_answered_as_unknown,
