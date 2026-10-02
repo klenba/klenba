@@ -59,3 +59,7 @@
   4. `klenba admin restore-backup <name>`, with the report agreeing, and `GET /v1/invites/<code>` answering for `drill`.
 
   Record the results here. Then delete the deployment and its bucket.
+
+  Results, 2026-10-02:
+  1. Created `klenba-test`, deployed `cloudtest`, and set a throwaway admin token and backup key. `klenba admin invite drill` worked, and the invite looks up as `drill`. `klenba admin backup` took `20261002T020235Z`, and `--check` said the Worker already holds exactly that backup.
+  2. **An outage, about 11:31 to 11:40 ACST.** `env.cloudtest` inherited the top-level `routes`, so deploying it moved `api.klenba.app` onto the throwaway Worker, and deleting it then left the domain with no Worker (Cloudflare's error 1016). The owner's computer only waited meanwhile: no errors or sign-out in its log, and nothing written anywhere. The owner redeployed the live Worker, which took the domain back, and `wrangler.toml` now gives `cloudtest` `routes = []`.

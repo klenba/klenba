@@ -46,6 +46,9 @@ new_sqlite_classes = ["AccountsObject"]
 # own (klenba-cloudtest), so its objects are its own, with a bucket of its own.
 [env.cloudtest]
 workers_dev = true
+# Never the top-level domain: an environment inherits `routes`, and deploying it would
+# move api.klenba.app onto the throwaway Worker.
+routes = []
 
 [env.cloudtest.build]
 command = "worker-build --release --features conformance"
