@@ -28,7 +28,7 @@
 
 ## 3. Restoring on the Worker
 
-- [ ] 3.1 Add a dry run to both import calls, and the check and restore routes, each opening the backup on the Worker and running the import there (D5). Verify, under Miniflare:
+- [x] 3.1 Add a dry run to both import calls, and the check and restore routes, each opening the backup on the Worker and running the import there (D5). Verify, under Miniflare:
   - a home `TestServer`'s export, sealed as a version 2 backup and planted, is checked without any change;
   - it is restored into an empty instance, and the report agrees;
   - the device's token then works, and the changes feed is as exported;

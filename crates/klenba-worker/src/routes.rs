@@ -175,12 +175,13 @@ pub async fn handle(
             let Now { now } = req.json().await?;
             answer(cleanup::sweep(state, store, chunks, &ns, now).await?)
         }
-        (Method::Post, ["import"]) => {
+        (Method::Post, [call @ ("import" | "import_dry_run")]) => {
             let export: NamespaceExport = req.json().await?;
             if export.id != ns.id() {
                 return error(ApiError::malformed("the rows are another namespace's"));
             }
-            let imported = crate::import::import_namespace(store.clone(), export);
+            let dry_run = *call == "import_dry_run";
+            let imported = crate::import::import_namespace(store.clone(), export, dry_run);
             answer(in_call(state, &store.0, imported).await?)
         }
         (Method::Get, ["report"]) => {

@@ -190,6 +190,28 @@ pub struct NamespaceReport {
     pub chunks: u64,
 }
 
+/// What checking a backup answers (`klenba admin restore-backup <name> --check`): when
+/// it was taken, what it holds, and whether this server would take it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupCheck {
+    /// Unix seconds.
+    pub taken_at: i64,
+    /// What the backup holds, as the report after restoring it would say.
+    pub holds: ImportReport,
+    /// Why restoring it here would be refused, if it would: this server holds other data.
+    pub refused: Option<String>,
+}
+
+/// What restoring a backup answers: when it was taken, what it holds, and what the
+/// server now reports, to compare.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Restored {
+    /// Unix seconds.
+    pub taken_at: i64,
+    pub backup: ImportReport,
+    pub server: ImportReport,
+}
+
 /// What an import route did with an object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

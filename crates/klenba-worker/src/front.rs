@@ -69,6 +69,8 @@ pub enum Route<'a> {
     AdminImportReport,
     AdminBackups,
     AdminBackup,
+    AdminBackupCheck(&'a str),
+    AdminBackupRestore(&'a str),
     NotFound,
 }
 
@@ -91,8 +93,26 @@ impl Route<'_> {
                 | Route::AdminImportReport
                 | Route::AdminBackups
                 | Route::AdminBackup
+                | Route::AdminBackupCheck(_)
+                | Route::AdminBackupRestore(_)
         )
     }
+}
+
+/// What the server holds, as an import's report: the accounts' counts, and each
+/// namespace they name.
+pub async fn import_report(env: &Env, accounts: &AccountsStub) -> ApiResult<ImportReport> {
+    let held = accounts.import_report().await?;
+    let mut namespaces = Vec::new();
+    for ns in held.namespaces {
+        namespaces.push(NamespaceStub::new(env, ns)?.report().await?);
+    }
+    Ok(ImportReport {
+        users: held.users,
+        invites: held.invites,
+        devices: held.devices,
+        namespaces,
+    })
 }
 
 /// The route for `method` and `path`, which starts with `/v1/` for every route there is.
@@ -129,6 +149,10 @@ pub fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (Method::Get, ["v1", "admin", "import", "report"]) => Route::AdminImportReport,
         (Method::Get, ["v1", "admin", "backups"]) => Route::AdminBackups,
         (Method::Post, ["v1", "admin", "backups"]) => Route::AdminBackup,
+        (Method::Post, ["v1", "admin", "backups", name, "check"]) => Route::AdminBackupCheck(name),
+        (Method::Post, ["v1", "admin", "backups", name, "restore"]) => {
+            Route::AdminBackupRestore(name)
+        }
         _ => Route::NotFound,
     }
 }
@@ -365,7 +389,9 @@ impl Front<'_> {
                     .await?;
                 no_content()
             }
-            Route::AdminImportAccounts => json(&accounts.import_accounts(self.json()?).await?),
+            Route::AdminImportAccounts => {
+                json(&accounts.import_accounts(self.json()?, false).await?)
+            }
             Route::AdminImportNamespace(ns) => {
                 let export: NamespaceExport = self.json()?;
                 if export.id != namespace_id(ns)? {
@@ -373,23 +399,11 @@ impl Front<'_> {
                 }
                 json(
                     &NamespaceStub::new(self.env, export.id)?
-                        .import(&export)
+                        .import(&export, false)
                         .await?,
                 )
             }
-            Route::AdminImportReport => {
-                let held = accounts.import_report().await?;
-                let mut namespaces = Vec::new();
-                for ns in held.namespaces {
-                    namespaces.push(NamespaceStub::new(self.env, ns)?.report().await?);
-                }
-                json(&ImportReport {
-                    users: held.users,
-                    invites: held.invites,
-                    devices: held.devices,
-                    namespaces,
-                })
-            }
+            Route::AdminImportReport => json(&import_report(self.env, &accounts).await?),
             Route::AdminBackups => {
                 let backups = backup::list(self.env, self.accounts)
                     .await?
@@ -406,6 +420,14 @@ impl Front<'_> {
                 let key = backup::configured_key(self.env)?.ok_or_else(backup::no_key)?;
                 let name = backup::take(self.env, self.accounts, &key, now).await?;
                 json(&AdminBackupResponse { name })
+            }
+            Route::AdminBackupCheck(name) => {
+                let key = backup::configured_key(self.env)?.ok_or_else(backup::no_key)?;
+                json(&backup::check_backup(self.env, self.accounts, &key, name).await?)
+            }
+            Route::AdminBackupRestore(name) => {
+                let key = backup::configured_key(self.env)?.ok_or_else(backup::no_key)?;
+                json(&backup::restore(self.env, self.accounts, &key, name).await?)
             }
             Route::NotFound => Err(ApiError::not_found()),
         }
@@ -627,6 +649,16 @@ mod tests {
             Route::AdminBackup
         );
         assert!(route(&Method::Post, "/v1/admin/backups").is_admin());
+        let restore = "/v1/admin/backups/20261001T030000Z/restore";
+        assert_eq!(
+            route(&Method::Post, restore),
+            Route::AdminBackupRestore("20261001T030000Z")
+        );
+        assert!(route(&Method::Post, restore).is_admin());
+        assert_eq!(
+            route(&Method::Post, "/v1/admin/backups/20261001T030000Z/check"),
+            Route::AdminBackupCheck("20261001T030000Z")
+        );
         for path in ["/", "/v1", "/v1/health/", "/ns/x/seq", "/v2/health"] {
             assert_eq!(route(&Method::Get, path), Route::NotFound, "{path}");
         }

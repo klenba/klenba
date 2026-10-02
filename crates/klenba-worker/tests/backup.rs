@@ -6,17 +6,20 @@ mod common;
 
 use std::sync::Arc;
 
-use common::OnWorker;
+use common::{Home, OnWorker};
 use klenba_api_conformance::{Account, Backend};
 use klenba_client::admin::Admin;
 use klenba_client::api::Client;
 use klenba_client::keystore::MemoryKeyStore;
 use klenba_client::prompt::ScriptedPrompt;
-use klenba_core::backup::format;
+use klenba_core::backup::{BackupKey, format, name};
 use klenba_core::metadata::EntryKind;
 use klenba_core::{EntryId, NameTag};
-use klenba_protocol::export::{AccountsImport, Export, NamespaceExport, NamespaceReport};
+use klenba_protocol::export::{
+    AccountsImport, BackupCheck, Export, ImportReport, NamespaceExport, NamespaceReport, Restored,
+};
 use klenba_protocol::{AdminBackupsResponse, ChunkRef, Op, OpResult};
+use klenba_server::testing::TestServer;
 use serde_json::Value;
 
 const HOUR: i64 = 60 * 60;
@@ -27,7 +30,7 @@ async fn bob_with_a_file(server: &OnWorker) -> Account {
 }
 
 /// `username`, with a file committed and then changed.
-async fn with_a_file(server: &OnWorker, username: &str) -> Account {
+async fn with_a_file<B: Backend>(server: &B, username: &str) -> Account {
     let account = server.signup(username, "pw").await;
     let (id, envelope) = account.encrypt_file(b"a file worth backing up").remove(0);
     let len = envelope.len() as u32;
@@ -258,4 +261,128 @@ async fn klenba_admin_backup_takes_one_at_once() {
         admin_client(&server).admin_backups().await.unwrap().len(),
         2
     );
+}
+
+/// When the planted backups were taken: 2027-01-15 08:00:00 UTC.
+const TAKEN_AT: i64 = 1_800_000_000;
+
+/// A home server with Bob and a file, its export sealed as a Worker backup with `key`,
+/// and planted among `server`'s backups. Answers the home server, Bob, the export and
+/// the backup's name.
+async fn plant_a_backup(server: &OnWorker, key: &BackupKey) -> (Home, Account, Export, String) {
+    let home = Home(TestServer::start().await);
+    let bob = with_a_file(&home, "bob").await;
+    let secret = *home.0.state.secret;
+    let export = klenba_server::admin::export(&home.0.state.store, &secret, TAKEN_AT)
+        .await
+        .unwrap();
+    let name = name::for_time(TAKEN_AT);
+    let json = serde_json::to_vec(&export).unwrap();
+    let sealed = format::seal(key, &name, format::WORKER, TAKEN_AT, &json);
+    plant(server, &backup_key(server, &name), sealed).await;
+    (home, bob, export, name)
+}
+
+/// Checks or restores the backup called `name`, through the admin route.
+async fn on_backup(server: &OnWorker, name: &str, what: &str) -> (u16, Value) {
+    let path = format!("/v1/admin/backups/{name}/{what}");
+    server
+        .admin(reqwest::Method::POST, &path, Value::Null)
+        .await
+}
+
+async fn report(server: &OnWorker) -> ImportReport {
+    admin_client(server).import_report().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_backup_is_checked_then_restored_into_an_empty_worker() {
+    let server = OnWorker::new().await;
+    let (_home, bob, export, name) = plant_a_backup(&server, &common::backup_key()).await;
+    let empty = report(&server).await;
+
+    let (status, check) = on_backup(&server, &name, "check").await;
+    assert_eq!(status, 200, "{check}");
+    let check: BackupCheck = serde_json::from_value(check).unwrap();
+    assert_eq!(check.taken_at, TAKEN_AT);
+    assert_eq!(check.holds, export.expected_report());
+    assert_eq!(check.refused, None, "this server is empty");
+    assert_eq!(report(&server).await, empty, "checking changes nothing");
+
+    let (status, restored) = on_backup(&server, &name, "restore").await;
+    assert_eq!(status, 200, "{restored}");
+    let restored: Restored = serde_json::from_value(restored).unwrap();
+    assert_eq!(restored.taken_at, TAKEN_AT);
+    assert_eq!(restored.backup, export.expected_report());
+    assert_eq!(
+        restored.server, restored.backup,
+        "the server reports what the backup holds"
+    );
+
+    // Bob's device, signed in before the backup, carries on, with the same feed.
+    let on_worker = Client::new(server.url())
+        .unwrap()
+        .with_token(&bob.session.device_token);
+    assert_eq!(on_worker.account().await.unwrap().username, "bob");
+    let ns = bob.namespace_id;
+    let feed = |c: Client| async move {
+        let changes = c.changes(ns, 0, None).await.unwrap();
+        serde_json::to_value(changes).unwrap()
+    };
+    assert_eq!(feed(on_worker).await, feed(bob.client.clone()).await);
+
+    // Run again, as after an interruption: everything is already there.
+    let (status, again) = on_backup(&server, &name, "restore").await;
+    assert_eq!(status, 200, "{again}");
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_restore_is_refused_over_other_data_or_with_another_key() {
+    // A server that already has a user.
+    let server = OnWorker::new().await;
+    server.signup("dora", "pw").await;
+    let (_home, _bob, _export, name) = plant_a_backup(&server, &common::backup_key()).await;
+    let before = report(&server).await;
+    let (status, refused) = on_backup(&server, &name, "restore").await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("already holds other accounts"),
+        "{refused}"
+    );
+    let (status, check) = on_backup(&server, &name, "check").await;
+    assert_eq!(status, 200, "{check}");
+    let check: BackupCheck = serde_json::from_value(check).unwrap();
+    assert!(
+        check
+            .refused
+            .unwrap()
+            .contains("already holds other accounts")
+    );
+    assert_eq!(report(&server).await, before, "nothing changed");
+
+    // A backup sealed with another key, on an empty server.
+    let empty = OnWorker::new().await;
+    let (_home, _bob, _export, name) = plant_a_backup(&empty, &BackupKey::random()).await;
+    let before = report(&empty).await;
+    for what in ["check", "restore"] {
+        let (status, refused) = on_backup(&empty, &name, what).await;
+        assert_eq!(status, 400, "{what}: {refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot be read with this backup key"),
+            "{what}: {refused}"
+        );
+    }
+    assert_eq!(report(&empty).await, before, "nothing changed");
+
+    // And one that is not there.
+    let (status, missing) = on_backup(&empty, "20200101T000000Z", "restore").await;
+    assert_eq!(status, 404, "{missing}");
 }

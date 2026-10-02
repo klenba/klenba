@@ -19,6 +19,8 @@ use klenba_api_conformance::Backend;
 use klenba_core::metadata::EntryKind;
 use klenba_core::{EntryId, NameTag, NamespaceId, UserId};
 use klenba_protocol::{ChunkRef, DeviceId, Op};
+use klenba_server::store::{AccountStore, AccountTx};
+use klenba_server::testing::TestServer;
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -387,5 +389,55 @@ impl Backend for OnWorker {
         let mut files = Vec::new();
         walk(&storage.join("do"), &mut files);
         Some(files)
+    }
+}
+
+// ---- The home server as a backend ---------------------------------------------------------
+
+/// The home server, as the shared suite drives it.
+pub struct Home(pub TestServer);
+
+impl Backend for Home {
+    fn url(&self) -> String {
+        self.0.url.clone()
+    }
+
+    async fn try_invite(&self, username: &str) -> Result<String, String> {
+        klenba_server::admin::invite(&self.0.state.store, username, self.0.clock.now())
+            .await
+            .map(|(code, _)| code)
+    }
+
+    async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) {
+        klenba_server::admin::set_quota(&self.0.state.store, username, quota_bytes)
+            .await
+            .unwrap();
+    }
+
+    async fn set_disabled(&self, username: &str, disabled: bool) {
+        klenba_server::admin::set_disabled(&self.0.state.store, username, disabled)
+            .await
+            .unwrap();
+    }
+
+    async fn advance_clock(&self, seconds: i64) {
+        self.0.clock.advance(seconds);
+    }
+
+    /// Not needed: these tests do not run the stored-secrets case.
+    fn stored_files(&self) -> Option<Vec<PathBuf>> {
+        None
+    }
+
+    async fn add_namespace(&self, namespace: NamespaceId, owner: UserId) {
+        let mut tx = self.0.state.store.write_accounts().await.unwrap();
+        tx.insert_namespace(namespace, owner).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn add_mount(&self, user: UserId, namespace: NamespaceId, path: &str) {
+        let mut tx = self.0.state.store.write_accounts().await.unwrap();
+        tx.insert_mount(user, namespace, path).await.unwrap();
+        tx.commit().await.unwrap();
     }
 }

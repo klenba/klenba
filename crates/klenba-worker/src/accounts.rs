@@ -115,9 +115,12 @@ pub enum AccountsCall {
         username: String,
         quota_bytes: Option<u64>,
     },
-    /// Loads a home server's accounts into an empty object (`crate::import`).
+    /// Loads a home server's accounts into an empty object (`crate::import`), or with
+    /// `dry_run` says whether it would.
     ImportAccounts {
         import: AccountsImport,
+        #[serde(default)]
+        dry_run: bool,
     },
     /// What the object holds, for an import's report: an [`AccountsReport`].
     ImportReport,
@@ -339,8 +342,8 @@ impl AccountsObject {
             } => {
                 run!(admin::set_quota(&s, &username, quota_bytes).await)
             }
-            AccountsCall::ImportAccounts { import } => {
-                run!(crate::import::import_accounts(s, import).await)
+            AccountsCall::ImportAccounts { import, dry_run } => {
+                run!(crate::import::import_accounts(s, import, dry_run).await)
             }
             AccountsCall::ImportReport => run!({
                 let rows = s.export_rows()?;

@@ -196,8 +196,14 @@ impl AccountsStub {
         .await
     }
 
-    pub async fn import_accounts(&self, import: AccountsImport) -> ApiResult<Imported> {
-        self.call(&AccountsCall::ImportAccounts { import }).await
+    /// Imports the accounts, or with `dry_run` says whether it would.
+    pub async fn import_accounts(
+        &self,
+        import: AccountsImport,
+        dry_run: bool,
+    ) -> ApiResult<Imported> {
+        self.call(&AccountsCall::ImportAccounts { import, dry_run })
+            .await
     }
 
     pub async fn import_report(&self) -> ApiResult<AccountsReport> {
@@ -300,8 +306,10 @@ impl NamespaceStub {
         self.get("seq").await
     }
 
-    pub async fn import(&self, export: &NamespaceExport) -> ApiResult<Imported> {
-        self.post("import", export).await
+    /// Imports the namespace's rows, or with `dry_run` says whether it would.
+    pub async fn import(&self, export: &NamespaceExport, dry_run: bool) -> ApiResult<Imported> {
+        let call = if dry_run { "import_dry_run" } else { "import" };
+        self.post(call, export).await
     }
 
     pub async fn report(&self) -> ApiResult<NamespaceReport> {

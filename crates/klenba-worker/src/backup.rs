@@ -8,7 +8,7 @@
 
 use klenba_core::backup::{self, BackupKey, format, name};
 use klenba_protocol::ErrorCode;
-use klenba_protocol::export::{AccountsImport, EXPORT_VERSION, Export};
+use klenba_protocol::export::{AccountsImport, BackupCheck, EXPORT_VERSION, Export, Restored};
 use klenba_rules::error::{ApiError, ApiResult};
 use worker::{Env, console_warn};
 use zeroize::Zeroizing;
@@ -180,6 +180,99 @@ pub async fn hourly(env: &Env, accounts: &str, now: i64) -> ApiResult<Option<Str
         (Check::Due, Some(key)) => take(env, accounts, &key, now).await.map(Some),
         _ => Ok(None),
     }
+}
+
+/// The backup called `name` among the Accounts object's, opened with `key`: refused,
+/// changing nothing, when there is none, or it cannot be read with this key, or was
+/// altered or renamed.
+pub async fn open(env: &Env, accounts: &str, key: &BackupKey, name: &str) -> ApiResult<Export> {
+    let missing = || ApiError::new(ErrorCode::NotFound, format!("there is no backup {name}"));
+    if name::time_of(name).is_none() {
+        return Err(missing());
+    }
+    let objects = Objects::new(env).map_err(internal)?;
+    let Some(sealed) = objects
+        .get(&object_key(&prefix(accounts), name))
+        .await
+        .map_err(internal)?
+    else {
+        return Err(missing());
+    };
+    let opened = format::open(key, name, format::WORKER, &sealed)
+        .map_err(|e| ApiError::malformed(format!("backup {name} was refused: {e}")))?;
+    let export: Export = serde_json::from_slice(&opened.contents).map_err(|e| {
+        ApiError::malformed(format!("backup {name} does not hold a whole export: {e}"))
+    })?;
+    if export.version != EXPORT_VERSION {
+        return Err(ApiError::malformed(format!(
+            "backup {name} holds an export of version {}, and this Worker reads {EXPORT_VERSION}",
+            export.version
+        )));
+    }
+    Ok(export)
+}
+
+/// Asks the Accounts object, and each namespace in `export`, what importing it would do,
+/// writing nothing: the first refusal, if any.
+async fn dry_run(env: &Env, accounts: &AccountsStub, export: &Export) -> ApiResult<()> {
+    let import = AccountsImport {
+        secret: export.secret,
+        accounts: export.accounts.clone(),
+    };
+    accounts.import_accounts(import, true).await?;
+    for ns in &export.namespaces {
+        NamespaceStub::new(env, ns.id)?.import(ns, true).await?;
+    }
+    Ok(())
+}
+
+/// Opens the backup called `name` and says what it holds, and whether this server would
+/// take it, changing nothing.
+pub async fn check_backup(
+    env: &Env,
+    accounts: &str,
+    key: &BackupKey,
+    name: &str,
+) -> ApiResult<BackupCheck> {
+    let export = open(env, accounts, key, name).await?;
+    let stub = AccountsStub::new(env, accounts)?;
+    let refused = match dry_run(env, &stub, &export).await {
+        Ok(()) => None,
+        Err(e) if e.code == ErrorCode::Malformed => Some(e.message),
+        Err(e) => return Err(e),
+    };
+    Ok(BackupCheck {
+        taken_at: export.exported_at,
+        holds: export.expected_report(),
+        refused,
+    })
+}
+
+/// Restores the backup called `name` into this server, by the move's import: first every
+/// object is asked, and any refusal refuses the restore before anything is written; then
+/// the accounts, then each namespace. Answers the backup's report and the server's.
+pub async fn restore(
+    env: &Env,
+    accounts: &str,
+    key: &BackupKey,
+    name: &str,
+) -> ApiResult<Restored> {
+    let export = open(env, accounts, key, name).await?;
+    let stub = AccountsStub::new(env, accounts)?;
+    dry_run(env, &stub, &export).await?;
+    let import = AccountsImport {
+        secret: export.secret,
+        accounts: export.accounts.clone(),
+    };
+    stub.import_accounts(import, false).await?;
+    for ns in &export.namespaces {
+        NamespaceStub::new(env, ns.id)?.import(ns, false).await?;
+    }
+    Ok(Restored {
+        taken_at: export.exported_at,
+        backup: export.expected_report(),
+        server: crate::front::import_report(env, &stub).await?,
+    })
 }
 
 #[cfg(test)]

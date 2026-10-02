@@ -1,7 +1,9 @@
-//! Moving a home server's data in, from `klenba-server admin export` (design D3). Each
-//! object is imported into only when it is empty, skipped when it already holds exactly
-//! the file's rows, and refused otherwise, so an import that stopped halfway can simply
-//! be run again. Each runs as one call, so it is whole or absent.
+//! Moving a home server's data in, from `klenba-server admin export` (design D3), and
+//! restoring a backup, which holds the same export. Each object is imported into only
+//! when it is empty, skipped when it already holds exactly the file's rows, and refused
+//! otherwise, so an import that stopped halfway can simply be run again. Each runs as
+//! one call, so it is whole or absent. A dry run says which it would be, writing
+//! nothing, so a restore can ask every object before it writes to any.
 //!
 //! The rows go in through the Worker's own stores, and the report reads them back.
 
@@ -27,8 +29,13 @@ fn no_accounts(accounts: &AccountsExport) -> bool {
         && accounts.mounts.is_empty()
 }
 
-/// Writes the accounts, and the server secret, into the Accounts object.
-pub async fn import_accounts(store: DoAccountStore, import: AccountsImport) -> ApiResult<Imported> {
+/// Writes the accounts, and the server secret, into the Accounts object, or with
+/// `dry_run` says whether it would.
+pub async fn import_accounts(
+    store: DoAccountStore,
+    import: AccountsImport,
+    dry_run: bool,
+) -> ApiResult<Imported> {
     let current = store.export_rows()?;
     if current == import.accounts && store.secret()? == import.secret {
         return Ok(Imported::AlreadyThere);
@@ -37,6 +44,9 @@ pub async fn import_accounts(store: DoAccountStore, import: AccountsImport) -> A
         return Err(ApiError::malformed(
             "the Worker already holds other accounts: import only into an empty one",
         ));
+    }
+    if dry_run {
+        return Ok(Imported::Imported);
     }
     let accounts = import.accounts;
     let mut tx = store.write_accounts().await?;
@@ -88,10 +98,8 @@ pub async fn import_accounts(store: DoAccountStore, import: AccountsImport) -> A
     Ok(Imported::Imported)
 }
 
-/// Writes one namespace's rows into its object.
-pub async fn import_namespace(store: DoStore, export: NamespaceExport) -> ApiResult<Imported> {
-    let mut tx = store.write_namespace(export.id).await?;
-    let current = tx.export_rows(export.id)?;
+/// What importing `export` over `current` would do.
+fn namespace_decision(current: &NamespaceExport, export: &NamespaceExport) -> ApiResult<Imported> {
     if current == export {
         return Ok(Imported::AlreadyThere);
     }
@@ -104,6 +112,27 @@ pub async fn import_namespace(store: DoStore, export: NamespaceExport) -> ApiRes
             "namespace {} already holds other data: import only into an empty one",
             export.id
         )));
+    }
+    Ok(Imported::Imported)
+}
+
+/// Writes one namespace's rows into its object, or with `dry_run` says whether it would.
+pub async fn import_namespace(
+    store: DoStore,
+    export: NamespaceExport,
+    dry_run: bool,
+) -> ApiResult<Imported> {
+    if dry_run {
+        let current = store
+            .read_namespace(export.id)
+            .await?
+            .export_rows(export.id)?;
+        return namespace_decision(&current, &export);
+    }
+    let mut tx = store.write_namespace(export.id).await?;
+    let current = tx.export_rows(export.id)?;
+    if namespace_decision(&current, &export)? == Imported::AlreadyThere {
+        return Ok(Imported::AlreadyThere);
     }
     for c in &export.chunks {
         let name = BlobName::from_db(c.blob_name.clone());
