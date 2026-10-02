@@ -3,6 +3,7 @@
 //! the namespace where the bytes are. Bytes are stored and read here, outside every lock,
 //! under names no other write uses; the namespace decides which chunks exist.
 
+use bytes::Bytes;
 use klenba_core::envelope;
 use klenba_core::{ChunkId, NamespaceId};
 use klenba_protocol::ErrorCode;
@@ -20,7 +21,7 @@ pub async fn upload(
     state: &AppState,
     namespace: NamespaceId,
     id: ChunkId,
-    body: Vec<u8>,
+    body: Bytes,
     now: i64,
 ) -> ApiResult<()> {
     if body.len() > MAX_CHUNK_BODY {
@@ -33,15 +34,15 @@ pub async fn upload(
         return Ok(()); // Write-once: already stored.
     }
 
-    // The slow part, with no lock held: the name is this write's alone.
     let size = body.len() as u64;
-    let name = state.blobs.put(namespace, id, body).await?;
-
-    let recorded = async {
-        let quota = quota_for(state, namespace).await?;
-        ns.record_chunk(id, size, &name, now, quota).await
+    let quota = quota_for(state, namespace).await?;
+    if ns.would_exceed(size, quota).await? {
+        return Err(over_quota());
     }
-    .await;
+
+    // The slow part, with no lock held: the name is this write's alone.
+    let name = state.blobs.put(namespace, id, body).await?;
+    let recorded = ns.record_chunk(id, size, &name, now, quota).await;
     match recorded {
         Ok(RecordOutcome::Recorded) => Ok(()),
         Ok(RecordOutcome::AlreadyStored) => {
@@ -51,16 +52,20 @@ pub async fn upload(
         }
         Ok(RecordOutcome::OverQuota) => {
             discard(&state.blobs, namespace, id, &name).await;
-            Err(ApiError::new(
-                ErrorCode::OverQuota,
-                "this upload would exceed the storage quota",
-            ))
+            Err(over_quota())
         }
         Err(e) => {
             discard(&state.blobs, namespace, id, &name).await;
             Err(e)
         }
     }
+}
+
+fn over_quota() -> ApiError {
+    ApiError::new(
+        ErrorCode::OverQuota,
+        "this upload would exceed the storage quota",
+    )
 }
 
 /// The quota an upload to `namespace` counts against: its owner's, with the usage of the
@@ -181,7 +186,7 @@ mod tests {
 
     impl World {
         async fn upload(&self, n: u8) -> ApiResult<()> {
-            upload(&self.state, self.ns, chunk(n), body(n), now()).await
+            upload(&self.state, self.ns, chunk(n), body(n).into(), now()).await
         }
 
         async fn download(&self, n: u8) -> ApiResult<Vec<u8>> {
@@ -283,7 +288,12 @@ mod tests {
     async fn leftovers_are_swept_and_recorded_bytes_never(w: World) {
         // A recorded chunk, and bytes an interrupted upload stored but never recorded.
         w.upload(6).await.unwrap();
-        let leftover = w.state.blobs.put(w.ns, chunk(7), body(7)).await.unwrap();
+        let leftover = w
+            .state
+            .blobs
+            .put(w.ns, chunk(7), body(7).into())
+            .await
+            .unwrap();
         assert_eq!(sweep(&w.state, now()).await.unwrap(), 0, "too young");
         assert_eq!(w.stored().await, vec![chunk(6), chunk(7)]);
         let later = now() + LEFTOVER_AGE_SECS + 60;
@@ -313,9 +323,13 @@ mod tests {
         let state = AppState::for_tests(store, blobs);
         for ns in [a, b] {
             // One chunk committed, one never, and bytes an interrupted upload left.
-            upload(&state, ns, chunk(1), body(1), now()).await.unwrap();
-            upload(&state, ns, chunk(2), body(2), now()).await.unwrap();
-            state.blobs.put(ns, chunk(3), body(3)).await.unwrap();
+            upload(&state, ns, chunk(1), body(1).into(), now())
+                .await
+                .unwrap();
+            upload(&state, ns, chunk(2), body(2).into(), now())
+                .await
+                .unwrap();
+            state.blobs.put(ns, chunk(3), body(3).into()).await.unwrap();
             let op = Op::Create {
                 entry_id: EntryId::random(),
                 parent_id: EntryId::ROOT,
@@ -358,6 +372,19 @@ mod tests {
             );
             assert_eq!(download(&state, ns, chunk(1)).await.unwrap(), body(1));
         }
+    }
+
+    /// The quota is checked before the bytes are stored: an upload over it never reaches
+    /// the bucket, so with the bucket gone it is still answered as over quota.
+    #[tokio::test]
+    async fn an_upload_over_quota_never_reaches_the_bucket() {
+        let mut w = world(true).await;
+        crate::admin::set_quota(&w.state.store, &w.username, Some(5))
+            .await
+            .unwrap();
+        w.bucket.as_mut().unwrap().stop();
+        let err = w.upload(4).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::OverQuota);
     }
 
     #[tokio::test]

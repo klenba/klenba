@@ -30,7 +30,10 @@ pub(crate) async fn run<B: BlobStore>(store: B) {
 
 async fn round_trip<B: BlobStore>(store: &B) {
     let (ns, id) = ids(1);
-    let name = store.put(ns, id, b"envelope".to_vec()).await.unwrap();
+    let name = store
+        .put(ns, id, b"envelope".to_vec().into())
+        .await
+        .unwrap();
     assert!(matches!(name, BlobName::Suffix(_)), "new writes are named");
     assert_eq!(
         store.get(ns, id, &name).await.unwrap(),
@@ -44,8 +47,8 @@ async fn round_trip<B: BlobStore>(store: &B) {
 
 async fn names_are_unique<B: BlobStore>(store: &B) {
     let (ns, id) = ids(2);
-    let first = store.put(ns, id, b"one".to_vec()).await.unwrap();
-    let second = store.put(ns, id, b"two".to_vec()).await.unwrap();
+    let first = store.put(ns, id, b"one".to_vec().into()).await.unwrap();
+    let second = store.put(ns, id, b"two".to_vec().into()).await.unwrap();
     assert_ne!(first, second, "two writes of one chunk never share a name");
     store.delete(ns, id, &first).await.unwrap();
     assert_eq!(
@@ -71,9 +74,9 @@ async fn listing<B: BlobStore>(store: &B) {
         "nothing stored there yet"
     );
     let before = now();
-    let a_name = store.put(a_ns, a, vec![4; 100]).await.unwrap();
-    let b_name = store.put(b_ns, b, vec![5; 100]).await.unwrap();
-    let a_other = store.put(a_ns, b, vec![6; 100]).await.unwrap();
+    let a_name = store.put(a_ns, a, vec![4; 100].into()).await.unwrap();
+    let b_name = store.put(b_ns, b, vec![5; 100].into()).await.unwrap();
+    let a_other = store.put(a_ns, b, vec![6; 100].into()).await.unwrap();
     let after = now();
     // Each namespace's bytes are listed apart.
     let mut listed = store.list(a_ns).await.unwrap();

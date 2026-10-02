@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use klenba_core::{ChunkId, NamespaceId};
 
 use crate::blob::{BlobName, BlobStore, StoredBlob};
@@ -37,17 +38,12 @@ pub fn now() -> i64 {
 }
 
 impl BlobStore for MemoryBlobs {
-    async fn put(
-        &self,
-        namespace: NamespaceId,
-        id: ChunkId,
-        bytes: Vec<u8>,
-    ) -> io::Result<BlobName> {
+    async fn put(&self, namespace: NamespaceId, id: ChunkId, bytes: Bytes) -> io::Result<BlobName> {
         let name = BlobName::random()?;
         self.stored
             .lock()
             .expect("not poisoned")
-            .insert((namespace, id, name.clone()), (bytes, now()));
+            .insert((namespace, id, name.clone()), (bytes.to_vec(), now()));
         Ok(name)
     }
 

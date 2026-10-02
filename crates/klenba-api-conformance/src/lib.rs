@@ -231,6 +231,7 @@ macro_rules! api_conformance {
         $crate::__api_cases!(sync, $make, [$(#[$attr])*];
             revisions_come_in_pages_of_a_thousand,
             commit_limits,
+            feed_queries_are_checked,
             every_revision_over_http,
             commit_and_pull_over_http,
             wait_returns_at_once_when_already_behind,

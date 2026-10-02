@@ -3,6 +3,7 @@
 
 use std::io;
 
+use bytes::Bytes;
 use klenba_core::{ChunkId, NamespaceId};
 
 pub use klenba_rules::blob::{BlobName, BlobStore, StoredBlob};
@@ -37,12 +38,7 @@ impl Blobs {
 }
 
 impl BlobStore for Blobs {
-    async fn put(
-        &self,
-        namespace: NamespaceId,
-        id: ChunkId,
-        bytes: Vec<u8>,
-    ) -> io::Result<BlobName> {
+    async fn put(&self, namespace: NamespaceId, id: ChunkId, bytes: Bytes) -> io::Result<BlobName> {
         match self {
             Blobs::Disk(s) => s.put(namespace, id, bytes).await,
             Blobs::S3(s) => s.put(namespace, id, bytes).await,

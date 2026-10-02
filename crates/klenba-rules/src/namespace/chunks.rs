@@ -29,6 +29,16 @@ pub struct QuotaLimit {
     pub used_elsewhere: u64,
 }
 
+impl QuotaLimit {
+    /// Whether `size` more bytes, on top of the namespace's `usage`, go above the quota.
+    pub fn exceeded_by(&self, usage: u64, size: u64) -> bool {
+        usage
+            .saturating_add(self.used_elsewhere)
+            .saturating_add(size)
+            > self.quota
+    }
+}
+
 /// What recording an uploaded chunk did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordOutcome {
@@ -72,6 +82,17 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
             .await?)
     }
 
+    /// Whether an upload of `size` bytes would go above `quota`: asked before its bytes
+    /// are stored, so an upload over quota stores nothing. Recording asks again, as usage
+    /// may grow meanwhile.
+    pub async fn would_exceed(&self, size: u64, quota: Option<QuotaLimit>) -> ApiResult<bool> {
+        let Some(limit) = quota else {
+            return Ok(false);
+        };
+        let usage = self.store.read_namespace(self.id).await?.usage().await?;
+        Ok(limit.exceeded_by(usage, size))
+    }
+
     /// Records a chunk whose bytes are stored under `name`, `size` bytes long, unless it
     /// is already recorded or would take usage above `quota`.
     pub async fn record_chunk(
@@ -87,12 +108,7 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
             return Ok(RecordOutcome::AlreadyStored);
         }
         if let Some(limit) = quota
-            && tx
-                .usage()
-                .await?
-                .saturating_add(limit.used_elsewhere)
-                .saturating_add(size)
-                > limit.quota
+            && limit.exceeded_by(tx.usage().await?, size)
         {
             return Ok(RecordOutcome::OverQuota);
         }

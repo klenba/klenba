@@ -19,7 +19,7 @@ pub use chunks::{LEFTOVER_AGE_SECS, QuotaLimit, RecordOutcome, UNCOMMITTED_TTL_S
 pub use commit::entry_state;
 
 use crate::blob::BlobStore;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::notify::Notifier;
 use crate::store::{NamespaceStore, NamespaceTx};
 
@@ -48,6 +48,7 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
 
     /// The current state of every entry changed after `since`, in sequence order.
     pub async fn changes(&self, since: u64, limit: Option<u32>) -> ApiResult<ChangesResponse> {
+        check_since(since)?;
         let limit = page_limit(limit);
         let mut tx = self.store.read_namespace(self.id).await?;
         // One extra row tells us whether another page is waiting.
@@ -70,6 +71,7 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
 
     /// Every revision saved after `since`, in sequence order.
     pub async fn revisions(&self, since: u64, limit: Option<u32>) -> ApiResult<RevisionsResponse> {
+        check_since(since)?;
         let limit = page_limit(limit);
         let mut tx = self.store.read_namespace(self.id).await?;
         // One extra row tells us whether another page is waiting.
@@ -116,6 +118,14 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.notifier.subscribe(self.id)
     }
+}
+
+/// A feed's cursor: a sequence value, which a database keeps as a signed 64-bit integer.
+fn check_since(since: u64) -> ApiResult<()> {
+    if since > i64::MAX as u64 {
+        return Err(ApiError::malformed("since is out of range"));
+    }
+    Ok(())
 }
 
 fn page_limit(asked: Option<u32>) -> u32 {

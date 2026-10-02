@@ -1996,6 +1996,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "bytes",
  "getrandom 0.4.3",
  "hmac",
  "js-sys",
@@ -2013,6 +2014,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "bytes",
  "clap",
  "getrandom 0.4.3",
  "klenba-api-conformance",
@@ -2040,6 +2042,7 @@ dependencies = [
 name = "klenba-worker"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "console_error_panic_hook",
  "futures",
  "getrandom 0.4.3",

@@ -1,7 +1,7 @@
 //! Chunk and sync endpoints.
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use klenba_core::{ChunkId, NamespaceId};
@@ -9,7 +9,7 @@ use klenba_protocol::*;
 use serde::Deserialize;
 
 use super::accounts::AuthDevice;
-use super::{ApiBytes, ApiJson, AppState};
+use super::{ApiBytes, ApiJson, ApiQuery, AppState};
 use crate::error::{ApiError, ApiResult};
 use crate::{chunks, sync};
 
@@ -46,7 +46,7 @@ pub async fn upload(
     ApiBytes(body): ApiBytes,
 ) -> ApiResult<StatusCode> {
     let ns = mounted(&auth, &ns)?;
-    chunks::upload(&state, ns, chunk(&id)?, body.to_vec(), state.clock.now()).await?;
+    chunks::upload(&state, ns, chunk(&id)?, body, state.clock.now()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -71,7 +71,7 @@ pub async fn changes(
     State(state): State<AppState>,
     auth: AuthDevice,
     Path(ns): Path<String>,
-    Query(query): Query<ChangesQuery>,
+    ApiQuery(query): ApiQuery<ChangesQuery>,
 ) -> ApiResult<Json<ChangesResponse>> {
     let ns = mounted(&auth, &ns)?;
     state
@@ -85,7 +85,7 @@ pub async fn revisions(
     State(state): State<AppState>,
     auth: AuthDevice,
     Path(ns): Path<String>,
-    Query(query): Query<ChangesQuery>,
+    ApiQuery(query): ApiQuery<ChangesQuery>,
 ) -> ApiResult<Json<RevisionsResponse>> {
     let ns = mounted(&auth, &ns)?;
     state

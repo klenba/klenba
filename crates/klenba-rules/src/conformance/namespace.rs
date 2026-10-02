@@ -964,7 +964,7 @@ pub async fn cleanup_of_uncommitted_chunks<S: FreshNamespace>(store: S) {
     let committed = ChunkId::from_bytes([2; 32]);
     let mut names = Vec::new();
     for (n, chunk) in [(1, abandoned), (2, committed)] {
-        let name = blobs.put(f.ns, chunk, vec![n; 10]).await.unwrap();
+        let name = blobs.put(f.ns, chunk, vec![n; 10].into()).await.unwrap();
         f.store_chunk_named(chunk, 10, 0, &name).await;
         names.push(name);
     }
@@ -1018,7 +1018,7 @@ pub async fn cleanup_racing_a_commit<S: FreshNamespace>(store: S) {
     let blobs = &f.blobs;
     for n in 1..=30u8 {
         let chunk = ChunkId::from_bytes([n; 32]);
-        let name = blobs.put(f.ns, chunk, vec![n; 10]).await.unwrap();
+        let name = blobs.put(f.ns, chunk, vec![n; 10].into()).await.unwrap();
         f.store_chunk_named(chunk, 10, 0, &name).await;
         ok(&f.one(file(n, EntryId::ROOT, n)).await);
 
@@ -1065,11 +1065,23 @@ pub async fn sweeping_leftovers<S: FreshNamespace>(store: S) {
     let now = super::now();
     let elsewhere = NamespaceId::from_bytes([0xee; 16]);
     let (recorded, leftover) = (ChunkId::from_bytes([1; 32]), ChunkId::from_bytes([2; 32]));
-    let kept = f.blobs.put(f.ns, recorded, vec![1; 10]).await.unwrap();
+    let kept = f
+        .blobs
+        .put(f.ns, recorded, vec![1; 10].into())
+        .await
+        .unwrap();
     f.store_chunk_named(recorded, 10, now, &kept).await;
     // An upload interrupted after storing its bytes, and one in another namespace.
-    let left = f.blobs.put(f.ns, leftover, vec![2; 10]).await.unwrap();
-    let theirs = f.blobs.put(elsewhere, leftover, vec![3; 10]).await.unwrap();
+    let left = f
+        .blobs
+        .put(f.ns, leftover, vec![2; 10].into())
+        .await
+        .unwrap();
+    let theirs = f
+        .blobs
+        .put(elsewhere, leftover, vec![3; 10].into())
+        .await
+        .unwrap();
 
     assert_eq!(f.namespace.sweep(now).await.unwrap(), 0, "too young");
     let later = now + LEFTOVER_AGE_SECS + 60;

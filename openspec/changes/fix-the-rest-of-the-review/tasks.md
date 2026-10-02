@@ -33,9 +33,9 @@
 
 ## 3. Home server
 
-- [ ] 3.1 Reqwest errors without URLs in `blob/s3.rs`. Verify a test that a failed request's error holds no `X-Amz-Signature`, and fix the "Connection refused" assertion.
-- [ ] 3.2 Query errors and `since` out of range answer a JSON 400. Verify tests for both, and for repeated `X-Forwarded-For` headers.
-- [ ] 3.3 Uploads:
+- [x] 3.1 Reqwest errors without URLs in `blob/s3.rs`. Verify a test that a failed request's error holds no `X-Amz-Signature`, and fix the "Connection refused" assertion.
+- [x] 3.2 Query errors and `since` out of range answer a JSON 400. Verify tests for both, and for repeated `X-Forwarded-For` headers.
+- [x] 3.3 Uploads:
   - checked against the quota before they are stored;
   - `BlobStore::put` takes `Bytes`;
   - backups use a unique temporary file, and copy and seal in `spawn_blocking`.

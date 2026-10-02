@@ -135,7 +135,7 @@ pub(crate) async fn move_until(
                 .get(ns, id, &name)
                 .await?
                 .ok_or(MoveError::Missing(ns, id))?;
-            s3.put_as(ns, id, &moved, bytes).await?;
+            s3.put_as(ns, id, &moved, bytes.into()).await?;
             if s3.size_of(ns, id, &moved).await? != Some(size) {
                 return Err(MoveError::Unchecked(ns, id));
             }
@@ -187,7 +187,9 @@ mod tests {
         let (_, ns) = user_with_namespace(&data.store, 1).await;
         let state = AppState::for_tests(data.store.clone(), data.blobs.clone());
         for n in 1..count {
-            upload(&state, ns, chunk(n), body(n), 0).await.unwrap();
+            upload(&state, ns, chunk(n), body(n).into(), 0)
+                .await
+                .unwrap();
         }
         // One from before names: its file at the old path, its row with no name.
         let old = dir

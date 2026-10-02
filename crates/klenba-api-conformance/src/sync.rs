@@ -126,6 +126,39 @@ pub async fn commit_limits<B: Backend>(server: B) {
     );
 }
 
+/// A feed's query that does not parse, or a `since` past any sequence value, is a JSON
+/// 400 `malformed`, as every other bad request is.
+pub async fn feed_queries_are_checked<B: Backend>(server: B) {
+    let bob = server.signup("bob", "pw").await;
+    let ns = bob.namespace_id;
+    for feed in ["changes", "revisions"] {
+        for query in [
+            "since=abc",
+            "since=-1",
+            "limit=many",
+            "since=18446744073709551616",
+            "since=9223372036854775808",
+            "since=18446744073709551615",
+        ] {
+            let response = reqwest::Client::new()
+                .get(format!(
+                    "{}/v1/namespaces/{ns}/{feed}?{query}",
+                    server.url()
+                ))
+                .bearer_auth(&bob.session.device_token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 400, "{feed}?{query}");
+            let body: ErrorBody = response.json().await.unwrap();
+            assert_eq!(body.error, ErrorCode::Malformed, "{feed}?{query}");
+        }
+        // The largest a database keeps is still a cursor: past everything, so empty.
+        let page = bob.client.changes(ns, i64::MAX as u64, None).await.unwrap();
+        assert!(page.entries.is_empty() && !page.more);
+    }
+}
+
 pub async fn every_revision_over_http<B: Backend>(server: B) {
     let bob = server.signup("bob", "pw").await;
     let ns = bob.namespace_id;

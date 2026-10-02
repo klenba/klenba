@@ -6,6 +6,7 @@
 
 use std::io;
 
+use bytes::Bytes;
 use klenba_core::{ChunkId, NamespaceId};
 use klenba_rules::blob::{BlobName, StoredBlob, bucket_key, bucket_prefix, parse_bucket_key};
 use worker::js_sys::{Reflect, Uint8Array};
@@ -205,7 +206,7 @@ fn refused<T>() -> io::Result<T> {
 }
 
 impl klenba_rules::blob::BlobStore for NoBytes {
-    async fn put(&self, _: NamespaceId, _: ChunkId, _: Vec<u8>) -> io::Result<BlobName> {
+    async fn put(&self, _: NamespaceId, _: ChunkId, _: Bytes) -> io::Result<BlobName> {
         refused()
     }
 

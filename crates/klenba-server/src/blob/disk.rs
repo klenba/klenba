@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use bytes::Bytes;
 use klenba_core::{ChunkId, NamespaceId};
 
 use super::{BlobName, BlobStore, StoredBlob};
@@ -68,12 +69,7 @@ fn subdirectories(dir: &Path) -> io::Result<Vec<std::fs::DirEntry>> {
 }
 
 impl BlobStore for DiskBlobStore {
-    async fn put(
-        &self,
-        namespace: NamespaceId,
-        id: ChunkId,
-        bytes: Vec<u8>,
-    ) -> io::Result<BlobName> {
+    async fn put(&self, namespace: NamespaceId, id: ChunkId, bytes: Bytes) -> io::Result<BlobName> {
         let name = BlobName::random()?;
         let (temp_dir, target) = (self.temp_dir(), self.path(namespace, id, &name));
         blocking(move || {
@@ -191,7 +187,7 @@ mod tests {
             NamespaceId::from_bytes([1; 16]),
             ChunkId::from_bytes([0xab; 32]),
         );
-        let name = s.put(ns, id, b"envelope".to_vec()).await.unwrap();
+        let name = s.put(ns, id, b"envelope".to_vec().into()).await.unwrap();
         let BlobName::Suffix(suffix) = &name else {
             panic!("new names have a suffix")
         };

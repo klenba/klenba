@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 axum = { version = "0.8", optional = true }
 base64 = "0.23"
+# A chunk's bytes, shared rather than copied on their way to a blob store.
+bytes = "1"
 getrandom = "0.4"
 hmac = "0.13"
 klenba-core.workspace = true

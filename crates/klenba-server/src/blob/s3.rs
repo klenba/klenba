@@ -6,6 +6,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use klenba_core::{ChunkId, NamespaceId};
 use rusty_s3::actions::ListObjectsV2;
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
@@ -81,7 +82,7 @@ impl S3BlobStore {
         namespace: NamespaceId,
         id: ChunkId,
         name: &BlobName,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> io::Result<()> {
         self.put_key(&Self::key(namespace, id, name), bytes).await
     }
@@ -132,7 +133,8 @@ impl S3BlobStore {
                     let body = response.text().await.unwrap_or_default();
                     format!("{status}: {}", body.trim())
                 }
-                Err(e) => with_causes(&e),
+                // Without the URL: a presigned one carries its signature.
+                Err(e) => with_causes(&e.without_url()),
             };
             if attempt == RETRIES {
                 return Err(failed(what, passing));
@@ -153,8 +155,7 @@ struct Listed {
 
 impl S3BlobStore {
     /// Stores `bytes` under `key`, replacing an object there.
-    async fn put_key(&self, key: &str, bytes: Vec<u8>) -> io::Result<()> {
-        let bytes = axum::body::Bytes::from(bytes);
+    async fn put_key(&self, key: &str, bytes: Bytes) -> io::Result<()> {
         let url = || {
             self.inner
                 .bucket
@@ -182,7 +183,10 @@ impl S3BlobStore {
         match response.status().as_u16() {
             404 => Ok(None),
             s if (200..300).contains(&s) => {
-                let bytes = response.bytes().await.map_err(|e| failed("download", e))?;
+                let bytes = response
+                    .bytes()
+                    .await
+                    .map_err(|e| failed("download", e.without_url()))?;
                 Ok(Some(bytes.to_vec()))
             }
             _ => Err(unexpected("download", response).await),
@@ -227,7 +231,10 @@ impl S3BlobStore {
             if !response.status().is_success() {
                 return Err(unexpected("listing", response).await);
             }
-            let text = response.text().await.map_err(|e| failed("listing", e))?;
+            let text = response
+                .text()
+                .await
+                .map_err(|e| failed("listing", e.without_url()))?;
             let page = ListObjectsV2::parse_response(&text).map_err(|e| failed("listing", e))?;
             found.extend(page.contents.into_iter().map(|o| Listed {
                 key: o.key,
@@ -245,7 +252,8 @@ impl S3BlobStore {
 
     /// Stores `bytes` as the backup file `file`, replacing one there.
     pub async fn put_backup(&self, file: &str, bytes: Vec<u8>) -> io::Result<()> {
-        self.put_key(&format!("{BACKUPS}{file}"), bytes).await
+        self.put_key(&format!("{BACKUPS}{file}"), bytes.into())
+            .await
     }
 
     /// The backup file `file`, or none when there is none.
@@ -277,12 +285,7 @@ async fn unexpected(what: &str, response: reqwest::Response) -> io::Error {
 }
 
 impl BlobStore for S3BlobStore {
-    async fn put(
-        &self,
-        namespace: NamespaceId,
-        id: ChunkId,
-        bytes: Vec<u8>,
-    ) -> io::Result<BlobName> {
+    async fn put(&self, namespace: NamespaceId, id: ChunkId, bytes: Bytes) -> io::Result<BlobName> {
         let name = BlobName::random()?;
         self.put_as(namespace, id, &name, bytes).await?;
         Ok(name)
@@ -376,7 +379,7 @@ mod tests {
         let store = S3BlobStore::new(&bucket.settings()).unwrap();
         let ns = NamespaceId::from_bytes([3; 16]);
         let chunk = store
-            .put(ns, ChunkId::from_bytes([3; 32]), vec![3])
+            .put(ns, ChunkId::from_bytes([3; 32]), vec![3].into())
             .await
             .unwrap();
         assert!(store.list_backups().await.unwrap().is_empty());
@@ -429,7 +432,7 @@ mod tests {
             let mut id = [0u8; 32];
             id[..2].copy_from_slice(&n.to_be_bytes());
             store
-                .put(ns, ChunkId::from_bytes(id), vec![1])
+                .put(ns, ChunkId::from_bytes(id), vec![1].into())
                 .await
                 .unwrap();
         }
@@ -445,15 +448,20 @@ mod tests {
             NamespaceId::from_bytes([8; 16]),
             ChunkId::from_bytes([8; 32]),
         );
-        let err = store.put(ns, id, vec![1]).await.unwrap_err();
+        let err = store.put(ns, id, vec![1].into()).await.unwrap_err();
         assert!(
             err.to_string().contains("the bucket upload failed"),
             "{err}"
         );
+        let text = err.to_string();
         assert!(
-            err.to_string().contains("Connection refused"),
-            "says why, not just that it failed: {err}"
+            text.contains("tcp connect error"),
+            "says why, not just that it failed: {text}"
         );
+        // A presigned URL carries its signature, which must not reach a log.
+        for secret in ["X-Amz-Signature", "X-Amz-Credential", "http://"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
     }
 
     /// Against a real bucket, when one is named: `KLENBA_TEST_S3_ENDPOINT`, `_BUCKET`,

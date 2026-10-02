@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::io;
 
+use bytes::Bytes;
 use klenba_core::{ChunkId, NamespaceId};
 
 /// The part of a chunk's stored name after its ID. Chunks stored on disk before names
@@ -107,7 +108,7 @@ pub trait BlobStore: Clone + Send + Sync + 'static {
         &self,
         namespace: NamespaceId,
         id: ChunkId,
-        bytes: Vec<u8>,
+        bytes: Bytes,
     ) -> impl Future<Output = io::Result<BlobName>> + Send;
     fn get(
         &self,

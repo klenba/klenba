@@ -72,15 +72,22 @@ impl Backups {
     pub async fn take(&self, now: i64) -> Result<String, BackupError> {
         let database = copy::copy_database(&self.store, &self.data_dir).await?;
         let name = name::for_time(now);
-        let sealed = format::seal(
-            &self.key,
-            &name,
-            &format::Contents {
-                taken_at: now,
-                secret: Zeroizing::new(*self.secret),
-                database,
-            },
-        );
+        // Sealing reads and encrypts the whole copy: off the threads that serve requests.
+        let (key, secret, sealed_name) =
+            (self.key.clone(), Zeroizing::new(*self.secret), name.clone());
+        let sealed = tokio::task::spawn_blocking(move || {
+            format::seal(
+                &key,
+                &sealed_name,
+                &format::Contents {
+                    taken_at: now,
+                    secret,
+                    database,
+                },
+            )
+        })
+        .await
+        .map_err(|e| BackupError::new(format!("sealing the backup failed: {e}")))?;
         let size = sealed.len();
         self.bucket
             .put_backup(&format!("{name}{}", name::EXTENSION), sealed)
@@ -356,12 +363,12 @@ pub(crate) mod tests {
     async fn a_failed_backup_is_tried_again() {
         let w = world().await;
         let state = serving(&w, T).await;
-        // The copy cannot be written: something is in its way.
-        let blocker = w.dir.path().join(copy::TEMP_FILE);
-        std::fs::create_dir(&blocker).unwrap();
+        // The copy cannot be written: a file is where its directory goes.
+        let blocker = w.dir.path().join(copy::TEMP_DIR);
+        std::fs::write(&blocker, b"in the way").unwrap();
         crate::every_hour(&state, 0).await;
         assert!(w.backups.list().await.unwrap().is_empty());
-        std::fs::remove_dir(&blocker).unwrap();
+        std::fs::remove_file(&blocker).unwrap();
         state.clock.advance(3600);
         crate::every_hour(&state, 1).await;
         assert_eq!(w.backups.list().await.unwrap().len(), 1);
@@ -377,8 +384,11 @@ pub(crate) mod tests {
         let err = w.backups.take(T + 2 * DAY).await.unwrap_err();
         assert!(err.to_string().contains("bucket"), "{err}");
         assert_eq!(backup_keys(&w.bucket), before);
-        assert!(
-            !w.dir.path().join(copy::TEMP_FILE).exists(),
+        assert_eq!(
+            std::fs::read_dir(w.dir.path().join(copy::TEMP_DIR))
+                .unwrap()
+                .count(),
+            0,
             "no copy left behind"
         );
     }

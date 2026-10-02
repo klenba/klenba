@@ -1,21 +1,32 @@
 //! A consistent copy of the database, taken beside a running server.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
 use super::BackupError;
 use crate::store::SqliteStore;
 
-/// Where in the data directory the copy is written while it is taken.
-pub const TEMP_FILE: &str = "backup.tmp";
+/// The directory in the data directory where copies are written while they are taken.
+/// Each copy has a name of its own, so the server's hourly backup and an owner's
+/// `klenba-server admin backup` never touch each other's.
+pub const TEMP_DIR: &str = "backup-tmp";
 
-/// Removes a file when dropped, whatever happened meanwhile.
+/// A copy older than this was left by a backup a crash interrupted.
+const LEFTOVER_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes a copy, and the files SQLite may write beside it, when dropped, whatever
+/// happened meanwhile.
 struct Removed(PathBuf);
 
 impl Drop for Removed {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut path = self.0.clone().into_os_string();
+            path.push(suffix);
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -24,16 +35,41 @@ pub async fn copy_database(
     store: &SqliteStore,
     data_dir: &Path,
 ) -> Result<Zeroizing<Vec<u8>>, BackupError> {
-    let temp = Removed(data_dir.join(TEMP_FILE));
-    // Left over from a copy a crash interrupted.
-    drop(Removed(temp.0.clone()));
+    let dir = data_dir.join(TEMP_DIR);
+    let cannot = |e: std::io::Error| BackupError::new(format!("cannot write the copy: {e}"));
+    std::fs::create_dir_all(&dir).map_err(cannot)?;
+    remove_leftovers(&dir);
+    let mut suffix = [0u8; 8];
+    getrandom::fill(&mut suffix).map_err(|e| cannot(std::io::Error::other(e)))?;
+    let file: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
+    let temp = Removed(dir.join(format!("{file}.db")));
     store.copy_to(&temp.0).await?;
     SqliteStore::check_file(&temp.0)
         .await
         .map_err(|e| BackupError::new(format!("the copy failed its check: {e}")))?;
-    let bytes = std::fs::read(&temp.0)
+    let bytes = tokio::fs::read(&temp.0)
+        .await
         .map_err(|e| BackupError::new(format!("cannot read the copy: {e}")))?;
     Ok(Zeroizing::new(bytes))
+}
+
+/// Removes the copies in `dir` a crash left: those not touched for a day. A copy being
+/// taken now is younger.
+fn remove_leftovers(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > LEFTOVER_AFTER);
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -95,12 +131,10 @@ mod tests {
         }
         let bytes = copy_database(&store, dir.path()).await.unwrap();
         committer.await.unwrap();
-        for leftover in [TEMP_FILE, "backup.tmp-wal", "backup.tmp-shm"] {
-            assert!(
-                !dir.path().join(leftover).exists(),
-                "{leftover} left behind"
-            );
-        }
+        let left: Vec<_> = std::fs::read_dir(dir.path().join(TEMP_DIR))
+            .unwrap()
+            .collect();
+        assert!(left.is_empty(), "{left:?} left behind");
 
         // The copy is a database of its own, with everything committed before it began.
         let copy = dir.path().join("copy.db");
@@ -123,6 +157,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(entries.len() as u64, seq, "whole commits only");
+    }
+
+    /// The hourly backup and an owner's `admin backup` at the same moment: each copy has
+    /// its own file, so both succeed. A crash's leftover is removed; a copy being taken is
+    /// not.
+    #[tokio::test]
+    async fn copies_at_once_and_leftovers() {
+        let (store, dir) = temp_store().await;
+        let temps = dir.path().join(TEMP_DIR);
+        std::fs::create_dir_all(&temps).unwrap();
+        let stale = temps.join("0000000000000000.db");
+        let fresh = temps.join("1111111111111111.db");
+        for path in [&stale, &fresh] {
+            std::fs::write(path, b"partial").unwrap();
+        }
+        let day_ago = std::time::SystemTime::now() - LEFTOVER_AFTER - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+
+        let (one, two) = tokio::join!(
+            copy_database(&store, dir.path()),
+            copy_database(&store, dir.path())
+        );
+        assert_eq!(*one.unwrap(), *two.unwrap());
+        assert!(!stale.exists(), "a crash's leftover is removed");
+        assert!(fresh.exists(), "a copy that may be under way is not");
     }
 
     #[tokio::test]

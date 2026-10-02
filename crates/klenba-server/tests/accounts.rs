@@ -90,3 +90,36 @@ async fn forwarded_for_from_a_trusted_proxy_is_believed() {
         401
     );
 }
+
+/// A proxy may add its address as a second `X-Forwarded-For` header rather than append
+/// to the client's: the headers are read as one list, in order, so the address the proxy
+/// reported is the one counted, not the one the client wrote.
+#[tokio::test]
+async fn repeated_forwarded_for_headers_are_read_as_one_list() {
+    let server = TestServer::start_with(vec!["127.0.0.1".parse().unwrap()]).await;
+    let login = |username: String, headers: &[&str]| {
+        let mut request = reqwest::Client::new()
+            .post(format!("{}/v1/login", server.url))
+            .json(&serde_json::json!({
+                "username": username,
+                "password_auth_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "device_name": "x",
+            }));
+        for value in headers {
+            request = request.header("x-forwarded-for", *value);
+        }
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    for i in 0..10 {
+        let forged = format!("198.51.100.{i}");
+        assert_eq!(
+            login(format!("user{i}"), &[&forged, "203.0.113.5"]).await,
+            401
+        );
+    }
+    assert_eq!(
+        login("someone-else".into(), &["203.0.113.5"]).await,
+        429,
+        "every failure counted against the address the proxy reported"
+    );
+}
