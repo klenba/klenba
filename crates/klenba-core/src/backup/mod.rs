@@ -34,8 +34,22 @@ pub fn to_remove(names: &[String]) -> Vec<String> {
 }
 
 /// The key backups are encrypted with: 256 random bits, written as 64 hex digits.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct BackupKey(Zeroizing<[u8; 32]>);
+
+/// Compared in constant time: every byte is looked at, whatever the first difference.
+impl PartialEq for BackupKey {
+    fn eq(&self, other: &BackupKey) -> bool {
+        let differ = self
+            .0
+            .iter()
+            .zip(other.0.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        differ == 0
+    }
+}
+
+impl Eq for BackupKey {}
 
 impl BackupKey {
     /// A new key from the operating system's random generator.

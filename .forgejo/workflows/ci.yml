@@ -24,7 +24,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: apt-get update && apt-get install -y --no-install-recommends nodejs zstd
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
@@ -35,7 +35,7 @@ jobs:
       # CI slower, never red.
       - name: Restore the cargo cache
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         continue-on-error: true
         with:
           path: |
@@ -80,7 +80,7 @@ jobs:
 
       - name: Save the cargo cache
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         continue-on-error: true
         timeout-minutes: 10
         with:
@@ -120,7 +120,7 @@ jobs:
           tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
           node --version
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install the toolchain and the WebAssembly target
         run: |
@@ -130,7 +130,7 @@ jobs:
       # Crates, compiled dependencies, worker-build and npm's downloads.
       - name: Restore the cache
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         continue-on-error: true
         with:
           path: |
@@ -178,7 +178,7 @@ jobs:
 
       - name: Save the cache
         if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         continue-on-error: true
         timeout-minutes: 10
         with:
@@ -202,7 +202,7 @@ jobs:
       - name: Install Node.js
         run: apk add --no-cache nodejs
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build the server image
         run: docker build --tag klenba-server:ci .
@@ -217,7 +217,7 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Use the runner's Rust installation
         run: |

@@ -38,7 +38,7 @@ fn sign_up_store_change_password_recover_and_read_back() {
 
     // Device 1: sign up.
     let account = create_account(user_id, namespace_id, "first password", params).unwrap();
-    let recovery_words = account.recovery_key.to_words().join(" ");
+    let recovery_words = account.recovery_key.phrase();
     server.bundle = account.bundle.encode();
 
     // Device 1: store a multi-chunk file.

@@ -74,7 +74,7 @@ fn recovery_vectors() -> Json {
             let key = RecoveryKey::from_secret(secret(*entropy));
             json!({
                 "entropy": h(entropy),
-                "words": key.to_words().join(" "),
+                "words": key.phrase().as_str(),
                 "auth_key": h(key.auth_key().as_bytes()),
                 "kek": h(key.kek().expose()),
             })

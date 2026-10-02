@@ -75,6 +75,18 @@ pub struct Chunker {
     hash: u64,
 }
 
+/// The gear table is derived from the dedup key, and the buffer holds file contents:
+/// both are erased when the chunker goes, with the keyed hasher.
+impl Drop for Chunker {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.gear.zeroize();
+        self.buffer.zeroize();
+        self.dedup.zeroize();
+        self.hash = 0;
+    }
+}
+
 impl Chunker {
     pub fn new(keys: &NamespaceKeys) -> Chunker {
         Chunker {
@@ -160,11 +172,11 @@ pub fn chunk_all(keys: &NamespaceKeys, data: &[u8]) -> Vec<Chunk> {
 /// 256 64-bit gear values: the BLAKE3 `derive_key` XOF output for the dedup key,
 /// read as little-endian integers.
 pub(crate) fn gear_table(keys: &NamespaceKeys) -> Box<[u64; 256]> {
-    let mut bytes = [0u8; 256 * 8];
+    let mut bytes = zeroize::Zeroizing::new([0u8; 256 * 8]);
     blake3::Hasher::new_derive_key(labels::CHUNKER_GEAR)
         .update(keys.dedup.expose())
         .finalize_xof()
-        .fill(&mut bytes);
+        .fill(&mut *bytes);
     let mut table = Box::new([0u64; 256]);
     for (entry, word) in table.iter_mut().zip(bytes.as_chunks::<8>().0) {
         *entry = u64::from_le_bytes(*word);

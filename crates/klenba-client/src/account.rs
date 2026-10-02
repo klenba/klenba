@@ -101,13 +101,14 @@ async fn derive(
 
 /// Shows the 24 words once and asks for three of them back.
 pub fn show_and_confirm_recovery_key(prompt: &mut dyn Prompt, key: &RecoveryKey) -> Result<()> {
-    let words = key.to_words();
+    let phrase = key.phrase();
+    let words: Vec<&str> = phrase.split(' ').collect();
     prompt.say(
         "Your recovery key is below. Write these 24 words down and keep them somewhere safe.\n\
          They are the only way into your account if you forget your password.\n\
          Nobody, including your server's admin, can recover your account for you.\n",
     );
-    let mut grid = String::new();
+    let mut grid = Zeroizing::new(String::new());
     for row in 0..6 {
         let line: Vec<String> = (0..4)
             .map(|col| {

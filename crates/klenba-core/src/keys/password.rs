@@ -31,8 +31,28 @@ impl Argon2Params {
         parallelism: 1,
     };
 
-    /// Refuses parameters weaker than [`Argon2Params::MINIMUM`] or unusable by Argon2id.
+    /// The strongest parameters derivation accepts: 4 GiB, 64 iterations, 64 lanes. Far
+    /// beyond any real setting, it stops a tampered bundle or prelogin answer from making a
+    /// client allocate terabytes, or derive for hours.
+    pub const MAXIMUM: Argon2Params = Argon2Params {
+        memory_kib: 4 * 1024 * 1024,
+        iterations: 64,
+        parallelism: 64,
+    };
+
+    /// Refuses parameters weaker than [`Argon2Params::MINIMUM`], stronger than
+    /// [`Argon2Params::MAXIMUM`], or unusable by Argon2id.
     pub fn check(&self) -> Result<(), Error> {
+        let max = Self::MAXIMUM;
+        if self.memory_kib > max.memory_kib
+            || self.iterations > max.iterations
+            || self.parallelism > max.parallelism
+        {
+            return Err(Error::InvalidParameters(format!(
+                "parameters above the maximum of {} KiB, {} iterations and {} lanes",
+                max.memory_kib, max.iterations, max.parallelism
+            )));
+        }
         let min = Self::MINIMUM;
         if self.memory_kib < min.memory_kib {
             return Err(Error::InvalidParameters(format!(
@@ -164,6 +184,30 @@ pub(crate) mod tests {
             }
         );
         assert!(PasswordKeys::derive("pw", &[6; SALT_LEN], Argon2Params::DEFAULT).is_ok());
+    }
+
+    #[test]
+    fn parameters_above_the_ceiling_are_refused_before_any_work() {
+        for huge in [
+            Argon2Params {
+                memory_kib: u32::MAX,
+                ..FAST
+            },
+            Argon2Params {
+                iterations: u32::MAX,
+                ..FAST
+            },
+            Argon2Params {
+                parallelism: 65,
+                ..FAST
+            },
+        ] {
+            assert!(
+                matches!(huge.check(), Err(Error::InvalidParameters(_))),
+                "{huge:?}"
+            );
+        }
+        assert!(Argon2Params::MAXIMUM.check().is_ok());
     }
 
     #[test]

@@ -21,11 +21,17 @@ impl RecoveryKey {
         RecoveryKey(Secret32::random())
     }
 
-    /// The 24 words to show the user.
+    /// The 24 words to show the user. Each is a word of the BIP39 list; which ones is the
+    /// secret, so a string made from them belongs in [`RecoveryKey::phrase`].
     pub fn to_words(&self) -> Vec<&'static str> {
         let mnemonic = Mnemonic::from_entropy_in(Language::English, self.0.expose())
             .expect("32 bytes is valid BIP39 entropy");
         mnemonic.words().collect()
+    }
+
+    /// The 24 words, separated by spaces, in memory that is erased when dropped.
+    pub fn phrase(&self) -> Zeroizing<String> {
+        Zeroizing::new(self.to_words().join(" "))
     }
 
     /// Reads a typed recovery key.
