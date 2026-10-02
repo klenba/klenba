@@ -234,6 +234,7 @@ impl World {
                 id(n)
             },
         )
+        .expect("a plan")
     }
 
     /// Plans, carries the plan out on the models, checks they converge, and returns the
@@ -695,7 +696,8 @@ fn converge(plan: &Plan, disk: &mut Disk, server: &mut Server, inodes: &mut u64)
             n += 1;
             id(n)
         },
-    );
+    )
+    .expect("a plan");
     assert!(
         again.is_empty() && again.conflicts.is_empty() && again.forget.is_empty(),
         "planning again found more to do: {:?} {:?}",

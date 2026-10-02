@@ -270,6 +270,52 @@ fn start_and_stop_on_macos() {
     );
 }
 
+/// A service that could not be stopped is reported, and left installed to try again; one
+/// that was not running is simply removed.
+#[test]
+fn stop_reports_what_failed() {
+    let w = world(true);
+    let s = setup(&w, Platform::Linux);
+    start(&w.paths, &s, &mut Fake::default()).unwrap();
+    let unit = w.home.join(".config/systemd/user/klenba.service");
+    let mut refusing = Fake {
+        failing: vec!["systemctl --user disable"],
+        ..Fake::default()
+    };
+    let err = stop(&w.paths, &mut refusing).unwrap_err();
+    assert!(
+        err.to_string().contains("could not stop background sync"),
+        "{err}"
+    );
+    assert!(
+        unit.exists() && installed(&w.paths).is_some(),
+        "left to try again"
+    );
+    let mut no_reload = Fake {
+        failing: vec!["systemctl --user daemon-reload"],
+        ..Fake::default()
+    };
+    let said = stop(&w.paths, &mut no_reload).unwrap();
+    assert!(said.contains("next login"), "{said}");
+    assert!(!unit.exists());
+
+    let w = world(true);
+    let s = mac_setup(&w, "klenba 1.0");
+    start(&w.paths, &s, &mut Fake::default()).unwrap();
+    let mut still_loaded = Fake {
+        failing: vec!["launchctl bootout"],
+        ..Fake::default()
+    };
+    assert!(stop(&w.paths, &mut still_loaded).is_err());
+    assert!(installed(&w.paths).is_some());
+    let mut not_loaded = Fake {
+        failing: vec!["launchctl bootout", "launchctl print"],
+        ..Fake::default()
+    };
+    stop(&w.paths, &mut not_loaded).unwrap();
+    assert!(installed(&w.paths).is_none());
+}
+
 #[test]
 fn a_failed_signature_leaves_nothing_loaded() {
     let w = world(true);

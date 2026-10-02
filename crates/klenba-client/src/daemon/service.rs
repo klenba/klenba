@@ -361,15 +361,30 @@ pub fn stop(paths: &Paths, runner: &mut dyn Runner) -> Result<String> {
     let Some(installed) = installed(paths) else {
         return Ok("Background sync is not set up on this computer.".into());
     };
+    // A service that could not be stopped is left installed, so stopping can be tried
+    // again, and the person is told why.
+    let not_stopped = |e: String| Error::other(format!("could not stop background sync: {e}"));
+    let mut also = String::new();
     match installed.platform {
         Platform::Linux => {
-            let _ = runner.run("systemctl", &["--user", "disable", "--now", UNIT]);
+            runner
+                .run("systemctl", &["--user", "disable", "--now", UNIT])
+                .map_err(not_stopped)?;
             remove(&installed.file)?;
-            let _ = runner.run("systemctl", &["--user", "daemon-reload"]);
+            if let Err(e) = runner.run("systemctl", &["--user", "daemon-reload"]) {
+                also = format!(
+                    " systemd has not reloaded its services yet ({e}); it will at the next login."
+                );
+            }
         }
         Platform::MacOs => {
-            if let Ok(uid) = runner.run("id", &["-u"]) {
-                let _ = runner.run("launchctl", &["bootout", &format!("gui/{uid}/{LABEL}")]);
+            let uid = runner.run("id", &["-u"]).map_err(not_stopped)?;
+            let service = format!("gui/{uid}/{LABEL}");
+            // Taking out what is not loaded fails too, which is fine: it is stopped.
+            if let Err(e) = runner.run("launchctl", &["bootout", &service])
+                && runner.run("launchctl", &["print", &service]).is_ok()
+            {
+                return Err(not_stopped(e));
             }
             remove(&installed.file)?;
             if let Some(app) = installed.app.as_deref().filter(|a| a.ends_with(APP)) {
@@ -378,7 +393,7 @@ pub fn stop(paths: &Paths, runner: &mut dyn Runner) -> Result<String> {
         }
     }
     remove(&record_path(paths))?;
-    Ok("Background sync stopped and removed.".into())
+    Ok(format!("Background sync stopped and removed.{also}"))
 }
 
 fn remove(path: &Path) -> Result<()> {

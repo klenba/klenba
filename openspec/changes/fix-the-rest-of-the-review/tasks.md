@@ -53,7 +53,7 @@
 ## 5. Client
 
 - [x] 5.1 Timeouts. The device token in `Zeroizing`. Path segments encoded. `recover` reads the key without echo, and clears the screen. The invite code at a prompt when absent. Verify flows tests.
-- [ ] 5.2 Exit codes by error kind, documented in `docs/client.md`. Signal setup and the planner's last pass as errors, not panics. `klenba stop` reports failures. Verify tests.
+- [x] 5.2 Exit codes by error kind, documented in `docs/client.md`. Signal setup and the planner's last pass as errors, not panics. `klenba stop` reports failures. Verify tests.
 - [ ] 5.3 A root entry named `.klenba` (in any case or form) is unreadable. `to_row` gets tests with `..`, `a/b` and `.klenba`.
 - [ ] 5.4 Scanning, chunking, encryption, decryption and writing in `spawn_blocking`. Each upload chunked once. Normalised paths computed once per plan. Progress at a terminal. Verify the sync, crash and daemon tests.
 

@@ -158,7 +158,7 @@ fn help_lists_every_command_and_failures_are_one_line() {
         );
     }
     let failed = klenba(home.path(), &["status"], nothing);
-    assert!(!failed.status.success());
+    assert_eq!(failed.status.code(), Some(4), "not signed in");
     assert_eq!(failed.stderr.lines().count(), 1, "{}", failed.stderr);
     assert!(failed.stderr.starts_with("klenba: not signed in"));
 }

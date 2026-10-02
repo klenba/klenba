@@ -317,3 +317,22 @@ its keys, settings and sync state. Your files stay in the folder; after signing 
 without uploading anything again.
 If the server can't be reached, it changes nothing; `klenba logout --force` removes
 the local keys anyway, and you then revoke the device from another computer.
+
+## Exit codes
+
+klenba exits with 0 when a command succeeds. Otherwise the code says what went wrong, so a
+script can tell, for example, a sync waiting for confirmation from a server that is down:
+
+| Code | Meaning |
+|---|---|
+| 1 | Something else went wrong, such as a local file that can't be written |
+| 2 | The command was given something it can't use |
+| 3 | Wrong password, recovery key or admin token |
+| 4 | This computer isn't signed in |
+| 5 | This computer is already signed in |
+| 6 | The keychain or key file couldn't be used |
+| 7 | The server refused the request |
+| 8 | The server couldn't be reached or failed; try again later |
+| 9 | A sync stopped before deleting many files; see [Deleting many files](#deleting-many-files) |
+| 10 | The synced folder is missing, unreadable, or needs something put back |
+| 11 | You stopped the command |

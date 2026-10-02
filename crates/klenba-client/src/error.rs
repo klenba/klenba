@@ -33,6 +33,26 @@ pub enum ErrorKind {
     Other,
 }
 
+impl ErrorKind {
+    /// What `klenba` exits with after an error of this kind, so a script can tell them
+    /// apart (`docs/client.md`). 2 is also what a command line that does not parse gets.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            ErrorKind::Other => 1,
+            ErrorKind::Usage => 2,
+            ErrorKind::Auth => 3,
+            ErrorKind::NotSignedIn => 4,
+            ErrorKind::AlreadySignedIn => 5,
+            ErrorKind::KeyStore => 6,
+            ErrorKind::Server => 7,
+            ErrorKind::Unreachable => 8,
+            ErrorKind::NeedsConfirmation => 9,
+            ErrorKind::Folder => 10,
+            ErrorKind::Aborted => 11,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub kind: ErrorKind,
@@ -186,6 +206,31 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_has_its_own_exit_code() {
+        let kinds = [
+            ErrorKind::Usage,
+            ErrorKind::Auth,
+            ErrorKind::NotSignedIn,
+            ErrorKind::AlreadySignedIn,
+            ErrorKind::KeyStore,
+            ErrorKind::Server,
+            ErrorKind::Aborted,
+            ErrorKind::Unreachable,
+            ErrorKind::NeedsConfirmation,
+            ErrorKind::Folder,
+            ErrorKind::Other,
+        ];
+        let mut codes: Vec<u8> = kinds.iter().map(|k| k.exit_code()).collect();
+        codes.sort();
+        assert_eq!(codes, (1..=11).collect::<Vec<u8>>());
+        let doc = include_str!("../../../docs/client.md");
+        for kind in kinds {
+            let row = format!("| {} |", kind.exit_code());
+            assert!(doc.contains(&row), "docs/client.md lacks {row}");
+        }
+    }
 
     #[test]
     fn failures_worth_retrying_are_unreachable() {

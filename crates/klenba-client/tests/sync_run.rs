@@ -337,7 +337,8 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
             date: "2026-09-29",
         },
         &mut EntryId::random,
-    );
+    )
+    .unwrap();
     let mut applier = Applier {
         root: &b.folder,
         client: &session.client,

@@ -20,6 +20,8 @@ use klenba_core::metadata::EntryKind;
 use klenba_core::naming::{MAX_NAME_BYTES, normalize};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::error::Error;
+
 use super::model::{
     Content, Fingerprint, Node, RemoteNode, RemoteTree, SyncedNode, SyncedTree, path_of,
 };
@@ -397,7 +399,12 @@ fn temp_name(id: EntryId) -> String {
 
 /// Steps 2 and 3: the target state and the steps to reach it. `new_id` is only used in the
 /// rare case that an ID derived for a local version is already taken by something else.
-pub fn plan(input: PlanInput<'_>, new_id: &mut dyn FnMut() -> EntryId) -> Plan {
+/// An error only if planning does not settle, which each pass is meant to rule out: the
+/// sync stops and says so, rather than the process.
+pub fn plan(
+    input: PlanInput<'_>,
+    new_id: &mut dyn FnMut() -> EntryId,
+) -> crate::error::Result<Plan> {
     let PlanInput {
         mut local,
         synced,
@@ -451,14 +458,16 @@ pub fn plan(input: PlanInput<'_>, new_id: &mut dyn FnMut() -> EntryId) -> Plan {
                     plan.releases.insert(*id, Release { owner, forget });
                 }
             }
-            return plan;
+            return Ok(plan);
         }
         for (from, to) in known {
             rekey(&mut local, from, to);
             moved_first.push((from, to));
         }
     }
-    unreachable!("each pass moves at least one local version for good")
+    Err(Error::other(
+        "the sync could not settle on a plan after 10 passes; this is a bug in klenba",
+    ))
 }
 
 fn plan_once(

@@ -285,10 +285,13 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                 log: log_file.map_or(Log::Stderr, Log::file),
                 ..Default::default()
             };
-            let shutdown = async {
-                let mut term =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                        .expect("signal handling");
+            // Set up before the daemon starts, so a failure is an error, not a panic that
+            // the service manager would restart over and over.
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(
+                    |e| klenba_client::Error::other(format!("cannot listen for SIGTERM: {e}")),
+                )?;
+            let shutdown = async move {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => {}
                     _ = term.recv() => {}
@@ -415,7 +418,7 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("klenba: {e}");
-            ExitCode::FAILURE
+            ExitCode::from(e.kind.exit_code())
         }
     }
 }

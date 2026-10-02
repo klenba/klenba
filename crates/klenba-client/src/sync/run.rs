@@ -353,7 +353,7 @@ async fn run(
                 date: &date,
             },
             &mut EntryId::random,
-        );
+        )?;
 
         let doomed = deletions(&plan, &synced);
         if !confirmed && needs_confirmation(doomed.len(), synced.len()) {
