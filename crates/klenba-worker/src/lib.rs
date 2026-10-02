@@ -140,9 +140,29 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     }
 }
 
+/// Answers the request, and logs each one to the front door (`logging::request`), those
+/// refused before it routes them included.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     logging::init();
+    let started = Date::now().as_millis();
+    let path = req.path();
+    let route = match target(&path) {
+        Target::Front { path, .. } => Some(front::route(&req.method(), path).name()),
+        #[cfg(feature = "conformance")]
+        _ => None,
+    };
+    let response = serve(&req, &env).await;
+    if let Some(route) = route {
+        // workerd answers an error with a 500.
+        let status = response.as_ref().map_or(500, Response::status_code);
+        let ms = Date::now().as_millis().saturating_sub(started);
+        logging::request(route, req.method().as_ref(), status, ms);
+    }
+    response
+}
+
+async fn serve(req: &Request, env: &Env) -> Result<Response> {
     // Every body is read whole before anything else, except an upload's, which streams
     // into R2 without the Worker holding it (`front`).
     let path = req.path();
@@ -152,7 +172,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let body = if streamed {
         body::Body::empty()
     } else {
-        match body::Body::read_limited(&req, MAX_JSON_BODY).await {
+        match body::Body::read_limited(req, MAX_JSON_BODY).await {
             Ok(Some(body)) => body,
             // As the front door would answer it, unheld.
             Ok(None) => {
@@ -176,7 +196,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             != front::AdminAccess::Allowed
         {
             // As if there were no such route; an upload's body is read through first.
-            body::drain(&req).await;
+            body::drain(req).await;
             return wire::error(ApiError::not_found());
         }
     }
@@ -185,7 +205,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             let (accounts, now) = match instance {
                 None => (ACCOUNTS.to_owned(), now()),
                 #[cfg(feature = "conformance")]
-                Some(instance) => match conformance::instance(&env, instance).await {
+                Some(instance) => match conformance::instance(env, instance).await {
                     Ok(found) => found,
                     Err(e) => return wire::error(e),
                 },
@@ -193,8 +213,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 Some(_) => return wire::error(ApiError::not_found()),
             };
             let front = front::Front {
-                env: &env,
-                req: &req,
+                env,
+                req,
                 path,
                 body: &body,
                 accounts: &accounts,
@@ -208,12 +228,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         #[cfg(feature = "conformance")]
         Target::NewAccounts => {
             let stub = env.durable_object("ACCOUNTS")?.unique_id()?.get_stub()?;
-            forward(stub, &req, &body).await
+            forward(stub, req, &body).await
         }
         #[cfg(feature = "conformance")]
         Target::NewNamespace => {
             let stub = env.durable_object("NAMESPACE")?.unique_id()?.get_stub()?;
-            forward(stub, &req, &body).await
+            forward(stub, req, &body).await
         }
         #[cfg(feature = "conformance")]
         Target::InstanceAccounts(instance) => {
@@ -222,19 +242,19 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 .durable_object("ACCOUNTS")?
                 .id_from_name(&name)?
                 .get_stub()?;
-            forward(stub, &req, &body).await
+            forward(stub, req, &body).await
         }
         #[cfg(feature = "conformance")]
-        Target::BackupCheck(instance) => conformance::backup_check(&env, instance).await,
+        Target::BackupCheck(instance) => conformance::backup_check(env, instance).await,
         #[cfg(feature = "conformance")]
-        Target::Bucket(key) => conformance::bucket(&env, req.method(), key, &body.to_vec()).await,
+        Target::Bucket(key) => conformance::bucket(env, req.method(), key, &body.to_vec()).await,
         #[cfg(feature = "conformance")]
         Target::Namespace(id) => {
             let stub = env
                 .durable_object("NAMESPACE")?
                 .id_from_name(id)?
                 .get_stub()?;
-            forward(stub, &req, &body).await
+            forward(stub, req, &body).await
         }
     }
 }

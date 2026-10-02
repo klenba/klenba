@@ -79,6 +79,44 @@ impl Route<'_> {
         matches!(self, Route::Upload(..))
     }
 
+    /// The route's name in the request log (`logging::request`): fixed for the route,
+    /// so it never carries what its path does, such as an invite code, a username or an ID.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Route::Health => "health",
+            Route::Invite(_) => "invite",
+            Route::Signup => "signup",
+            Route::Prelogin => "prelogin",
+            Route::Login => "login",
+            Route::Recover => "recover",
+            Route::RecoverBundle => "recover_bundle",
+            Route::Account => "account",
+            Route::PasswordChange => "password_change",
+            Route::RecoveryKeyChange => "recovery_key_change",
+            Route::Devices => "devices",
+            Route::RevokeDevice(_) => "revoke_device",
+            Route::Missing(_) => "missing",
+            Route::Changes(_) => "changes",
+            Route::Revisions(_) => "revisions",
+            Route::Commit(_) => "commit",
+            Route::Upload(..) => "upload",
+            Route::Download(..) => "download",
+            Route::Wait => "wait",
+            Route::AdminInvite => "admin_invite",
+            Route::AdminUsers => "admin_users",
+            Route::AdminDisabled(_) => "admin_disabled",
+            Route::AdminQuota(_) => "admin_quota",
+            Route::AdminImportAccounts => "admin_import_accounts",
+            Route::AdminImportNamespace(_) => "admin_import_namespace",
+            Route::AdminImportReport => "admin_import_report",
+            Route::AdminBackups => "admin_backups",
+            Route::AdminBackup => "admin_backup",
+            Route::AdminBackupCheck(_) => "admin_backup_check",
+            Route::AdminBackupRestore(_) => "admin_backup_restore",
+            Route::NotFound => "not_found",
+        }
+    }
+
     fn is_admin(&self) -> bool {
         matches!(
             self,
@@ -667,6 +705,70 @@ mod tests {
         for path in ["/", "/v1", "/v1/health/", "/ns/x/seq", "/v2/health"] {
             assert_eq!(route(&Method::Get, path), Route::NotFound, "{path}");
         }
+    }
+
+    #[test]
+    fn every_route_has_a_name_of_its_own_that_holds_nothing_from_its_path() {
+        let ns = "000102030405060708090a0b0c0d0e0f";
+        let id = "ff".repeat(32);
+        let requests = [
+            (Method::Get, "/v1/health".to_owned()),
+            (Method::Get, "/v1/invites/secret-invite-code".to_owned()),
+            (Method::Post, "/v1/signup".to_owned()),
+            (Method::Post, "/v1/prelogin".to_owned()),
+            (Method::Post, "/v1/login".to_owned()),
+            (Method::Post, "/v1/recover".to_owned()),
+            (Method::Post, "/v1/recover/bundle".to_owned()),
+            (Method::Get, "/v1/account".to_owned()),
+            (Method::Put, "/v1/account/password".to_owned()),
+            (Method::Put, "/v1/account/recovery-key".to_owned()),
+            (Method::Get, "/v1/devices".to_owned()),
+            (Method::Delete, format!("/v1/devices/{ns}")),
+            (Method::Post, format!("/v1/namespaces/{ns}/chunks/missing")),
+            (Method::Get, format!("/v1/namespaces/{ns}/changes")),
+            (Method::Get, format!("/v1/namespaces/{ns}/revisions")),
+            (Method::Post, format!("/v1/namespaces/{ns}/commit")),
+            (Method::Put, format!("/v1/namespaces/{ns}/chunks/{id}")),
+            (Method::Get, format!("/v1/namespaces/{ns}/chunks/{id}")),
+            (Method::Post, "/v1/wait".to_owned()),
+            (Method::Post, "/v1/admin/invites".to_owned()),
+            (Method::Get, "/v1/admin/users".to_owned()),
+            (
+                Method::Put,
+                "/v1/admin/users/secret-username/disabled".to_owned(),
+            ),
+            (
+                Method::Put,
+                "/v1/admin/users/secret-username/quota".to_owned(),
+            ),
+            (Method::Post, "/v1/admin/import/accounts".to_owned()),
+            (Method::Post, format!("/v1/admin/import/namespace/{ns}")),
+            (Method::Get, "/v1/admin/import/report".to_owned()),
+            (Method::Get, "/v1/admin/backups".to_owned()),
+            (Method::Post, "/v1/admin/backups".to_owned()),
+            (
+                Method::Post,
+                "/v1/admin/backups/20261001T030000Z/check".to_owned(),
+            ),
+            (
+                Method::Post,
+                "/v1/admin/backups/20261001T030000Z/restore".to_owned(),
+            ),
+            (Method::Get, "/v1/no/such/route".to_owned()),
+        ];
+        let mut names = std::collections::BTreeSet::new();
+        for (method, path) in &requests {
+            let name = route(method, path).name();
+            assert!(
+                name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{name}"
+            );
+            for secret in ["secret", "000102", "ffff", "2026"] {
+                assert!(!name.contains(secret), "{name} holds part of {path}");
+            }
+            assert!(names.insert(name), "{name} is named twice");
+        }
+        assert_eq!(route(&Method::Get, "/v1/no/such/route").name(), "not_found");
     }
 
     #[test]

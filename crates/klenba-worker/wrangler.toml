@@ -11,6 +11,19 @@ routes = [{ pattern = "api.klenba.app", custom_domain = true }]
 [build]
 command = "worker-build --release"
 
+# Cloudflare keeps the Worker's logs and traces for 7 days, and sends them nowhere else
+# (docs/server.md): every console line, an invocation log per request, and each request's
+# calls to its objects and R2. Not inherited by environments, so `cloudtest` repeats it.
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+
+[observability.traces]
+enabled = true
+
 # The hourly backup check (docs/server.md): a backup when the newest is more than a day
 # old, sealed with the KLENBA_BACKUP_KEY secret. Without that secret, none are taken.
 [triggers]
@@ -49,6 +62,16 @@ workers_dev = true
 # Never the top-level domain: an environment inherits `routes`, and deploying it would
 # move api.klenba.app onto the throwaway Worker.
 routes = []
+
+[env.cloudtest.observability]
+enabled = true
+
+[env.cloudtest.observability.logs]
+enabled = true
+invocation_logs = true
+
+[env.cloudtest.observability.traces]
+enabled = true
 
 [env.cloudtest.build]
 command = "worker-build --release --features conformance"

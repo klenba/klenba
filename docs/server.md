@@ -440,6 +440,36 @@ restore` instead.
 7. **Every computer that synced since the backup was taken must sign out and in again**
    (`klenba logout`, then `klenba login`), as after a home server's restore.
 
+### Watch it on Cloudflare
+
+Cloudflare keeps the Worker's logs and traces for 7 days, in your account, and sends
+them nowhere else (`[observability]` in `wrangler.toml`). Find them in the dashboard,
+under Workers & Pages → klenba → Observability:
+
+- **Logs**: the Worker's own lines, such as backups and errors, and Cloudflare's log of
+  each request, with its outcome and CPU time.
+- **Traces**: each request, with the time it spent in each call to a Durable Object and
+  to the bucket.
+
+The Worker adds one line for each request to the API, as JSON, which the dashboard can
+filter and group by:
+
+```json
+{"route":"commit","method":"POST","status":200,"ms":34}
+```
+
+`route` names the route, the same for every request to it, or `not_found`. `ms` is how
+long the answer took: a Worker's clock moves only while it waits, so this is the time
+spent on its objects and the bucket, and Cloudflare's own request log has the CPU time.
+The line never holds the path, the client's address, a token or a username.
+
+Cloudflare's own request logs and traces do keep each request's address, and with it the
+IDs of folders and chunks, an invite code being looked up, or the user an admin command
+names. File names, contents and keys never appear: they are encrypted, inside request
+bodies.
+
+`npx wrangler tail` shows the same lines live, as they come.
+
 ### Test it on Cloudflare first
 
 `wrangler.toml`'s `cloudtest` environment is a throwaway Worker, `klenba-cloudtest`, with
