@@ -12,6 +12,7 @@ use klenba_core::naming;
 use klenba_core::types::ChunkRef;
 
 use super::model::{Content, Fingerprint};
+use super::skipped::NotSynced;
 use crate::error::{Error, Result};
 
 /// The directory at the folder root that holds downloads in progress. Never synced.
@@ -62,21 +63,16 @@ pub struct Skipped {
 }
 
 impl Skipped {
-    pub fn describe(&self) -> String {
-        match &self.reason {
-            SkipReason::InvalidName(rule) => format!("{}: not synced, {rule}", self.path),
-            SkipReason::Symlink => {
-                format!("{}: not synced, symbolic links are not synced", self.path)
-            }
-            SkipReason::Special => {
-                format!("{}: not synced, not a regular file or folder", self.path)
-            }
-            SkipReason::Unreadable(e) => format!("{}: not synced, cannot be read ({e})", self.path),
-            SkipReason::Busy => format!(
-                "{}: changing while being read; will sync next time",
-                self.path
-            ),
-        }
+    /// As a sync reports it: the path, and why.
+    pub fn not_synced(&self) -> NotSynced {
+        let why = match &self.reason {
+            SkipReason::InvalidName(rule) => format!("not synced, {rule}"),
+            SkipReason::Symlink => "not synced, symbolic links are not synced".to_owned(),
+            SkipReason::Special => "not synced, not a regular file or folder".to_owned(),
+            SkipReason::Unreadable(e) => format!("not synced, cannot be read ({e})"),
+            SkipReason::Busy => "changing while being read; will sync next time".to_owned(),
+        };
+        NotSynced::new(self.path.clone(), why)
     }
 }
 

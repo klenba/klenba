@@ -117,7 +117,7 @@ impl Computer {
             .sync()
             .await
             .unwrap_or_else(|e| panic!("{}: sync failed: {e}", self.name));
-        assert!(!report.failed(), "{}: {:?}", self.name, report.lines());
+        assert!(!report.failed(), "{}: {:?}", self.name, report.lines(false));
         report
     }
 

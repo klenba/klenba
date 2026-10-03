@@ -18,6 +18,7 @@ pub mod prefetch;
 pub mod pull;
 pub mod run;
 pub mod scan;
+pub mod skipped;
 pub mod state;
 pub mod status;
 pub mod transfer;

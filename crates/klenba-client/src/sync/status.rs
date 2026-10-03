@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Paths;
 use crate::error::{Error, Result};
+use crate::sync::skipped::{self, NotSynced};
 use crate::time::format_time;
 
 pub const STATUS_FILE: &str = "status.json";
@@ -36,9 +37,10 @@ pub struct DaemonStatus {
     /// When a cycle last completed, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_success: Option<i64>,
-    /// What the last cycle left out, each with why.
+    /// What the last cycle left out, each with why. A file from an older daemon has
+    /// `skipped` instead, as lines, which isn't read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skipped: Vec<String>,
+    pub not_synced: Vec<NotSynced>,
     /// Anything else worth knowing, such as watching falling back to regular scans.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -68,7 +70,14 @@ pub fn read(paths: &Paths) -> Option<DaemonStatus> {
 
 /// The "Background sync" lines of `klenba status`, given whether a daemon is running, what
 /// it last wrote, and this klenba's commit (`ours`), to note a daemon running another.
-pub fn describe(running: bool, status: Option<&DaemonStatus>, ours: &str) -> Vec<String> {
+/// What the last cycle left out is one line per reason, or with `every_skipped` one line
+/// per item.
+pub fn describe(
+    running: bool,
+    status: Option<&DaemonStatus>,
+    ours: &str,
+    every_skipped: bool,
+) -> Vec<String> {
     let when = |t: i64| format_time(t);
     let last = |s: &DaemonStatus| match s.last_success {
         Some(t) => format!("last synced {}", when(t)),
@@ -93,7 +102,15 @@ pub fn describe(running: bool, status: Option<&DaemonStatus>, ours: &str) -> Vec
                     format!("Background sync: stopping: {}", reason(s))
                 }
             });
-            lines.extend(s.skipped.iter().map(|item| format!("  not synced: {item}")));
+            if every_skipped {
+                lines.extend(s.not_synced.iter().map(|item| format!("  {}", item.line())));
+            } else {
+                let summary = skipped::summarize(&s.not_synced);
+                lines.extend(summary.iter().map(|line| format!("  {line}")));
+                if summary.len() < s.not_synced.len() {
+                    lines.push("  `klenba status --skipped` lists every one".into());
+                }
+            }
             lines.extend(s.notes.iter().map(|note| format!("  {note}")));
             let restart = "`klenba start` restarts it on this one";
             match s.version.as_deref() {
@@ -132,7 +149,7 @@ mod tests {
             since: T,
             reason: reason.map(str::to_owned),
             last_success: Some(T - 60),
-            skipped: Vec::new(),
+            not_synced: Vec::new(),
             notes: Vec::new(),
             version: Some(OURS.into()),
         }
@@ -147,7 +164,10 @@ mod tests {
         };
         assert_eq!(read(&paths), None);
         let mut s = status(DaemonState::Paused, Some("would delete 40 files"));
-        s.skipped = vec!["what?.txt: not synced, the name contains '?'".into()];
+        s.not_synced = vec![NotSynced::new(
+            "what?.txt",
+            "not synced, the name contains '?'",
+        )];
         write(&paths, &s).unwrap();
         assert_eq!(read(&paths), Some(s));
         assert!(!status_path(&paths).with_extension("json.tmp").exists());
@@ -157,7 +177,7 @@ mod tests {
     fn what_klenba_status_says() {
         let idle = status(DaemonState::Idle, None);
         assert_eq!(
-            describe(true, Some(&idle), OURS),
+            describe(true, Some(&idle), OURS, false),
             vec![format!(
                 "Background sync: idle, last synced {}",
                 format_time(T - 60)
@@ -170,25 +190,25 @@ mod tests {
                 "this sync would delete 40 files and folders; run `klenba sync --allow-deletes` to go ahead",
             ),
         );
-        paused.skipped = vec!["what?.txt: not synced, the name contains '?'".into()];
-        let lines = describe(true, Some(&paused), OURS);
+        paused.not_synced = vec![NotSynced::new(
+            "what?.txt",
+            "not synced, the name contains '?'",
+        )];
+        let lines = describe(true, Some(&paused), OURS, false);
         assert!(lines[0].starts_with(&format!("Background sync: paused since {}", format_time(T))));
         assert!(lines[0].contains("klenba sync --allow-deletes"));
-        assert_eq!(
-            lines[1],
-            "  not synced: what?.txt: not synced, the name contains '?'"
-        );
+        assert_eq!(lines[1], "  what?.txt: not synced, the name contains '?'");
 
         let offline = status(DaemonState::Offline, Some("cannot reach the server"));
-        assert!(describe(true, Some(&offline), OURS)[0].contains("offline since"));
+        assert!(describe(true, Some(&offline), OURS, false)[0].contains("offline since"));
 
         // A daemon that stopped because the computer was signed out says so afterwards.
         let stopped = status(DaemonState::Stopped, Some("this computer was signed out"));
-        assert!(describe(false, Some(&stopped), OURS)[0].contains("stopped since"));
+        assert!(describe(false, Some(&stopped), OURS, false)[0].contains("stopped since"));
 
         // Not running: a file left by a daemon that died is ignored.
         for leftover in [None, Some(&idle), Some(&paused)] {
-            let lines = describe(false, leftover, OURS);
+            let lines = describe(false, leftover, OURS, false);
             assert_eq!(lines.len(), 1);
             assert!(
                 lines[0].contains("not running") && lines[0].contains("klenba start"),
@@ -201,7 +221,7 @@ mod tests {
     fn a_background_sync_running_another_klenba_is_named() {
         let mut idle = status(DaemonState::Idle, None);
         idle.version = Some("1111111".into());
-        let lines = describe(true, Some(&idle), OURS);
+        let lines = describe(true, Some(&idle), OURS, false);
         assert_eq!(
             lines[1],
             "  the background sync runs klenba 1111111, not this one (8c57aad); \
@@ -210,7 +230,7 @@ mod tests {
 
         // A daemon from before versions were recorded.
         idle.version = None;
-        let lines = describe(true, Some(&idle), OURS);
+        let lines = describe(true, Some(&idle), OURS, false);
         assert_eq!(
             lines[1],
             "  the background sync runs an older klenba that doesn't say which; \
@@ -218,7 +238,27 @@ mod tests {
         );
 
         // Not running: nothing to restart, so nothing about versions.
-        assert_eq!(describe(false, Some(&idle), OURS).len(), 1);
+        assert_eq!(describe(false, Some(&idle), OURS, false).len(), 1);
+    }
+
+    #[test]
+    fn many_skipped_for_one_reason_are_one_line() {
+        let link = "not synced, symbolic links are not synced";
+        let mut idle = status(DaemonState::Idle, None);
+        idle.not_synced = (0..3572)
+            .map(|i| NotSynced::new(format!("Code/link{i}"), link))
+            .collect();
+        let lines = describe(true, Some(&idle), OURS, false);
+        assert_eq!(
+            lines[1..],
+            [
+                format!("  {link}: 3572 items, such as Code/link0"),
+                "  `klenba status --skipped` lists every one".to_owned(),
+            ]
+        );
+        let every = describe(true, Some(&idle), OURS, true);
+        assert_eq!(every.len(), 1 + 3572);
+        assert_eq!(every[3572], format!("  Code/link3571: {link}"));
     }
 
     #[test]

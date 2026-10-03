@@ -52,7 +52,7 @@ async fn two_computers_converge() {
     assert_eq!(a.read("docs/a.txt"), "alpha 2");
 
     let again = a.synced().await;
-    assert_eq!(again.lines(), vec!["Everything is up to date."]);
+    assert_eq!(again.lines(false), vec!["Everything is up to date."]);
 }
 
 #[tokio::test]
@@ -69,7 +69,7 @@ async fn a_rename_is_recorded_as_a_move() {
         report.uploaded,
         0,
         "nothing new to upload: {:?}",
-        report.lines()
+        report.lines(false)
     );
 
     let report = b.synced().await;
@@ -77,7 +77,7 @@ async fn a_rename_is_recorded_as_a_move() {
         (report.downloaded, report.moved),
         (0, 1),
         "{:?}",
-        report.lines()
+        report.lines(false)
     );
     assert_eq!(
         b.tree(),
@@ -211,6 +211,33 @@ async fn many_deletions_need_confirmation() {
     assert!(b.tree().is_empty());
 }
 
+/// Many items left out for one reason make one line of the report, with how many and an
+/// example; `--skipped` lists each of them.
+#[tokio::test]
+async fn skipped_items_are_one_line_per_reason() {
+    let (_server, a, _b) = two_computers().await;
+    a.write("notes.txt", "notes");
+    for name in ["one", "two", "three"] {
+        std::os::unix::fs::symlink("notes.txt", a.path(name)).unwrap();
+    }
+    let report = a.sync().await.unwrap();
+    assert_eq!(report.skipped.len(), 3);
+    let link = "not synced, symbolic links are not synced";
+    let grouped: Vec<String> = report
+        .lines(false)
+        .into_iter()
+        .filter(|l| l.contains(link))
+        .collect();
+    assert_eq!(grouped.len(), 1, "{grouped:?}");
+    assert!(grouped[0].starts_with(&format!("{link}: 3 items, such as ")));
+    let every: Vec<String> = report
+        .lines(true)
+        .into_iter()
+        .filter(|l| l.ends_with(link))
+        .collect();
+    assert_eq!(every.len(), 3, "{every:?}");
+}
+
 #[tokio::test]
 async fn junk_is_ignored_and_invalid_names_are_reported() {
     let (_server, a, b) = two_computers().await;
@@ -221,7 +248,7 @@ async fn junk_is_ignored_and_invalid_names_are_reported() {
     let report = a.sync().await.unwrap();
     assert!(report.failed());
     assert!(
-        report.skipped.iter().any(|s| s.starts_with("what?.txt")),
+        report.skipped.iter().any(|s| s.path == "what?.txt"),
         "{:?}",
         report.skipped
     );
@@ -290,7 +317,7 @@ async fn logging_out_keeps_the_files_and_forgets_the_sync_state() {
         (report.uploaded, report.downloaded),
         (0, 0),
         "{:?}",
-        report.lines()
+        report.lines(false)
     );
     assert!(report.conflicts.is_empty());
 }
@@ -428,7 +455,7 @@ async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
         applied
             .skipped
             .iter()
-            .any(|s| s.contains("changed while syncing")),
+            .any(|s| s.why.contains("changed while syncing")),
         "{:?}",
         applied.skipped
     );
@@ -529,11 +556,11 @@ async fn a_tampered_entry_is_left_alone_and_the_rest_applied() {
     assert_eq!(report.unreadable, 1);
     assert!(
         report
-            .lines()
+            .lines(false)
             .iter()
             .any(|l| l.contains("could not be read")),
         "{:?}",
-        report.lines()
+        report.lines(false)
     );
     assert_eq!(b.tree(), tree(&[("x.txt", "x"), ("y.txt", "y")]));
 }
@@ -601,7 +628,7 @@ async fn status_shows_the_background_sync() {
         let (paths, store) = (c.paths.clone(), c.store());
         async move {
             let mut quiet = ScriptedPrompt::new(|_: &str, _: &[String]| None);
-            klenba_client::account::status(&paths, &mut quiet, store)
+            klenba_client::account::status(&paths, &mut quiet, store, false)
                 .await
                 .unwrap();
             quiet.transcript()
@@ -628,7 +655,7 @@ async fn status_shows_the_background_sync() {
                     .into(),
             ),
             last_success: Some(now - 300),
-            skipped: Vec::new(),
+            not_synced: Vec::new(),
             notes: Vec::new(),
             version: Some(env!("KLENBA_COMMIT").into()),
         },

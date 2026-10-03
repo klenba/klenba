@@ -174,7 +174,7 @@ async fn signup_confirms_the_recovery_key_then_signs_in() {
 
     // Status works from the stored keys, with nothing more typed.
     let mut quiet = ScriptedPrompt::new(|_, _| None);
-    let account = account::status(&laptop.paths, &mut quiet, laptop.store())
+    let account = account::status(&laptop.paths, &mut quiet, laptop.store(), false)
         .await
         .unwrap()
         .unwrap();
@@ -453,7 +453,7 @@ async fn recover_with_the_words() {
     // The old laptop is still signed in.
     let mut quiet = ScriptedPrompt::new(|_, _| None);
     assert!(
-        account::status(&laptop.paths, &mut quiet, laptop.store())
+        account::status(&laptop.paths, &mut quiet, laptop.store(), false)
             .await
             .is_ok()
     );
@@ -656,7 +656,7 @@ async fn revoking_another_device_by_prefix() {
     .await
     .unwrap();
     let mut quiet = ScriptedPrompt::new(|_, _| None);
-    let err = account::status(&desktop.paths, &mut quiet, desktop.store())
+    let err = account::status(&desktop.paths, &mut quiet, desktop.store(), false)
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Auth);
@@ -670,7 +670,7 @@ async fn status_without_the_server() {
     server.stop().await;
 
     let mut quiet = ScriptedPrompt::new(|_, _| None);
-    let account = account::status(&laptop.paths, &mut quiet, laptop.store())
+    let account = account::status(&laptop.paths, &mut quiet, laptop.store(), false)
         .await
         .unwrap();
     assert!(account.is_none(), "nothing from the server");
@@ -691,7 +691,7 @@ async fn status_without_the_server() {
     // Back again: the storage as usual.
     server.restart().await;
     let mut quiet = ScriptedPrompt::new(|_, _| None);
-    account::status(&laptop.paths, &mut quiet, laptop.store())
+    account::status(&laptop.paths, &mut quiet, laptop.store(), false)
         .await
         .unwrap()
         .unwrap();
@@ -709,7 +709,7 @@ async fn status_without_the_server() {
 async fn status_when_not_signed_in() {
     let computer = Computer::new();
     let mut prompt = ScriptedPrompt::new(|_, _| None);
-    let err = account::status(&computer.paths, &mut prompt, computer.store())
+    let err = account::status(&computer.paths, &mut prompt, computer.store(), false)
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotSignedIn);
@@ -802,7 +802,7 @@ async fn the_key_file_is_chosen_explicitly_and_remembered() {
     }
     let store: Arc<dyn KeyStore> = Arc::new(KeyFileStore::new(key_file.clone()));
     let mut quiet = ScriptedPrompt::new(|_, _| None);
-    account::status(&computer.paths, &mut quiet, store.clone())
+    account::status(&computer.paths, &mut quiet, store.clone(), false)
         .await
         .unwrap();
     account::logout(&computer.paths, &mut quiet, store, false)

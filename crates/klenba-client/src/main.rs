@@ -70,7 +70,12 @@ enum Command {
         action: Option<DevicesAction>,
     },
     /// Show which account this computer is signed in to, and your storage.
-    Status,
+    Status {
+        /// List every file and folder the background sync left out, not one line per
+        /// reason.
+        #[arg(long)]
+        skipped: bool,
+    },
     /// Show the synced folder, or choose it before the first sync (default ~/Klenba).
     Folder { path: Option<std::path::PathBuf> },
     /// Keep this computer in sync in the background, now and whenever you log in.
@@ -112,6 +117,9 @@ enum Command {
         /// Go ahead even if the sync deletes many files and folders.
         #[arg(long)]
         allow_deletes: bool,
+        /// List every file and folder left out, not one line per reason.
+        #[arg(long)]
+        skipped: bool,
     },
     /// For the server's owner: manage users, or move a home server's data in, through the
     /// server's admin routes. Asks for its admin token once, and keeps it in the keychain.
@@ -260,8 +268,8 @@ async fn run(command: Command) -> klenba_client::Result<()> {
         Command::Devices {
             action: Some(DevicesAction::Revoke { id }),
         } => account::revoke_device(&paths, &mut prompt, configured_store(&paths)?, &id).await?,
-        Command::Status => {
-            account::status(&paths, &mut prompt, configured_store(&paths)?).await?;
+        Command::Status { skipped } => {
+            account::status(&paths, &mut prompt, configured_store(&paths)?, skipped).await?;
         }
         Command::Folder { path: None } => {
             let config = config::require(&paths)?;
@@ -360,7 +368,10 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                 println!("Restored.");
             }
         }
-        Command::Sync { allow_deletes } => {
+        Command::Sync {
+            allow_deletes,
+            skipped,
+        } => {
             let options = klenba_client::sync::run::Options {
                 allow_deletes,
                 ..Default::default()
@@ -372,7 +383,7 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                 &mut prompt,
             )
             .await?;
-            for line in report.lines() {
+            for line in report.lines(skipped) {
                 println!("{line}");
             }
             if report.failed() {

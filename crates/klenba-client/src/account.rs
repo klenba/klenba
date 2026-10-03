@@ -680,13 +680,16 @@ pub fn pick_device<'a>(devices: &'a [DeviceInfo], prefix: &str) -> Result<&'a De
     }
 }
 
-/// Shows the account, this computer, the storage used and the background sync. When the
+/// Shows the account, this computer, the storage used and the background sync, with what
+/// the background sync left out one line per reason, or with `every_skipped` one per item.
+/// When the
 /// server can't be reached, shows what this computer knows and says so; returns the
 /// server's view of the account when there was one.
 pub async fn status(
     paths: &Paths,
     prompt: &mut dyn Prompt,
     store: Arc<dyn KeyStore>,
+    every_skipped: bool,
 ) -> Result<Option<AccountResponse>> {
     if config::load(paths)?.is_none() {
         return Err(Error::new(
@@ -727,6 +730,7 @@ pub async fn status(
         crate::sync::lock::daemon_running(paths),
         crate::sync::status::read(paths).as_ref(),
         env!("KLENBA_COMMIT"),
+        every_skipped,
     );
     prompt.say(&format!(
         "Signed in as {} on {}\nThis computer: {name} ({})\nStorage: {storage}\n{}\n{}",

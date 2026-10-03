@@ -21,6 +21,7 @@ use super::plan::{
 };
 use super::pull::pull;
 use super::scan::{SkipReason, disk_path, is_ignored, read_content, scan};
+use super::skipped::{self, NotSynced};
 use super::state::{State, state_path};
 use crate::account::{self, blocking};
 use crate::config::Paths;
@@ -51,7 +52,7 @@ pub struct Report {
     pub conflicts: Vec<String>,
     /// What was left out, each with why: invalid names, links, unreadable files, steps
     /// that could not be done. Anything here makes the run fail.
-    pub skipped: Vec<String>,
+    pub skipped: Vec<NotSynced>,
     /// Files that changed while they were read; the next run syncs them.
     pub busy: Vec<String>,
     /// Entries on the server whose metadata could not be read; never applied.
@@ -75,8 +76,9 @@ impl Report {
         self.skipped.extend(applied.skipped);
     }
 
-    /// One line of counts, then one line per conflicted copy, skipped item and busy file.
-    pub fn lines(&self) -> Vec<String> {
+    /// One line of counts, then one line per conflicted copy and busy file, and one per
+    /// reason items were skipped for, or with `every_skipped`, one per skipped item.
+    pub fn lines(&self, every_skipped: bool) -> Vec<String> {
         let mut parts = Vec::new();
         let mut count = |n: usize, what: &str| {
             if n > 0 {
@@ -109,8 +111,10 @@ impl Report {
                 self.unreadable
             ));
         }
-        for skipped in &self.skipped {
-            lines.push(skipped.clone());
+        if every_skipped {
+            lines.extend(self.skipped.iter().map(NotSynced::line));
+        } else {
+            lines.extend(skipped::summarize(&self.skipped));
         }
         lines
     }
@@ -402,7 +406,7 @@ async fn run(
 /// What reading the folder found, besides the items themselves.
 #[derive(Default)]
 struct Read {
-    skipped: Vec<String>,
+    skipped: Vec<NotSynced>,
     busy: Vec<String>,
     files_read: usize,
 }
@@ -422,7 +426,7 @@ fn scan_and_read(
             .skipped
             .iter()
             .filter(|s| s.reason != SkipReason::Busy)
-            .map(|s| s.describe()),
+            .map(|s| s.not_synced()),
     );
     let mut matched = match_local(&found.items, synced, &mut EntryId::random);
     for (id, path) in &matched.needs_content {
@@ -437,7 +441,7 @@ fn scan_and_read(
             Ok(None) => read.busy.push(path.join("/")),
             Err(e) => read
                 .skipped
-                .push(format!("{}: not synced, {e}", path.join("/"))),
+                .push(NotSynced::new(path.join("/"), format!("not synced, {e}"))),
         }
     }
     Ok((matched, read))

@@ -237,6 +237,9 @@ since that would delete everything everywhere. Reconnect the drive or put the fo
 - **Skipped** with a warning, and the command exits with an error so scripts notice: names
   that could not exist on every computer (with `: * ? " < > | \`, ending in a space or a
   dot, or reserved on Windows such as `CON`), symbolic links, and special files.
+  `klenba sync` gives one line per reason, with how many and an example, such as
+  `not synced, symbolic links are not synced: 3572 items, such as Code/app/.bin/tsc`;
+  `klenba sync --skipped` lists every one.
 - A file that changes while it is being read, such as one still downloading in your
   browser, waits for the next sync.
 
@@ -347,15 +350,15 @@ The background sync never guesses. When it can't go ahead, it waits and says why
 - **Stopped: this computer was signed out**, for example revoked from another device.
   Sign in again, then run `klenba start`.
 
-Files that can't be synced (see [What is not synced](#what-is-not-synced)) are listed in
-`klenba status` too.
+Files that can't be synced (see [What is not synced](#what-is-not-synced)) are in
+`klenba status` too, one line per reason. `klenba status --skipped` lists every one.
 
 ### Logs
 
-It writes a line for each sync that changed something, each conflicted copy, each file
-it couldn't sync and each pause, and nothing when there was nothing to do. On Linux they
-are in the journal (`journalctl --user -u klenba`); on macOS, in
-`~/Library/Logs/klenba/daemon.log`.
+It writes a line for each sync that changed something, each conflicted copy, each reason
+files newly couldn't be synced for (one line however many files share it) and each
+pause, and nothing when there was nothing to do. On Linux they are in the journal
+(`journalctl --user -u klenba`); on macOS, in `~/Library/Logs/klenba/daemon.log`.
 
 ### macOS: local network access
 

@@ -16,6 +16,7 @@ pub mod service;
 pub mod wait;
 pub mod watch;
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +36,7 @@ use crate::prompt::Prompt;
 use crate::sync::folder::folder_of;
 use crate::sync::lock::take_daemon_lock;
 use crate::sync::run::{Options, Report, Syncer};
+use crate::sync::skipped::{self, NotSynced};
 use crate::sync::status::{self, DaemonStatus};
 
 /// Said in the status when the folder cannot be watched.
@@ -114,9 +116,9 @@ fn unix(time: SystemTime) -> i64 {
 /// What the daemon knows beyond the machine: for the status and the log.
 #[derive(Default)]
 struct Shown {
-    skipped: Vec<String>,
+    /// What the last cycle left out; also what the log has already said.
+    skipped: Vec<NotSynced>,
     notes: Vec<String>,
-    logged_skipped: Vec<String>,
     logged_mode: Option<std::mem::Discriminant<Mode>>,
 }
 
@@ -126,7 +128,7 @@ fn write_status(paths: &Paths, machine: &Machine, shown: &Shown) {
         since: unix(machine.since()),
         reason: machine.reason().map(str::to_owned),
         last_success: machine.last_success().map(unix),
-        skipped: shown.skipped.clone(),
+        not_synced: shown.skipped.clone(),
         notes: shown.notes.clone(),
         version: Some(env!("KLENBA_COMMIT").into()),
     };
@@ -151,7 +153,8 @@ fn log_state(log: &Log, machine: &Machine, shown: &mut Shown) {
     }
 }
 
-/// Logs what a cycle did, if it did anything, and items newly left out.
+/// Logs what a cycle did, if it did anything, and items newly left out, one line per
+/// reason.
 fn log_report(log: &Log, report: &Report, shown: &mut Shown) {
     let changed = report.uploaded
         + report.downloaded
@@ -161,7 +164,7 @@ fn log_report(log: &Log, report: &Report, shown: &mut Shown) {
         > 0
         || !report.conflicts.is_empty();
     if changed {
-        if let Some(summary) = report.lines().first() {
+        if let Some(summary) = report.lines(false).first() {
             log.line(summary);
         }
         for copy in &report.conflicts {
@@ -170,14 +173,16 @@ fn log_report(log: &Log, report: &Report, shown: &mut Shown) {
             ));
         }
     }
-    for item in report
+    let before: HashSet<&NotSynced> = shown.skipped.iter().collect();
+    let new: Vec<NotSynced> = report
         .skipped
         .iter()
-        .filter(|s| !shown.logged_skipped.contains(s))
-    {
-        log.line(item);
+        .filter(|s| !before.contains(s))
+        .cloned()
+        .collect();
+    for line in skipped::summarize(&new) {
+        log.line(&line);
     }
-    shown.logged_skipped = report.skipped.clone();
     shown.skipped = report.skipped.clone();
 }
 

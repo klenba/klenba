@@ -30,6 +30,7 @@ use super::plan::{
 };
 use super::prefetch::{Prefetch, Wanted};
 use super::scan::{WORK_DIR, disk_path, fingerprint, is_ignored};
+use super::skipped::NotSynced;
 use super::state::State;
 use super::transfer::ServerChunks;
 use crate::account::blocking;
@@ -47,7 +48,7 @@ pub struct Applied {
     pub deleted_there: usize,
     pub moved: usize,
     /// Steps that could not be done, and why. The next run tries again.
-    pub skipped: Vec<String>,
+    pub skipped: Vec<NotSynced>,
     /// Operations the server refused because the entry changed on it meanwhile.
     pub raced: usize,
 }
@@ -182,7 +183,7 @@ impl Applier<'_> {
         out.skipped.extend(
             stuck
                 .into_iter()
-                .map(|p| format!("{p}: left where it was moved aside; see below")),
+                .map(|p| NotSynced::new(p, "left where it was moved aside; see below")),
         );
         Ok(out)
     }
@@ -244,8 +245,10 @@ impl Applier<'_> {
                     Err(e) => {
                         let _ = fs::remove_dir(&slot);
                         self.state.record_unstashed(&[], *id).await?;
-                        out.skipped
-                            .push(format!("{}: could not be moved ({e})", shown(from)));
+                        out.skipped.push(NotSynced::new(
+                            shown(from),
+                            format!("could not be moved ({e})"),
+                        ));
                     }
                 }
             }
@@ -273,9 +276,10 @@ impl Applier<'_> {
                         self.record(progress, *id).await?;
                         out.deleted_here += 1;
                     }
-                    Err(why) => out
-                        .skipped
-                        .push(format!("{}: not deleted here, {why}", shown(path))),
+                    Err(why) => out.skipped.push(NotSynced::new(
+                        shown(path),
+                        format!("not deleted here, {why}"),
+                    )),
                 }
             }
             DiskStep::Unstash { id, name, to } => {
@@ -285,7 +289,7 @@ impl Applier<'_> {
                 if !parent_ok || present(&dest) {
                     // Left stashed; put back at the end of the run.
                     out.skipped
-                        .push(format!("{}: something else is there now", shown(to)));
+                        .push(NotSynced::new(shown(to), "something else is there now"));
                     return Ok(());
                 }
                 // Recorded ahead of the rename, which keeps the inode.
@@ -300,26 +304,29 @@ impl Applier<'_> {
                         self.state.record_unstashed(&[], *id).await?;
                         out.moved += 1;
                     }
-                    Err(e) => out
-                        .skipped
-                        .push(format!("{}: could not be moved there ({e})", shown(to))),
+                    Err(e) => out.skipped.push(NotSynced::new(
+                        shown(to),
+                        format!("could not be moved there ({e})"),
+                    )),
                 }
             }
             DiskStep::Create { id, to } => {
                 let target = &plan.target[id];
                 let dest = self.abs(to);
                 if present(&dest) {
-                    out.skipped.push(format!(
-                        "{}: not downloaded, something new is there",
-                        shown(to)
+                    out.skipped.push(NotSynced::new(
+                        shown(to),
+                        "not downloaded, something new is there",
                     ));
                     return Ok(());
                 }
                 match &target.content {
                     None => {
                         if let Err(e) = fs::create_dir(&dest) {
-                            out.skipped
-                                .push(format!("{}: could not be created ({e})", shown(to)));
+                            out.skipped.push(NotSynced::new(
+                                shown(to),
+                                format!("could not be created ({e})"),
+                            ));
                             return Ok(());
                         }
                     }
@@ -329,7 +336,7 @@ impl Applier<'_> {
                         if let Err(e) = move_no_replace(&tmp, &dest) {
                             let _ = fs::remove_file(&tmp);
                             out.skipped
-                                .push(format!("{}: not downloaded ({e})", shown(to)));
+                                .push(NotSynced::new(shown(to), format!("not downloaded ({e})")));
                             return Ok(());
                         }
                         out.downloaded += 1;
@@ -347,9 +354,9 @@ impl Applier<'_> {
             } => {
                 let dest = self.abs(path);
                 if stat(&dest) != Some(*scanned) {
-                    out.skipped.push(format!(
-                        "{}: changed while syncing; will sync next time",
-                        shown(path)
+                    out.skipped.push(NotSynced::new(
+                        shown(path),
+                        "changed while syncing; will sync next time",
                     ));
                     return Ok(());
                 }
@@ -357,9 +364,9 @@ impl Applier<'_> {
                 self.about_to_place(progress, *id, &tmp).await?;
                 if stat(&dest) != Some(*scanned) {
                     let _ = fs::remove_file(&tmp);
-                    out.skipped.push(format!(
-                        "{}: changed while syncing; will sync next time",
-                        shown(path)
+                    out.skipped.push(NotSynced::new(
+                        shown(path),
+                        "changed while syncing; will sync next time",
                     ));
                     return Ok(());
                 }
@@ -387,9 +394,10 @@ impl Applier<'_> {
                         progress.disk_done(step);
                         self.record(progress, *id).await?;
                     }
-                    Err(e) => out
-                        .skipped
-                        .push(format!("{}: mode not changed ({e})", shown(path))),
+                    Err(e) => out.skipped.push(NotSynced::new(
+                        shown(path),
+                        format!("mode not changed ({e})"),
+                    )),
                 }
             }
         }
@@ -572,9 +580,9 @@ impl Applier<'_> {
             }
             let Some((_, path)) = progress.on_disk(step.node.id) else {
                 failed.insert(step.node.id);
-                out.skipped.push(format!(
-                    "{}: not uploaded, it is not in the folder",
-                    step.node.name
+                out.skipped.push(NotSynced::new(
+                    step.node.name.clone(),
+                    "not uploaded, it is not in the folder",
                 ));
                 continue;
             };
@@ -585,9 +593,9 @@ impl Applier<'_> {
                 true => {}
                 false => {
                     failed.insert(step.node.id);
-                    out.skipped.push(format!(
-                        "{}: changed while syncing; will sync next time",
-                        shown(&path)
+                    out.skipped.push(NotSynced::new(
+                        shown(&path),
+                        "changed while syncing; will sync next time",
                     ));
                 }
             }

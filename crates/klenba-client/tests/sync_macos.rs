@@ -48,10 +48,13 @@ async fn a_decomposed_name_on_disk_is_the_same_entry() {
         (report.uploaded, report.downloaded, report.moved),
         (0, 0, 0),
         "{:?}",
-        report.lines()
+        report.lines(false)
     );
     assert_eq!(names(&b).len(), 1);
-    assert_eq!(b.synced().await.lines(), vec!["Everything is up to date."]);
+    assert_eq!(
+        b.synced().await.lines(false),
+        vec!["Everything is up to date."]
+    );
 }
 
 #[tokio::test]
@@ -65,7 +68,7 @@ async fn a_download_colliding_by_case_becomes_a_conflicted_copy() {
 
     b.write("Report.txt", "the mac's");
     let report = b.synced().await;
-    assert_eq!(report.conflicts.len(), 1, "{:?}", report.lines());
+    assert_eq!(report.conflicts.len(), 1, "{:?}", report.lines(false));
     let copy = &report.conflicts[0];
     assert!(copy.starts_with("Report (conflicted copy, mac "), "{copy}");
     assert_eq!(b.read("report.txt"), "the laptop's");
@@ -91,7 +94,7 @@ async fn a_case_only_rename_is_applied() {
         (report.moved, report.downloaded),
         (1, 0),
         "{:?}",
-        report.lines()
+        report.lines(false)
     );
     assert_eq!(names(&b), vec!["Notes.txt"]);
     assert_eq!(b.tree(), tree(&[("Notes.txt", "notes")]));
