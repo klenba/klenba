@@ -12,10 +12,10 @@
 - [x] 2.1 Add the `release-check` job to `ci.yml` (D2): it runs on tags only, and checks that the tag equals `v` + the workspace version and that the commit is on `main`. Verify:
   - the checking script runs locally: it passes for `v0.1.0` at a commit on `main`, and fails, naming both, for `v0.1.1`;
   - `ci.yml` still runs unchanged on a branch push (watch the run through the API).
-- [ ] 2.2 Add the `build-linux` job (D4): pinned zig and cargo-zigbuild, `safe.directory`, both musl targets, the `file` checks, the x86_64 `--version` check, and the binaries uploaded as artifacts. It runs on pushes to `main` and on tags. Verify:
+- [x] 2.2 Add the `build-linux` job (D4): pinned zig and cargo-zigbuild, `safe.directory`, both musl targets, the `file` checks, the x86_64 `--version` check, and the binaries uploaded as artifacts. It runs on pushes to `main` and on tags. Verify:
   - first locally: `cargo zigbuild` builds both targets, and the x86_64 binary prints `klenba 0.1.0 (<commit>)` inside `debian:stable`, `fedora:latest` and `archlinux:latest` containers. If aarch64 doesn't build, stop and record it under `## Comments` (design, Risks);
   - then the job passes on a push to `main`.
-- [ ] 2.3 Add the `build-macos` job (D5) on `macos-arm64`: both Darwin targets, `lipo`, the `lipo -archs` and `--version` checks, and the binary uploaded as an artifact. Verify: the job passes on a push to `main`, and its log shows `x86_64 arm64`.
+- [x] 2.3 Add the `build-macos` job (D5) on `macos-arm64`: both Darwin targets, `lipo`, the `lipo -archs` and `--version` checks, and the binary uploaded as an artifact. Verify: the job passes on a push to `main`, and its log shows `x86_64 arm64`.
 
 ## 3. Packages and repositories, built locally
 
@@ -51,9 +51,9 @@
 
 ## 6. Release jobs and the first release
 
-- [ ] 6.1 Add `deploy-worker` (D3) and the publish jobs `publish-files`, `publish-apt`, `publish-rpm` and `publish-arch` (D7, D13) to `ci.yml`, on tags only. They use the scripts from groups 1 and 3, and the order D13 gives. Verify before any tag:
+- [x] 6.1 Add `deploy-worker` (D3) and the publish jobs `publish-files`, `publish-apt`, `publish-rpm` and `publish-arch` (D7, D13) to `ci.yml`, on tags only. They use the scripts from groups 1 and 3, and the order D13 gives. Verify before any tag:
   - `ci.yml` parses (`forgejo-runner validate` or a branch push that runs only the non-tag jobs);
   - each publish job's script runs locally against a scratch directory, with the rclone steps left out.
 - [ ] 6.2 Add `packaging/homebrew/klenba.rb` and the `homebrew` job (D9). Verify locally: the filled formula passes `ruby -c`, and with the version and SHA-256 of a 2.3 build, `brew install --formula ./klenba.rb` on the owner's Mac installs a klenba that prints them. The owner runs this one, since brew won't run as root.
-- [ ] 6.3 Add the `smoke` job (D11), which extracts the install commands from `docs/client.md`. Verify: run its script locally against the 3.2 test repositories, served locally, with `dl.klenba.app` swapped for the local address.
+- [x] 6.3 Add the `smoke` job (D11), which extracts the install commands from `docs/client.md`. Verify: run its script locally against the 3.2 test repositories, served locally, with `dl.klenba.app` swapped for the local address.
 - [ ] 6.4 (Owner) Release `v0.1.0`: `git tag v0.1.0 && git push origin v0.1.0`. Check that every job passes, `curl https://api.klenba.app/v1/health` reports the tag's commit, and the smoke job passes. Install klenba with pacman on the Omarchy computer and with Homebrew on the Mac, then run `klenba start` on each. Record the result under `## Comments` in `proposal.md`.
