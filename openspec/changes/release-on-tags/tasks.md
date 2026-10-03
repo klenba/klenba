@@ -3,7 +3,7 @@
 ## 1. License and notices
 
 - [ ] 1.1 Add `LICENSE` with the proprietary terms (design D10), and set `license-file = "LICENSE"` in `[workspace.package]` and each crate. The owner approves the wording before this is ticked. Verify: `cargo deny check` passes, and `cargo metadata` shows the license file for `klenba-client`.
-- [ ] 1.2 Add `packaging/about.toml` and `packaging/about.hbs` for cargo-about, accepting the same licenses as `deny.toml`, and `packaging/notices.sh`, which downloads cargo-about (pinned, SHA-256 checked) and writes `THIRD-PARTY-NOTICES` for `klenba-client` (D10). Verify:
+- [x] 1.2 Add `packaging/about.toml` and `packaging/about.hbs` for cargo-about, accepting the same licenses as `deny.toml`, and `packaging/notices.sh`, which downloads cargo-about (pinned, SHA-256 checked) and writes `THIRD-PARTY-NOTICES` for `klenba-client` (D10). Verify:
   - locally, the file names `rustls`, `sqlx` and `keyring`, with their license texts;
   - it runs in the `rust:1.98.1` container, as CI will.
 
