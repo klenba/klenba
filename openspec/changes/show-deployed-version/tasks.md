@@ -2,8 +2,8 @@
 
 ## 1. The build records its commit
 
-- [ ] 1.1 Add `build/version.rs` (design D1, D3), which sets `KLENBA_COMMIT`. Name it with `build = "../../build/version.rs"` in `klenba-client` and `klenba-worker` (D2), and print it from `klenba --version` (D7). Document `klenba --version` in `docs/client.md`. Verify:
-  - a test in `crates/klenba-client/tests/binary.rs` runs `klenba --version` and gets `klenba <CARGO_PKG_VERSION> (<commit>)`, where `<commit>` is `git rev-parse --short HEAD`, with `-dirty` allowed only when `git diff-index --quiet HEAD --` fails;
+- [x] 1.1 Add `build/version.rs` (design D1, D3), which sets `KLENBA_COMMIT`. Name it with `build = "../../build/version.rs"` in `klenba-client` and `klenba-worker` (D2), and print it from `klenba --version` (D7). Document `klenba --version` in `docs/client.md`. Verify:
+  - a test in `crates/klenba-client/tests/binary.rs` runs `klenba --version` and gets `klenba <CARGO_PKG_VERSION> (<commit>)`, where `<commit>` is `git rev-parse --short HEAD`, with `-dirty` exactly when `git diff --quiet HEAD --` fails;
   - by hand: an edit to a tracked file under `crates/klenba-rules`, then `cargo build -p klenba-client`, prints `-dirty`; reverting the edit and building again prints the plain commit;
   - `cargo test -p klenba-client --test client_doc` passes.
 

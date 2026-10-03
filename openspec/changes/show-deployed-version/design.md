@@ -22,7 +22,7 @@
 
 ### D1. The version is the abbreviated commit, plus `-dirty`
 
-The build runs `git rev-parse --short HEAD`, then `git diff-index --quiet HEAD --`. If tracked files differ from the commit, `-dirty` is added. If either command fails (no git, or not a checkout), the version is `unknown`. Untracked files don't count, because a stray scratch file does not change the build.
+The build runs `git rev-parse --short HEAD`, then `git diff --quiet HEAD --`, which compares contents (`diff-index` compares the index's file times, so a file only touched would read as changed). If tracked files differ from the commit, `-dirty` is added. If either command fails (no git, or not a checkout), the version is `unknown`. Untracked files don't count, because a stray scratch file does not change the build.
 
 - *`git describe --always --dirty`*: the same today, but once a tag exists it turns into `v0.2-3-g8c57aad`. A plain commit is the same shape always, and `git log <it>..main` takes it as it is.
 - *An environment variable set at deploy* (`KLENBA_COMMIT=$(git …) npx wrangler deploy`): a forgotten variable means a wrong or empty answer. That is the problem this change is solving.
@@ -39,7 +39,9 @@ The script is `build/version.rs` at the repository root. `klenba-client` and `kl
 
 The script prints `cargo:rerun-if-changed` for:
 - the git directory's `HEAD` and `index`, and the common directory's `refs` and `packed-refs` (found with `git rev-parse --git-dir` and `--git-common-dir`, so worktrees work);
-- the workspace's `crates/`, `Cargo.toml` and `Cargo.lock`, so an edit after a clean build turns it `-dirty`.
+- every tracked file (`git ls-files`), so an edit after a clean build turns it `-dirty`.
+
+Only paths that exist are printed, because Cargo reruns every time for a missing one. A tracked file deleted after a build therefore goes unnoticed until the next change. Watching `crates/` as a directory would not work: the Worker's build writes `crates/klenba-worker/build/`, so every build would rerun the script.
 
 The `index` catches commits, checkouts and `git add`. Without these lines, Cargo would rerun the script only when its own package changes, and a Worker built after an edit to `klenba-rules` would still claim to be clean.
 
@@ -75,11 +77,11 @@ The comparison is plain string inequality: two `unknown` builds compare equal, a
 
 ### D7. `klenba --version`
 
-`#[command(version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KLENBA_COMMIT"), ")"))]` prints `klenba 0.1.0 (8c57aad)`. It runs no request.
+`#[command(name = "klenba", version = VERSION)]`, with `VERSION` as `concat!(env!("CARGO_PKG_VERSION"), " (", env!("KLENBA_COMMIT"), ")")`, prints `klenba 0.1.0 (8c57aad)`. The name matters: without it clap printed the package's, `klenba-client 0.1.0`. It runs no request.
 
 ## Risks / Trade-offs
 
-- [Any edit under `crates/` reruns both build scripts and relinks both binaries] → those binaries depend on almost every crate anyway, so they mostly rebuild already. The script itself is two `git` calls.
+- [Any edit to a tracked file reruns both build scripts and relinks both binaries] → those binaries depend on almost every crate anyway, so they mostly rebuild already. The script itself is a few `git` calls.
 - [A dirty deploy shows `-dirty` but not what changed] → it at least shows that the deploy isn't a commit. Deploying from a clean tree is the habit to keep.
 - [`unknown` from a build outside git, such as the Dockerfile's (which copies no `.git`)] → only the home server is built there, and it reports no version.
 

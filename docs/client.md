@@ -299,6 +299,10 @@ loginctl enable-linger
 
 ### After updating or moving klenba
 
+`klenba --version` says which klenba this is: its version and the git commit it was built
+from, such as `klenba 0.1.0 (8c57aad)`. A build with uncommitted changes adds `-dirty`,
+and one built without git says `unknown`.
+
 The background service runs the klenba program from where it was when you ran
 `klenba start`. If you move it, or your package manager installs it somewhere else, run
 `klenba start` again.

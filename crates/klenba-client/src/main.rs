@@ -7,9 +7,12 @@ use klenba_client::config::{self, KeyStorage, Paths};
 use klenba_client::keystore::{KeyFileStore, KeyStore, KeychainStore};
 use klenba_client::prompt::TerminalPrompt;
 
+/// The package version and the commit this klenba was built from: `0.1.0 (8c57aad)`.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KLENBA_COMMIT"), ")");
+
 /// klenba: end-to-end encrypted file sync.
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "klenba", version = VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

@@ -163,6 +163,39 @@ fn help_lists_every_command_and_failures_are_one_line() {
     assert!(failed.stderr.starts_with("klenba: not signed in"));
 }
 
+/// The commit the build script records for this checkout: abbreviated, `-dirty` when
+/// tracked files differ from it, `unknown` without git.
+fn this_commit() -> String {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(args)
+            .output()
+            .ok()
+    };
+    let Some(head) = git(&["rev-parse", "--short", "HEAD"]).filter(|o| o.status.success()) else {
+        return "unknown".into();
+    };
+    let commit = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+    match git(&["diff", "--quiet", "HEAD", "--"]).and_then(|o| o.status.code()) {
+        Some(0) => commit,
+        Some(1) => format!("{commit}-dirty"),
+        _ => "unknown".into(),
+    }
+}
+
+#[test]
+fn version_names_the_commit() {
+    let home = tempfile::tempdir().unwrap();
+    let version = klenba(home.path(), &["--version"], nothing);
+    assert!(version.status.success());
+    assert_eq!(
+        version.stdout.trim(),
+        format!("klenba {} ({})", env!("CARGO_PKG_VERSION"), this_commit())
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_whole_account_journey_through_the_binary() {
     let server = TestServer::start().await;
