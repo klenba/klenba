@@ -9,7 +9,10 @@ password) and [syncing your folder](#syncing-your-folder).
 ## Install
 
 klenba runs on macOS (Apple silicon and Intel) and on Linux (x86_64 and aarch64). Each
-release is published at `https://dl.klenba.app`, signed with klenba's release key.
+release is published at `https://dl.klenba.app`, signed with klenba's release key,
+`https://dl.klenba.app/klenba.asc`, whose fingerprint is:
+
+    5CB2 9F0B B188 43D8 B76C  41B0 4CA2 0C67 FC79 F12B
 
 ### macOS
 
@@ -53,7 +56,7 @@ Add klenba's key and repository once, then install:
 
 ```sh
 curl -fsSL https://dl.klenba.app/klenba.asc | sudo pacman-key --add -
-sudo pacman-key --lsign-key "klenba releases"
+sudo pacman-key --lsign-key 5CB29F0BB18843D8B76C41B04CA20C67FC79F12B
 printf '\n[klenba]\nServer = https://dl.klenba.app/arch/$arch\n' | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu klenba
 ```

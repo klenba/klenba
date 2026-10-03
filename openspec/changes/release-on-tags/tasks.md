@@ -46,7 +46,7 @@
   - create an API token that can deploy the Worker.
 
   Set the Forgejo secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
-- [ ] 5.2 (Owner) Create the RSA-4096 release key as `docs/release-setup.md` shows. Set its private half as the secret `KLENBA_RELEASE_KEY`, and commit its public half as `packaging/klenba.asc`, with its fingerprint in `docs/client.md`.
+- [x] 5.2 (Owner) Create the RSA-4096 release key as `docs/release-setup.md` shows. Set its private half as the secret `KLENBA_RELEASE_KEY`, and commit its public half as `packaging/klenba.asc`, with its fingerprint in `docs/client.md`.
 - [ ] 5.3 (Owner) Create the GitHub repository `klenba/homebrew-klenba` (public, empty), and a fine-grained token with contents write on it alone, set as the secret `HOMEBREW_TAP_TOKEN`.
 
 ## 6. Release jobs and the first release
