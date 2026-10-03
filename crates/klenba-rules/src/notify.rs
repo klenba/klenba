@@ -2,7 +2,7 @@
 //! across processes later (Postgres `LISTEN`/`NOTIFY`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use klenba_core::NamespaceId;
 use tokio::sync::watch;
@@ -24,7 +24,7 @@ pub struct LocalNotifier {
 
 impl LocalNotifier {
     fn sender(&self, namespace: NamespaceId) -> watch::Sender<u64> {
-        let mut channels = self.channels.lock().expect("notifier lock poisoned");
+        let mut channels = self.channels.lock().unwrap_or_else(PoisonError::into_inner);
         channels
             .entry(namespace)
             .or_insert_with(|| watch::channel(0).0)

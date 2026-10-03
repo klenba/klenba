@@ -293,12 +293,12 @@ mod tests {
         edited.insert(1000, 0x42);
         let before: Vec<ChunkId> = chunk_all(&keys, &original).iter().map(|c| c.id).collect();
         let after: Vec<ChunkId> = chunk_all(&keys, &edited).iter().map(|c| c.id).collect();
-        let kept = before.iter().filter(|id| after.contains(id)).count();
-        assert!(
-            kept * 4 >= before.len() * 3,
-            "kept {kept} of {}",
-            before.len()
-        );
+        // The chunk holding the edit changes, and at most the next one, before the cuts
+        // fall where they did; every chunk after that is the same.
+        let changed = before.iter().take_while(|id| !after.contains(id)).count();
+        assert!(changed <= 2, "{changed} of {} chunks changed", before.len());
+        let rest = &before[changed..];
+        assert_eq!(after[after.len() - rest.len()..], *rest);
     }
 
     #[test]

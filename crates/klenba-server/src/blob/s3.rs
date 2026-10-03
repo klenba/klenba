@@ -464,26 +464,20 @@ mod tests {
         }
     }
 
-    /// Against a real bucket, when one is named: `KLENBA_TEST_S3_ENDPOINT`, `_BUCKET`,
+    /// Against a real bucket, named by `KLENBA_TEST_S3_ENDPOINT`, `_BUCKET`,
     /// `_ACCESS_KEY_ID` and `_SECRET_ACCESS_KEY` (and optionally `_REGION`). The bucket
     /// must hold no chunks.
     #[tokio::test]
+    #[ignore = "needs a real bucket: set KLENBA_TEST_S3_* and run with --ignored"]
     async fn conforms_with_a_real_bucket() {
         let var = |name: &str| std::env::var(format!("KLENBA_TEST_S3_{name}")).ok();
-        let (Some(endpoint), Some(bucket), Some(key), Some(secret)) = (
-            var("ENDPOINT"),
-            var("BUCKET"),
-            var("ACCESS_KEY_ID"),
-            var("SECRET_ACCESS_KEY"),
-        ) else {
-            return;
-        };
+        let needed = |name: &str| var(name).unwrap_or_else(|| panic!("set KLENBA_TEST_S3_{name}"));
         let settings = S3Settings {
-            endpoint: endpoint.parse().unwrap(),
-            bucket,
+            endpoint: needed("ENDPOINT").parse().unwrap(),
+            bucket: needed("BUCKET"),
             region: var("REGION").unwrap_or_else(|| "auto".into()),
-            access_key_id: key,
-            secret_access_key: secret,
+            access_key_id: needed("ACCESS_KEY_ID"),
+            secret_access_key: needed("SECRET_ACCESS_KEY"),
         };
         conformance::run(S3BlobStore::new(&settings).unwrap()).await;
     }

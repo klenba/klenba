@@ -416,8 +416,8 @@ pub trait NamespaceTx: Send + Sized {
 /// Durable Object's 2 MB limit on a value.
 pub const BATCH: usize = 1000;
 
-/// IDs as a JSON array of hex strings: `["ab01…", …]`.
-pub fn json_ids<T: fmt::Display>(ids: &[T]) -> String {
+/// Chunk IDs as a JSON array of hex strings: `["ab01…", …]`.
+pub fn json_ids(ids: &[ChunkId]) -> String {
     let items: Vec<String> = ids.iter().map(|id| format!("\"{id}\"")).collect();
     format!("[{}]", items.join(","))
 }
