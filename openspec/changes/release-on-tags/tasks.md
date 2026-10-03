@@ -19,8 +19,8 @@
 
 ## 3. Packages and repositories, built locally
 
-- [ ] 3.1 Add `packaging/nfpm.yaml` and `packaging/package.sh` (D6). The script writes `.deb`, `.rpm` and `.pkg.tar.zst` packages for both architectures, holding the binary, `LICENSE` and `THIRD-PARTY-NOTICES`, and signs the rpm and pacman packages with a given key. Verify locally with a throwaway key and the 2.2 binaries: `dpkg-deb -c`, `rpm -qpl` and `tar -tf` list the three files, and `rpm -K` checks the signature with the throwaway public key.
-- [ ] 3.2 Add `packaging/repo-apt.sh`, `repo-rpm.sh` and `repo-arch.sh` (D7). Each adds packages to a repository directory, keeps what's already there, and signs it. Verify each locally, in its own distribution's container, with a throwaway key:
+- [x] 3.1 Add `packaging/nfpm.yaml` and `packaging/package.sh` (D6). The script writes `.deb`, `.rpm` and `.pkg.tar.zst` packages for both architectures, holding the binary, `LICENSE` and `THIRD-PARTY-NOTICES`, and signs the rpm and pacman packages with a given key. Verify locally with a throwaway key and the 2.2 binaries: `dpkg-deb -c`, `rpm -qpl` and `tar -tf` list the three files, and `rpm -K` checks the signature with the throwaway public key.
+- [x] 3.2 Add `packaging/repo-apt.sh`, `repo-rpm.sh` and `repo-arch.sh` (D7). Each adds packages to a repository directory, keeps what's already there, and signs it. Verify each locally, in its own distribution's container, with a throwaway key:
   - build a repository from version `0.1.0`;
   - serve it with `python3 -m http.server`;
   - from a clean container of that distribution, add it with signature checking on, install klenba, and see `--version`;

@@ -89,7 +89,7 @@ There's no Developer ID signing and no notarization (proposal, Not here). Homebr
 Each repository has a script that works on a local directory, so it runs and is tested without credentials:
 - `packaging/repo-apt.sh` adds the `.deb` files to a `pool/` and regenerates `dists/stable/` with `apt-ftparchive`. It signs `InRelease` and `Release.gpg`.
 - `packaging/repo-rpm.sh` adds the `.rpm` files and runs `createrepo_c --update`. It signs `repomd.xml`.
-- `packaging/repo-arch.sh` adds the packages and their `.sig` files, and runs `repo-add --sign` for the `klenba` database of each architecture.
+- `packaging/repo-arch.sh` adds the packages and their `.sig` files, and runs `repo-add --verify --sign` for the `klenba` database of each architecture. nfpm can't sign pacman packages, so `package.sh` writes their `.sig` files with gpg.
 
 Each runs in a container of its own distribution (`debian:stable`, `fedora:latest`, `archlinux:latest`), where its tools are native.
 
@@ -102,7 +102,9 @@ Each runs in a container of its own distribution (`debian:stable`, `fedora:lates
 
 A publish job downloads its repository's current state from R2 with `rclone copy`, runs its script, and uploads with `rclone sync` scoped to that prefix. rclone is pinned. Its R2 credentials are an R2 API token limited to the downloads bucket.
 
-The repositories keep every version. The packages are a few MB, so there's no pruning for now.
+The repositories keep every version's files. apt and dnf index them all; pacman's database lists only the newest, so older pacman packages stay for downgrading by hand (`pacman -U <url>`). The packages are a few MB, so there's no pruning for now.
+
+`repo-add` writes `klenba.db` and `klenba.files` as symlinks, and a bucket keeps no links, so `repo-arch.sh` replaces them with copies. `apt-ftparchive release` goes through a temporary file, so `repo-apt.sh` sets its mode back to 0644.
 
 - *Forgejo's package registries*: unreachable away from home.
 - *Hosted services such as Cloudsmith or packagecloud*: they put the files outside Cloudflare, against the owner's requirement.

@@ -1,0 +1,45 @@
+# The klenba package, for Debian/Ubuntu (deb), Fedora (rpm) and Arch (archlinux), built
+# by packaging/package.sh from a staging directory holding klenba, LICENSE and
+# THIRD-PARTY-NOTICES. The version, architecture and signing key come from it.
+name: klenba
+version: ${KLENBA_VERSION}
+release: 1
+arch: ${KLENBA_ARCH}
+platform: linux
+section: utils
+priority: optional
+maintainer: Yuri Tománek
+description: |-
+  End-to-end encrypted file sync.
+  klenba keeps a folder in sync between computers through a server that stores only
+  data it cannot read.
+homepage: https://dl.klenba.app/
+license: LicenseRef-Proprietary
+
+contents:
+  - src: klenba
+    dst: /usr/bin/klenba
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/licenses/klenba/LICENSE
+    packager: rpm
+  - src: THIRD-PARTY-NOTICES
+    dst: /usr/share/licenses/klenba/THIRD-PARTY-NOTICES
+    packager: rpm
+  - src: LICENSE
+    dst: /usr/share/licenses/klenba/LICENSE
+    packager: archlinux
+  - src: THIRD-PARTY-NOTICES
+    dst: /usr/share/licenses/klenba/THIRD-PARTY-NOTICES
+    packager: archlinux
+  - src: LICENSE
+    dst: /usr/share/doc/klenba/copyright
+    packager: deb
+  - src: THIRD-PARTY-NOTICES
+    dst: /usr/share/doc/klenba/THIRD-PARTY-NOTICES
+    packager: deb
+
+rpm:
+  signature:
+    key_file: ${KLENBA_SIGNING_KEY_FILE}

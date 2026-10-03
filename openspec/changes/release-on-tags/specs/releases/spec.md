@@ -50,7 +50,7 @@ Every tarball and package SHALL contain klenba's license and the notices of the 
 - **THEN** the signature and the checksum both verify
 
 ### Requirement: Package repositories
-A release SHALL publish signed package repositories on `dl.klenba.app`: apt for Debian and Ubuntu, dnf for Fedora, and pacman for Arch and Omarchy, each for x86_64 and aarch64. Each repository SHALL keep the earlier versions. Once a computer has added a repository and klenba's key, the system's package manager SHALL install klenba, and upgrade it to each new release, with signature checking on.
+A release SHALL publish signed package repositories on `dl.klenba.app`: apt for Debian and Ubuntu, dnf for Fedora, and pacman for Arch and Omarchy, each for x86_64 and aarch64. Each repository SHALL keep the earlier versions' packages (pacman's database lists only the newest, as pacman's databases do). Once a computer has added a repository and klenba's key, the system's package manager SHALL install klenba, and upgrade it to each new release, with signature checking on.
 
 #### Scenario: Installed with apt
 - **WHEN** a Debian or Ubuntu computer adds klenba's apt repository and key as `docs/client.md` shows, and runs `apt install klenba`
