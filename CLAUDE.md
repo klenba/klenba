@@ -28,7 +28,7 @@ With `KLENBA_WORKER_URL`, `KLENBA_ADMIN_TOKEN` and `KLENBA_BACKUP_KEY` set, they
 
 `KLENBA_WRITE_VECTORS=1 cargo test -p klenba-core` regenerates `vectors/format-v1.json` after a format change. Check that the diff only adds lines.
 
-Deploys of the live Worker (`npx wrangler deploy` in `crates/klenba-worker`) are run by the owner, not by an agent. Any `[env.*]` in `wrangler.toml` must keep `routes = []`, because environments inherit `routes`, and a test deploy once took over `api.klenba.app`.
+A release is the owner pushing a version tag `vX.Y.Z`: CI then deploys the live Worker and publishes the clients (`docs/server.md`, "Releasing"). Agents never push tags and never deploy. `npx wrangler deploy` by hand, in `crates/klenba-worker`, is the owner's, for emergencies. Any `[env.*]` in `wrangler.toml` must keep `routes = []`, because environments inherit `routes`, and a test deploy once took over `api.klenba.app`.
 
 ## Architecture
 

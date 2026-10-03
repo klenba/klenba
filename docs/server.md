@@ -341,6 +341,47 @@ change it before the first deploy: an object stays where it was first created.
 Login throttling sees each client's address as Cloudflare gives it: there is nothing to
 configure. Backups need a key of yours: see [Back up on Cloudflare](#back-up-on-cloudflare).
 
+### Releasing
+
+A release deploys the Worker and publishes the client, from one version tag. Only the
+project's owner releases, from the repository:
+
+1. Set the new version in `Cargo.toml` (`[workspace.package]`), build once so
+   `Cargo.lock` follows, commit to `main` and push. Wait for CI to pass.
+2. Tag that commit with the version, and push the tag:
+
+   ```sh
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+CI then runs the whole suite on the tagged commit, and goes on only if it passes:
+
+1. It checks the tag is `v` and the workspace version, on a commit in `main`.
+2. It deploys the Worker, and waits until `https://api.klenba.app/v1/health` reports
+   the tagged commit. If it never does, nothing else is published.
+3. It builds the client: one universal executable for macOS, and static ones for Linux
+   on x86_64 and aarch64.
+4. It publishes to `https://dl.klenba.app` (the R2 bucket `klenba-downloads`): the
+   tarballs and `SHA256SUMS`, then the apt, dnf and pacman repositories, all signed with
+   the release key.
+5. It installs the new version from those repositories in clean Debian, Ubuntu, Fedora
+   and Arch containers, as [the client guide](client.md#install) shows.
+6. Last, it updates the Homebrew formula in the GitHub tap `klenba/homebrew-klenba`.
+
+A release that fails part way can be finished: run its failed jobs again from the run's
+page on the forge. Each step overwrites what it publishes, so nothing is left half done.
+
+To undo a bad Worker, roll it back to the version before (`npx wrangler rollback`), or
+release a fixed version. Package managers never move to an older version by themselves,
+so a bad client is fixed by releasing a newer one.
+
+A deploy by hand (`npx wrangler deploy`) is for emergencies only: it ships whatever the
+checkout holds, which the next release then replaces.
+
+What a release needs set up once, on Cloudflare, GitHub and the forge, is in
+[release-setup.md](release-setup.md).
+
 ### What is deployed
 
 The Worker answers which commit it was built from:

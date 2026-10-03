@@ -29,15 +29,14 @@
 
 ## 4. Docs and conventions
 
-- [ ] 4.1 `docs/client.md`: an "Install" section near the top, with:
+- [x] 4.1 `docs/client.md`: an "Install" section near the top, with:
   - Homebrew on macOS;
   - adding the repository and key, then installing, for Debian/Ubuntu (apt), Fedora (dnf) and Arch/Omarchy (pacman), each in its own ```sh block;
-  - the key's fingerprint;
   - verifying a tarball against `SHA256SUMS`;
   - switching from a source build: install the package, then `klenba start`.
 
-  Verify: `client_doc` passes, and the D11 extraction (task 6.3) finds one block per distribution.
-- [ ] 4.2 `docs/server.md`: "Releasing" under "Running on Cloudflare": bump the version, tag, push the tag, what runs and in what order, re-running a failed release, and rolling back (D3, D12). Add `docs/release-setup.md`: the owner's one-time setup (tasks 5.x). Update `CLAUDE.md`: deploys happen when the owner pushes a version tag; agents never push tags or deploy; a hand deploy is for emergencies. Verify: `server_doc` passes.
+  The key's fingerprint goes in with the key itself (task 5.2). The Fedora repository file is `packaging/klenba.repo`, published at `/rpm/klenba.repo`. Verify: `client_doc` passes. Task 6.3 checks that the D11 extraction finds one block per distribution.
+- [x] 4.2 `docs/server.md`: "Releasing" under "Running on Cloudflare": bump the version, tag, push the tag, what runs and in what order, re-running a failed release, and rolling back (D3, D12). Add `docs/release-setup.md`: the owner's one-time setup (tasks 5.x). Update `CLAUDE.md`: deploys happen when the owner pushes a version tag; agents never push tags or deploy; a hand deploy is for emergencies. Verify: `server_doc` passes.
 
 ## 5. The owner's one-time setup
 

@@ -6,6 +6,80 @@ leaves, so the server stores data it cannot read. This guide covers your account
 up, keeping your recovery key, signing in other computers, what to do if you forget your
 password) and [syncing your folder](#syncing-your-folder).
 
+## Install
+
+klenba runs on macOS (Apple silicon and Intel) and on Linux (x86_64 and aarch64). Each
+release is published at `https://dl.klenba.app`, signed with klenba's release key.
+
+### macOS
+
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install klenba/klenba/klenba
+```
+
+`brew upgrade` brings later releases.
+
+### Debian and Ubuntu
+
+Add klenba's repository and key once, then install:
+
+```sh
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/klenba.asc https://dl.klenba.app/klenba.asc
+echo "deb [signed-by=/etc/apt/keyrings/klenba.asc] https://dl.klenba.app/apt stable main" | sudo tee /etc/apt/sources.list.d/klenba.list
+sudo apt update
+sudo apt install klenba
+```
+
+`sudo apt upgrade` brings later releases.
+
+### Fedora
+
+Add klenba's repository once, then install. dnf asks to import klenba's key the first
+time:
+
+```sh
+sudo curl -fsSLo /etc/yum.repos.d/klenba.repo https://dl.klenba.app/rpm/klenba.repo
+sudo dnf install klenba
+```
+
+`sudo dnf upgrade` brings later releases.
+
+### Arch and Omarchy
+
+Add klenba's key and repository once, then install:
+
+```sh
+curl -fsSL https://dl.klenba.app/klenba.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key "klenba releases"
+printf '\n[klenba]\nServer = https://dl.klenba.app/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu klenba
+```
+
+`sudo pacman -Syu` brings later releases.
+
+### Checking a download yourself
+
+Each release's files are also at `https://dl.klenba.app/releases/<version>/`: a tarball
+per platform, and `SHA256SUMS` with its signature, `SHA256SUMS.asc`. To check a tarball
+against them, with klenba's key imported (`curl -fsSL https://dl.klenba.app/klenba.asc |
+gpg --import`):
+
+```sh
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+On macOS, install with Homebrew rather than from a tarball: macOS keeps a downloaded
+program from running until you allow it in System Settings.
+
+### If you built klenba yourself
+
+Remove that copy (`cargo uninstall klenba-client`), install as above, then run
+`klenba start` again, so the background sync runs the installed klenba.
+
 ## Sign up
 
 Your server's admin gives you an invite code. Then:
