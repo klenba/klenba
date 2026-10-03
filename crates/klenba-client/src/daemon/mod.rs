@@ -128,6 +128,7 @@ fn write_status(paths: &Paths, machine: &Machine, shown: &Shown) {
         last_success: machine.last_success().map(unix),
         skipped: shown.skipped.clone(),
         notes: shown.notes.clone(),
+        version: Some(env!("KLENBA_COMMIT").into()),
     };
     // Losing a status update is not worth stopping the daemon for.
     let _ = status::write(paths, &status);

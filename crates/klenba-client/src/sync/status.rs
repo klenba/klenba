@@ -42,6 +42,9 @@ pub struct DaemonStatus {
     /// Anything else worth knowing, such as watching falling back to regular scans.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// The commit the daemon was built from. None from a daemon older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 pub fn status_path(paths: &Paths) -> PathBuf {
@@ -63,9 +66,9 @@ pub fn read(paths: &Paths) -> Option<DaemonStatus> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// The "Background sync" lines of `klenba status`, given whether a daemon is running and
-/// what it last wrote.
-pub fn describe(running: bool, status: Option<&DaemonStatus>) -> Vec<String> {
+/// The "Background sync" lines of `klenba status`, given whether a daemon is running, what
+/// it last wrote, and this klenba's commit (`ours`), to note a daemon running another.
+pub fn describe(running: bool, status: Option<&DaemonStatus>, ours: &str) -> Vec<String> {
     let when = |t: i64| format_time(t);
     let last = |s: &DaemonStatus| match s.last_success {
         Some(t) => format!("last synced {}", when(t)),
@@ -92,6 +95,16 @@ pub fn describe(running: bool, status: Option<&DaemonStatus>) -> Vec<String> {
             });
             lines.extend(s.skipped.iter().map(|item| format!("  not synced: {item}")));
             lines.extend(s.notes.iter().map(|note| format!("  {note}")));
+            let restart = "`klenba start` restarts it on this one";
+            match s.version.as_deref() {
+                Some(theirs) if theirs == ours => {}
+                Some(theirs) => lines.push(format!(
+                    "  the background sync runs klenba {theirs}, not this one ({ours}); {restart}"
+                )),
+                None => lines.push(format!(
+                    "  the background sync runs an older klenba that doesn't say which; {restart}"
+                )),
+            }
         }
         (true, None) => lines.push("Background sync: starting".into()),
         (false, Some(s)) if s.state == DaemonState::Stopped => {
@@ -110,6 +123,8 @@ mod tests {
     use super::*;
 
     const T: i64 = 1_800_000_000;
+    /// This klenba's commit, and the daemon's unless a test says otherwise.
+    const OURS: &str = "8c57aad";
 
     fn status(state: DaemonState, reason: Option<&str>) -> DaemonStatus {
         DaemonStatus {
@@ -119,6 +134,7 @@ mod tests {
             last_success: Some(T - 60),
             skipped: Vec::new(),
             notes: Vec::new(),
+            version: Some(OURS.into()),
         }
     }
 
@@ -141,7 +157,7 @@ mod tests {
     fn what_klenba_status_says() {
         let idle = status(DaemonState::Idle, None);
         assert_eq!(
-            describe(true, Some(&idle)),
+            describe(true, Some(&idle), OURS),
             vec![format!(
                 "Background sync: idle, last synced {}",
                 format_time(T - 60)
@@ -155,7 +171,7 @@ mod tests {
             ),
         );
         paused.skipped = vec!["what?.txt: not synced, the name contains '?'".into()];
-        let lines = describe(true, Some(&paused));
+        let lines = describe(true, Some(&paused), OURS);
         assert!(lines[0].starts_with(&format!("Background sync: paused since {}", format_time(T))));
         assert!(lines[0].contains("klenba sync --allow-deletes"));
         assert_eq!(
@@ -164,20 +180,51 @@ mod tests {
         );
 
         let offline = status(DaemonState::Offline, Some("cannot reach the server"));
-        assert!(describe(true, Some(&offline))[0].contains("offline since"));
+        assert!(describe(true, Some(&offline), OURS)[0].contains("offline since"));
 
         // A daemon that stopped because the computer was signed out says so afterwards.
         let stopped = status(DaemonState::Stopped, Some("this computer was signed out"));
-        assert!(describe(false, Some(&stopped))[0].contains("stopped since"));
+        assert!(describe(false, Some(&stopped), OURS)[0].contains("stopped since"));
 
         // Not running: a file left by a daemon that died is ignored.
         for leftover in [None, Some(&idle), Some(&paused)] {
-            let lines = describe(false, leftover);
+            let lines = describe(false, leftover, OURS);
             assert_eq!(lines.len(), 1);
             assert!(
                 lines[0].contains("not running") && lines[0].contains("klenba start"),
                 "{lines:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_background_sync_running_another_klenba_is_named() {
+        let mut idle = status(DaemonState::Idle, None);
+        idle.version = Some("1111111".into());
+        let lines = describe(true, Some(&idle), OURS);
+        assert_eq!(
+            lines[1],
+            "  the background sync runs klenba 1111111, not this one (8c57aad); \
+             `klenba start` restarts it on this one"
+        );
+
+        // A daemon from before versions were recorded.
+        idle.version = None;
+        let lines = describe(true, Some(&idle), OURS);
+        assert_eq!(
+            lines[1],
+            "  the background sync runs an older klenba that doesn't say which; \
+             `klenba start` restarts it on this one"
+        );
+
+        // Not running: nothing to restart, so nothing about versions.
+        assert_eq!(describe(false, Some(&idle), OURS).len(), 1);
+    }
+
+    #[test]
+    fn a_status_from_an_older_daemon_reads() {
+        let old: DaemonStatus =
+            serde_json::from_str(r#"{"state":"idle","since":1800000000}"#).unwrap();
+        assert_eq!(old.version, None);
     }
 }

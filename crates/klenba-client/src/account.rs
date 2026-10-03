@@ -726,6 +726,7 @@ pub async fn status(
     let background = crate::sync::status::describe(
         crate::sync::lock::daemon_running(paths),
         crate::sync::status::read(paths).as_ref(),
+        env!("KLENBA_COMMIT"),
     );
     prompt.say(&format!(
         "Signed in as {} on {}\nThis computer: {name} ({})\nStorage: {storage}\n{}\n{}",

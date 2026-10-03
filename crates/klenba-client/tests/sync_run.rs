@@ -630,6 +630,7 @@ async fn status_shows_the_background_sync() {
             last_success: Some(now - 300),
             skipped: Vec::new(),
             notes: Vec::new(),
+            version: Some(env!("KLENBA_COMMIT").into()),
         },
     )
     .unwrap();

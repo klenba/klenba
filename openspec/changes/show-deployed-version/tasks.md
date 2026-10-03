@@ -20,7 +20,7 @@
 - [x] 3.1 `klenba status` asks for health alongside the account and devices, and shows `Versions: this klenba <commit>, server <version or unknown>` (D5). Update `docs/client.md`. Verify:
   - in `crates/klenba-client/tests/flows.rs` (`status_without_the_server`), `status` with the server stopped shows this klenba's commit and `server unknown`, and succeeds; restarted, the test server (the home server, which reports no version) still shows `server unknown`;
   - the line's formatting is unit-tested for a known server version.
-- [ ] 3.2 The daemon writes its `KLENBA_COMMIT` in `status.json`, and `describe` notes a running daemon whose version differs or is missing (D6). Document the note in `docs/client.md` under the background sync's status. Verify:
+- [x] 3.2 The daemon writes its `KLENBA_COMMIT` in `status.json`, and `describe` notes a running daemon whose version differs or is missing (D6). Document the note in `docs/client.md` under the background sync's status. Verify:
   - unit tests in `sync/status.rs`: same version, no note; a different version, the note naming it and `klenba start`; no version (an older daemon's file), the "doesn't say which" note; not running, no note;
   - a `status.json` without `version` still reads.
 

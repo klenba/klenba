@@ -314,6 +314,9 @@ service on the new version.
 On macOS it runs its own copy, so run `klenba start` again after every update too. macOS
 may then ask for local network access again.
 
+`klenba status` tells you when the background sync runs a different klenba from the one
+you asked, and names the commit it runs. `klenba start` switches it over.
+
 ## Status and signing out
 
 ```sh
