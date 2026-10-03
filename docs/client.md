@@ -80,8 +80,10 @@ program from running until you allow it in System Settings.
 
 ### If you built klenba yourself
 
-Remove that copy (`cargo uninstall klenba-client`), install as above, then run
-`klenba start` again, so the background sync runs the installed klenba.
+Install as above, then remove your own copy: `cargo uninstall klenba-client` if you
+installed it with cargo, or delete the file if you copied it somewhere such as
+`~/.local/bin`. A copy left earlier in your PATH would run instead of the installed one.
+Then run `klenba start` again, so the background sync runs the installed klenba.
 
 ## Sign up
 
