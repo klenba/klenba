@@ -40,3 +40,7 @@ None.
 - `docs/server.md`: watching the Worker on Cloudflare.
 - The owner's Cloudflare account: the next deploy starts keeping logs and traces. Workers Logs and traces count against the Workers Paid plan's included events. At klenba's traffic (one user) that is far below the allowance.
 - No new crates, and no change to the API or the client.
+
+## Comments
+
+- 2026-10-04: the release jobs deployed this with `v0.1.0`, and the Worker now runs `v0.1.1` (`a718302`). The owner checked the dashboard: the request lines (such as `{"route":"wait","method":"POST","status":200,"ms":50056}`, with no path or credentials) and the traces both work. The traces show the calls to the Durable Objects and their SQL statements, without values. The owner then asked for APM, which this change left out. That goes to `export-telemetry-to-posthog`.
