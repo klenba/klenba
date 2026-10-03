@@ -263,8 +263,11 @@ jobs:
 
   # The client for Linux, as static executables for x86_64 and aarch64 that run on any
   # distribution (packaging/build-linux.sh). On main, to catch a broken build before a
-  # release; on a version tag, for the release, which takes them from the artifact.
+  # release; on a version tag, for the release, which takes them from the artifact. After
+  # `worker`: run beside it on one runner, the cross build slowed the Worker's tests until
+  # one lost its connection to Miniflare.
   build-linux:
+    needs: worker
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     container:
