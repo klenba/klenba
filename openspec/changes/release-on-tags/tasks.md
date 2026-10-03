@@ -36,7 +36,7 @@
   - switching from a source build: install the package, then `klenba start`.
 
   The key's fingerprint goes in with the key itself (task 5.2). The Fedora repository file is `packaging/klenba.repo`, published at `/rpm/klenba.repo`. Verify: `client_doc` passes. Task 6.3 checks that the D11 extraction finds one block per distribution.
-- [x] 4.2 `docs/server.md`: "Releasing" under "Running on Cloudflare": bump the version, tag, push the tag, what runs and in what order, re-running a failed release, and rolling back (D3, D12). Add `docs/release-setup.md`: the owner's one-time setup (tasks 5.x). Update `CLAUDE.md`: deploys happen when the owner pushes a version tag; agents never push tags or deploy; a hand deploy is for emergencies. Verify: `server_doc` passes.
+- [x] 4.2 `docs/server.md`: "Releasing" under "Running on Cloudflare": bump the version, tag, push the tag, what runs and in what order, re-running a failed release, and rolling back (D3, D13). Add `docs/release-setup.md`: the owner's one-time setup (tasks 5.x). Update `CLAUDE.md`: deploys happen when the owner pushes a version tag; agents never push tags or deploy; a hand deploy is for emergencies. Verify: `server_doc` passes.
 
 ## 5. The owner's one-time setup
 
@@ -51,7 +51,7 @@
 
 ## 6. Release jobs and the first release
 
-- [ ] 6.1 Add `deploy-worker` (D3) and the publish jobs `publish-files`, `publish-apt`, `publish-rpm` and `publish-arch` (D7, D12) to `ci.yml`, on tags only. They use the scripts from groups 1 and 3, and the order D12 gives. Verify before any tag:
+- [ ] 6.1 Add `deploy-worker` (D3) and the publish jobs `publish-files`, `publish-apt`, `publish-rpm` and `publish-arch` (D7, D13) to `ci.yml`, on tags only. They use the scripts from groups 1 and 3, and the order D13 gives. Verify before any tag:
   - `ci.yml` parses (`forgejo-runner validate` or a branch push that runs only the non-tag jobs);
   - each publish job's script runs locally against a scratch directory, with the rclone steps left out.
 - [ ] 6.2 Add `packaging/homebrew/klenba.rb` and the `homebrew` job (D9). Verify locally: the filled formula passes `ruby -c`, and with the version and SHA-256 of a 2.3 build, `brew install --formula ./klenba.rb` on the owner's Mac installs a klenba that prints them. The owner runs this one, since brew won't run as root.

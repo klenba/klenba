@@ -100,7 +100,12 @@ Each runs in a container of its own distribution (`debian:stable`, `fedora:lates
 - `/releases/<version>/` for tarballs and `SHA256SUMS`;
 - `/klenba.asc` for the release key's public half.
 
-A publish job downloads its repository's current state from R2 with `rclone copy`, runs its script, and uploads with `rclone sync` scoped to that prefix. rclone is pinned. Its R2 credentials are an R2 API token limited to the downloads bucket.
+A publish job works in three steps, with rclone pinned (`packaging/r2.sh`) and an R2 API token limited to the downloads bucket:
+1. It downloads its repository's current state from R2. It copies from the bucket's root through a filter (`--filter '+ /apt/**' --filter '- **'`), not from the prefix itself: rclone fails on a prefix that doesn't exist yet, as on the first release.
+2. It runs its script.
+3. It uploads the new packages first, then `rclone sync`s the repository, so no index ever names a package that isn't there yet.
+
+Every upload is marked `Cache-Control: no-cache`. Cloudflare caches what a custom domain serves, and a stale `Packages.gz` or `repomd.xml` after a release would break installs with hash mismatches. With `no-cache`, the edge checks each file with R2 before serving it.
 
 The repositories keep every version's files. apt and dnf index them all; pacman's database lists only the newest, so older pacman packages stay for downgrading by hand (`pacman -U <url>`). The packages are a few MB, so there's no pruning for now.
 
@@ -139,12 +144,16 @@ aarch64 packages get only `file` checks. The runners are x86_64, and an emulator
 
 Homebrew is checked by hand (task 6.2): the Mac runner runs as root, and Homebrew refuses to run as root.
 
-### D12. Ordering and re-runs
+### D12. Artifacts between jobs
+
+The binaries, packages and downloads pass between jobs as workflow artifacts. GitHub's `actions/upload-artifact@v4` and `download-artifact@v4` refuse to run anywhere but github.com (`GHESNotSupportedError`, seen on the first run). The jobs therefore use Forgejo's forks, `https://code.forgejo.org/forgejo/upload-artifact` and `download-artifact` (`v4`), pinned by commit like `checkout`.
+
+### D13. Ordering and re-runs
 
 The jobs run in this order:
-1. `release-check`, and the suite;
-2. `deploy-worker`, alongside `build-linux` and `build-macos`;
-3. `publish-files` (tarballs, `SHA256SUMS`, the key), alongside `publish-apt`, `publish-rpm` and `publish-arch`;
+1. `release-check`, and the suite, alongside `build-linux` and `build-macos`;
+2. `deploy-worker`, after the suite; and `package`, after the builds, which makes and signs the packages and downloads once for every publish job;
+3. after both, `publish-files` (tarballs, `SHA256SUMS`, the key), alongside `publish-apt`, `publish-rpm` and `publish-arch`;
 4. `smoke`;
 5. `homebrew`.
 
@@ -155,7 +164,7 @@ Every publish step overwrites or re-indexes, so re-running a failed run finishes
 - [Pushing a tag deploys production] → only the owner tags; `CLAUDE.md` forbids agents to push tags; D2's checks stop a mistyped one.
 - [Secrets on home runners: the Cloudflare tokens, the R2 key, the release key and the GitHub token] → each token is limited to what its job does. Release jobs run only for tags, and only the owner can push tags. The forge isn't reachable from outside, so nobody else can open pull requests.
 - [aws-lc-sys under zig for aarch64 musl may not build] → task 2.2 proves it first. If it fails, aarch64 is dropped from this change and recorded, rather than replacing the cross toolchain.
-- [A partly published release] → D12's order and re-runs.
+- [A partly published release] → D13's order and re-runs.
 - [The release key leaks] → rotate it: publish the new key, re-sign the repositories, and document the change. Users re-import the key once.
 - [Releases need the home runners] → a release waits for them. Nothing is lost.
 

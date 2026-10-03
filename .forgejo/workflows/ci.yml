@@ -301,8 +301,12 @@ jobs:
           git config --global --add safe.directory '*'
           packaging/build-linux.sh dist
 
+      # Every platform's packages and tarballs carry these.
+      - name: Write the third-party notices
+        run: packaging/notices.sh dist/THIRD-PARTY-NOTICES
+
       - name: Keep the executables
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
         with:
           name: klenba-linux
           path: dist/
@@ -351,8 +355,294 @@ jobs:
         run: packaging/build-macos.sh dist
 
       - name: Keep the executable
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
         with:
           name: klenba-macos
           path: dist/
           if-no-files-found: error
+
+  # ---- A release: only for a version tag, after the whole suite (docs/server.md,
+  # Releasing). In order: the Worker, then the downloads and repositories, then the
+  # smoke test, and the Homebrew tap last, so it never points at a file not there yet.
+
+  # Deploys the Worker from the tagged commit, then waits for its health to say so.
+  deploy-worker:
+    needs: [release-check, check, worker, image, test-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1.98.1
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      NODE_VERSION: "24.15.0"
+      NODE_SHA256: 472655581fb851559730c48763e0c9d3bc25975c59d518003fc0849d3e4ba0f6
+    steps:
+      - name: Install Node.js
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends xz-utils zstd
+          curl -sSfL --retry 5 --retry-delay 10 -o /tmp/node.tar.xz \
+            "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install the toolchain and the WebAssembly target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      # The worker job's cache: worker-build, crates and compiled dependencies.
+      - name: Restore the cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            /usr/local/cargo/bin/worker-build
+            /root/.npm
+            target
+          key: worker-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            worker-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - name: Install worker-build and wrangler
+        run: |
+          command -v worker-build || cargo install --locked worker-build@0.8.7
+          cd crates/klenba-worker && npm ci --no-audit --no-fund
+
+      # The top-level Worker only, never an environment: it keeps api.klenba.app.
+      - name: Deploy
+        working-directory: crates/klenba-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          git config --global --add safe.directory '*'
+          npx wrangler deploy
+
+      - name: Check it runs the tagged commit
+        run: packaging/check-worker.sh https://api.klenba.app "$(git rev-parse --short HEAD)"
+
+  # The packages and the downloads, made and signed once for every publish job.
+  package:
+    needs: [release-check, build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: debian:stable
+    steps:
+      - name: Install Node.js, gpg and curl
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update && apt-get install -y --no-install-recommends nodejs gnupg curl ca-certificates
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: klenba-linux
+          path: dist
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: klenba-macos
+          path: dist
+
+      - name: Package and sign
+        env:
+          KLENBA_RELEASE_KEY: ${{ secrets.KLENBA_RELEASE_KEY }}
+        run: |
+          key=$(mktemp)
+          printf '%s\n' "$KLENBA_RELEASE_KEY" >"$key"
+          export KLENBA_SIGNING_KEY_FILE="$key"
+          version=${GITHUB_REF_NAME#v}
+          packaging/package.sh "$version" dist
+          packaging/release-files.sh "$version" dist files
+          rm -f "$key"
+
+      - uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: klenba-files
+          path: files/
+          if-no-files-found: error
+      - uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: klenba-packages
+          path: dist/packages/
+          if-no-files-found: error
+
+  # The tarballs, SHA256SUMS, the public key and Fedora's repository file.
+  publish-files:
+    needs: [package, deploy-worker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: debian:stable
+    env:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Install Node.js, curl and unzip
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update && apt-get install -y --no-install-recommends nodejs curl unzip ca-certificates
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: klenba-files
+          path: files
+      - name: Upload
+        run: packaging/r2.sh copy files r2:klenba-downloads
+
+  # Each repository: its current state from R2, the new packages added and signed, the
+  # packages uploaded first and the indexes after, so no index names a missing file. The
+  # state is copied from the bucket's root through a filter, which also works the first
+  # time, when the repository's prefix doesn't exist yet.
+  publish-apt:
+    needs: [package, deploy-worker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: debian:stable
+    env:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Install Node.js and the repository tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update && apt-get install -y --no-install-recommends nodejs apt-utils gnupg curl unzip ca-certificates
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: klenba-packages
+          path: packages
+      - name: Publish
+        env:
+          KLENBA_RELEASE_KEY: ${{ secrets.KLENBA_RELEASE_KEY }}
+        run: |
+          key=$(mktemp)
+          printf '%s\n' "$KLENBA_RELEASE_KEY" >"$key"
+          packaging/r2.sh copy r2:klenba-downloads state --filter '+ /apt/**' --filter '- **'
+          KLENBA_SIGNING_KEY_FILE="$key" packaging/repo-apt.sh state/apt packages/*.deb
+          rm -f "$key"
+          packaging/r2.sh copy state/apt/pool r2:klenba-downloads/apt/pool
+          packaging/r2.sh sync state/apt r2:klenba-downloads/apt
+
+  publish-rpm:
+    needs: [package, deploy-worker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    env:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Install Node.js and the repository tools
+        run: dnf install -y nodejs createrepo_c gnupg2 unzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: klenba-packages
+          path: packages
+      - name: Publish
+        env:
+          KLENBA_RELEASE_KEY: ${{ secrets.KLENBA_RELEASE_KEY }}
+        run: |
+          key=$(mktemp)
+          printf '%s\n' "$KLENBA_RELEASE_KEY" >"$key"
+          packaging/r2.sh copy r2:klenba-downloads state \
+            --filter '- /rpm/klenba.repo' --filter '+ /rpm/**' --filter '- **'
+          KLENBA_SIGNING_KEY_FILE="$key" packaging/repo-rpm.sh state/rpm packages/*.rpm
+          rm -f "$key"
+          packaging/r2.sh copy state/rpm r2:klenba-downloads/rpm --filter '+ *.rpm' --filter '- **'
+          packaging/r2.sh sync state/rpm r2:klenba-downloads/rpm --filter '- /klenba.repo'
+
+  publish-arch:
+    needs: [package, deploy-worker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    env:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Install Node.js and unzip
+        run: pacman -Sy --noconfirm nodejs unzip
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: klenba-packages
+          path: packages
+      - name: Publish
+        env:
+          KLENBA_RELEASE_KEY: ${{ secrets.KLENBA_RELEASE_KEY }}
+        run: |
+          key=$(mktemp)
+          printf '%s\n' "$KLENBA_RELEASE_KEY" >"$key"
+          packaging/r2.sh copy r2:klenba-downloads state --filter '+ /arch/**' --filter '- **'
+          KLENBA_SIGNING_KEY_FILE="$key" packaging/repo-arch.sh state/arch packages/*.pkg.tar.zst
+          rm -f "$key"
+          packaging/r2.sh copy state/arch r2:klenba-downloads/arch \
+            --filter '+ *.pkg.tar.zst' --filter '+ *.pkg.tar.zst.sig' --filter '- **'
+          packaging/r2.sh sync state/arch r2:klenba-downloads/arch
+
+  # Installs the release the way users do, in clean containers on the runner's Docker.
+  smoke:
+    needs: [publish-files, publish-apt, publish-rpm, publish-arch]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: docker:29-cli
+    steps:
+      - name: Install Node.js
+        run: apk add --no-cache nodejs
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install from the repositories
+        run: packaging/smoke.sh "${GITHUB_REF_NAME#v}"
+
+  # Last: the formula in the GitHub tap, pointing at the macOS tarball just published.
+  homebrew:
+    needs: [smoke]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:3
+    steps:
+      - name: Install Node.js and git
+        run: apk add --no-cache nodejs git
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: https://code.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e # v4
+        with:
+          name: klenba-files
+          path: files
+      - name: Update the formula
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          sha256=$(sha256sum "files/releases/$version/klenba-$version-macos-universal.tar.gz" | cut -d' ' -f1)
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/klenba/homebrew-klenba.git" tap
+          mkdir -p tap/Formula
+          packaging/homebrew.sh "$version" "$sha256" tap/Formula/klenba.rb
+          cd tap
+          git symbolic-ref HEAD refs/heads/main
+          git add Formula/klenba.rb
+          if git diff --cached --quiet; then
+            echo "homebrew: the formula is already at $version"
+          else
+            git -c user.name="klenba releases" -c user.email="noreply@klenba.app" \
+              commit -m "klenba $version"
+            git push origin main
+          fi
