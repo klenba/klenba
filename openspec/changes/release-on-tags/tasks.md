@@ -9,7 +9,7 @@
 
 ## 2. Builds on every push to `main`
 
-- [ ] 2.1 Add the `release-check` job to `ci.yml` (D2): it runs on tags only, and checks that the tag equals `v` + the workspace version and that the commit is on `main`. Verify:
+- [x] 2.1 Add the `release-check` job to `ci.yml` (D2): it runs on tags only, and checks that the tag equals `v` + the workspace version and that the commit is on `main`. Verify:
   - the checking script runs locally: it passes for `v0.1.0` at a commit on `main`, and fails, naming both, for `v0.1.1`;
   - `ci.yml` still runs unchanged on a branch push (watch the run through the API).
 - [ ] 2.2 Add the `build-linux` job (D4): pinned zig and cargo-zigbuild, `safe.directory`, both musl targets, the `file` checks, the x86_64 `--version` check, and the binaries uploaded as artifacts. It runs on pushes to `main` and on tags. Verify:
