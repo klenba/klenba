@@ -40,20 +40,20 @@
 
 ## 5. The owner's one-time setup
 
-- [ ] 5.1 (Owner) On Cloudflare:
+- [x] 5.1 (Owner) On Cloudflare:
   - create the R2 bucket `klenba-downloads`, give it the custom domain `dl.klenba.app`, and check that `curl -I https://dl.klenba.app/` answers;
   - create an R2 API token with write access to that bucket only;
   - create an API token that can deploy the Worker.
 
   Set the Forgejo secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
 - [x] 5.2 (Owner) Create the RSA-4096 release key as `docs/release-setup.md` shows. Set its private half as the secret `KLENBA_RELEASE_KEY`, and commit its public half as `packaging/klenba.asc`, with its fingerprint in `docs/client.md`.
-- [ ] 5.3 (Owner) Create the GitHub repository `klenba/homebrew-klenba` (public, empty), and a fine-grained token with contents write on it alone, set as the secret `HOMEBREW_TAP_TOKEN`.
+- [x] 5.3 (Owner) Create the GitHub repository `klenba/homebrew-klenba` (public, empty), and a fine-grained token with contents write on it alone, set as the secret `HOMEBREW_TAP_TOKEN`.
 
 ## 6. Release jobs and the first release
 
 - [x] 6.1 Add `deploy-worker` (D3) and the publish jobs `publish-files`, `publish-apt`, `publish-rpm` and `publish-arch` (D7, D13) to `ci.yml`, on tags only. They use the scripts from groups 1 and 3, and the order D13 gives. Verify before any tag:
   - `ci.yml` parses (`forgejo-runner validate` or a branch push that runs only the non-tag jobs);
   - each publish job's script runs locally against a scratch directory, with the rclone steps left out.
-- [ ] 6.2 Add `packaging/homebrew/klenba.rb` and the `homebrew` job (D9). Verify locally: the filled formula passes `ruby -c`, and with the version and SHA-256 of a 2.3 build, `brew install --formula ./klenba.rb` on the owner's Mac installs a klenba that prints them. The owner runs this one, since brew won't run as root.
+- [x] 6.2 Add `packaging/homebrew/klenba.rb` and the `homebrew` job (D9). Verify locally: the filled formula passes `ruby -c`, and `packaging/homebrew.sh` refuses a malformed SHA-256. Installing it with Homebrew needs its tarball on `dl.klenba.app`, which only a release publishes, and Homebrew won't run as root on the Mac runner, so the owner installs it at the first release (6.4).
 - [x] 6.3 Add the `smoke` job (D11), which extracts the install commands from `docs/client.md`. Verify: run its script locally against the 3.2 test repositories, served locally, with `dl.klenba.app` swapped for the local address.
 - [ ] 6.4 (Owner) Release `v0.1.0`: `git tag v0.1.0 && git push origin v0.1.0`. Check that every job passes, `curl https://api.klenba.app/v1/health` reports the tag's commit, and the smoke job passes. Install klenba with pacman on the Omarchy computer and with Homebrew on the Mac, then run `klenba start` on each. Record the result under `## Comments` in `proposal.md`.
