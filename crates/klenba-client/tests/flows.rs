@@ -679,6 +679,10 @@ async fn status_without_the_server() {
         format!("Signed in as bob on {}", server.url),
         "This computer: laptop (".to_owned(),
         "Storage: unknown; the server can't be reached right now (".to_owned(),
+        format!(
+            "Versions: this klenba {}, server unknown",
+            env!("KLENBA_COMMIT")
+        ),
         "Background sync: not running".to_owned(),
     ] {
         assert!(shown.contains(&line), "{line:?} missing from:\n{shown}");
@@ -691,11 +695,14 @@ async fn status_without_the_server() {
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        quiet.transcript().contains("Storage: 0 B of unlimited"),
-        "{}",
-        quiet.transcript()
+    let shown = quiet.transcript();
+    assert!(shown.contains("Storage: 0 B of unlimited"), "{shown}");
+    // The home server reports no version.
+    let versions = format!(
+        "Versions: this klenba {}, server unknown",
+        env!("KLENBA_COMMIT")
     );
+    assert!(shown.contains(&versions), "{shown}");
 }
 
 #[tokio::test]

@@ -700,8 +700,10 @@ pub async fn status(
         let account = session.client.account().await?;
         let devices = session.client.devices().await?.devices;
         Ok::<_, Error>((account, devices))
-    }
-    .await;
+    };
+    // The server's version is extra: any failure to get it is only `unknown`.
+    let server_version = async { session.client.health().await.ok().and_then(|h| h.version) };
+    let (from_server, server_version) = tokio::join!(from_server, server_version);
     let (name, storage, account) = match from_server {
         Ok((account, devices)) => {
             let name = devices
@@ -726,18 +728,41 @@ pub async fn status(
         crate::sync::status::read(paths).as_ref(),
     );
     prompt.say(&format!(
-        "Signed in as {} on {}\nThis computer: {name} ({})\nStorage: {storage}\n{}",
+        "Signed in as {} on {}\nThis computer: {name} ({})\nStorage: {storage}\n{}\n{}",
         config.username,
         config.server,
         config.device_id,
+        versions(server_version.as_deref()),
         background.join("\n")
     ));
     Ok(account)
 }
 
+/// This klenba's commit and the server's, or `unknown` for a server that didn't say.
+fn versions(server: Option<&str>) -> String {
+    format!(
+        "Versions: this klenba {}, server {}",
+        env!("KLENBA_COMMIT"),
+        server.unwrap_or("unknown")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_name_both_commits() {
+        let ours = env!("KLENBA_COMMIT");
+        assert_eq!(
+            versions(Some("1a2b3c4")),
+            format!("Versions: this klenba {ours}, server 1a2b3c4")
+        );
+        assert_eq!(
+            versions(None),
+            format!("Versions: this klenba {ours}, server unknown")
+        );
+    }
 
     #[test]
     fn words_match_leniently() {

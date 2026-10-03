@@ -321,6 +321,11 @@ klenba status
 klenba logout
 ```
 
+`status` shows the account, this computer, the storage used and the background sync. It
+also shows which commit this klenba and the server were built from, as
+`Versions: this klenba 8c57aad, server 1a2b3c4`. The server's is `unknown` when it can't
+be reached or doesn't say.
+
 `logout` signs this computer out on the server, then stops the background sync and removes
 its keys, settings and sync state. Your files stay in the folder; after signing in again, the next sync adopts them
 without uploading anything again.
