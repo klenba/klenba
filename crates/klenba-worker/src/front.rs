@@ -282,6 +282,7 @@ impl Front<'_> {
                 accounts.ping().await?;
                 json(&HealthResponse {
                     status: "ok".into(),
+                    version: Some(env!("KLENBA_COMMIT").into()),
                 })
             }
             Route::Invite(code) => json(&accounts.invite_info(code.to_owned(), now).await?),

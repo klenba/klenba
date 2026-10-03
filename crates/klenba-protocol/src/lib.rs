@@ -706,4 +706,8 @@ pub struct WaitResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
+    /// The commit the server was built from: `8c57aad`, `8c57aad-dirty` or `unknown`. A
+    /// server on Cloudflare reports it; the home server and older Workers don't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }

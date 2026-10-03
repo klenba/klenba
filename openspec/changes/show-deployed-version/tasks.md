@@ -9,9 +9,9 @@
 
 ## 2. The Worker's health answers its version
 
-- [ ] 2.1 Add the optional `version` to `HealthResponse` (D4). Have the Worker's health answer `Some(env!("KLENBA_COMMIT"))`, and the home server keep answering `None`. Update `GET /v1/health` in `docs/protocol.md`. Add "What is deployed" to `docs/server.md` under "Running on Cloudflare": `curl https://api.klenba.app/v1/health` and `git log <version>..main`. Verify:
-  - a `klenba-protocol` unit test: `{"status":"ok"}` parses with `version: None`, and `None` serializes without the field;
-  - the health test in `crates/klenba-worker/tests/workerd.rs` asserts `version` is the commit computed as in 1.1 (`cargo test -p klenba-worker -- --ignored`);
+- [x] 2.1 Add the optional `version` to `HealthResponse` (D4). Have the Worker's health answer `Some(env!("KLENBA_COMMIT"))`, and the home server keep answering `None`. Update `GET /v1/health` in `docs/protocol.md`. Add "What is deployed" to `docs/server.md` under "Running on Cloudflare": `curl https://api.klenba.app/v1/health` and `git log <version>..main`. Verify:
+  - `klenba-protocol`'s samples: `health` (unchanged, `{"status":"ok"}`) round-trips with `version: None`, so `None` serializes without the field; `health_with_version` round-trips with one;
+  - a health test in `crates/klenba-worker/tests/workerd.rs` asserts `version` is the commit computed as in 1.1, or only that it is there for a deployed Worker (`cargo test -p klenba-worker -- --ignored`);
   - `cargo test -p klenba-server` passes unchanged, including `klenba-server health`, along with `protocol_doc` and `server_doc`;
   - `cargo check -p klenba-worker --target wasm32-unknown-unknown` is clean.
 

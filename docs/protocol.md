@@ -55,7 +55,11 @@ Commit conflicts are not errors: see [Commit](#commit).
 
 ### `GET /v1/health` (public)
 
-`200 {"status": "ok"}` while the server can reach its database.
+`200 {"status": "ok", "version": "8c57aad"}` while the server can reach its database.
+`version` is the git commit the server was built from: abbreviated, with `-dirty` when it
+was built with uncommitted changes, or `unknown` when built without git. A server on
+Cloudflare answers it; the home server, and a Worker deployed before it was added, leave
+it out.
 
 ### `GET /v1/invites/{code}` (public)
 

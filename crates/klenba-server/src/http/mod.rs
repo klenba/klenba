@@ -84,6 +84,7 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<HealthResponse>
     state.store.read_accounts().await?.ping().await?;
     Ok(Json(HealthResponse {
         status: "ok".into(),
+        version: None,
     }))
 }
 

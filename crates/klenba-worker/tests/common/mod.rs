@@ -52,6 +52,29 @@ pub fn backup_key() -> klenba_core::backup::BackupKey {
     klenba_core::backup::BackupKey::parse(&hex).expect("KLENBA_BACKUP_KEY is a backup key")
 }
 
+/// The commit the build script records for this checkout, as the Worker built here
+/// reports it: abbreviated, `-dirty` when tracked files differ from it, `unknown` without
+/// git.
+pub fn this_commit() -> String {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(args)
+            .output()
+            .ok()
+    };
+    let Some(head) = git(&["rev-parse", "--short", "HEAD"]).filter(|o| o.status.success()) else {
+        return "unknown".into();
+    };
+    let commit = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+    match git(&["diff", "--quiet", "HEAD", "--"]).and_then(|o| o.status.code()) {
+        Some(0) => commit,
+        Some(1) => format!("{commit}-dirty"),
+        _ => "unknown".into(),
+    }
+}
+
 /// The Worker's admin token: `KLENBA_ADMIN_TOKEN` for a deployed Worker, otherwise the
 /// one `tests/miniflare.mjs` sets.
 pub fn admin_token() -> String {

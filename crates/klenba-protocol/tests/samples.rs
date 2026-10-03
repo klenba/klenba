@@ -339,10 +339,19 @@ fn account_samples() {
             }],
         },
     );
+    // Without a version, as the home server and older Workers answer: no `version` field.
     check(
         "health",
         HealthResponse {
             status: "ok".into(),
+            version: None,
+        },
+    );
+    check(
+        "health_with_version",
+        HealthResponse {
+            status: "ok".into(),
+            version: Some("8c57aad".into()),
         },
     );
 }

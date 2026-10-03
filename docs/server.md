@@ -341,6 +341,19 @@ change it before the first deploy: an object stays where it was first created.
 Login throttling sees each client's address as Cloudflare gives it: there is nothing to
 configure. Backups need a key of yours: see [Back up on Cloudflare](#back-up-on-cloudflare).
 
+### What is deployed
+
+The Worker answers which commit it was built from:
+
+```sh
+curl https://api.klenba.app/v1/health
+```
+
+`{"status":"ok","version":"8c57aad"}` means commit `8c57aad` is live, and
+`git log 8c57aad..main` lists what isn't deployed yet. A `-dirty` version was deployed
+from a checkout with uncommitted changes, so it is more than that commit: deploy from a
+clean one. `klenba status` shows the same version, next to its own.
+
 ### Manage users with `klenba admin`
 
 `klenba admin` does what `klenba-server admin` does, from any computer with the client,

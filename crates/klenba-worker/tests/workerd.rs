@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{commit, create, namespace, seq, update, worker};
+use common::{commit, create, namespace, seq, this_commit, update, worker};
 use klenba_core::ChunkId;
 use klenba_protocol::{ChunkRef, Op};
 use reqwest::Method;
@@ -106,6 +106,26 @@ async fn an_upload_over_quota_is_refused_before_it_is_stored() {
             .unwrap(),
         vec![id]
     );
+}
+
+/// Health is public, and names the commit the Worker was built from: this checkout's, when
+/// the harness built it, and some commit when it is a deployed one.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn health_names_the_commit() {
+    let w = worker().await;
+    let (status, health) =
+        common::fetch(reqwest::Client::new().get(format!("{}/v1/health", w.url)))
+            .await
+            .unwrap();
+    assert_eq!(status, 200, "{health}");
+    assert_eq!(health["status"], "ok");
+    let version = health["version"].as_str().expect("a version");
+    if w.is_deployed() {
+        assert!(!version.is_empty());
+    } else {
+        assert_eq!(version, this_commit());
+    }
 }
 
 /// The test routes answer only requests with the test token, the admin token: without it,
