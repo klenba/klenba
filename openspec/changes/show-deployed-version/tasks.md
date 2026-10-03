@@ -28,4 +28,4 @@
 
 ## 4. Deploy
 
-- [ ] 4.1 (Owner) Deploy from a clean tree on `main` with `npx wrangler deploy`. Check that `curl https://api.klenba.app/v1/health` answers `version` equal to `git rev-parse --short HEAD`, and that `klenba status` shows it. Record the result under `## Comments` in `proposal.md`.
+- [x] 4.1 (Owner) Deploy from a clean tree on `main` with `npx wrangler deploy`. Check that `curl https://api.klenba.app/v1/health` answers `version` equal to `git rev-parse --short HEAD`, and that `klenba status` shows it. Record the result under `## Comments` in `proposal.md`.

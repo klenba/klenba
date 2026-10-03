@@ -36,3 +36,7 @@ None.
 - `klenba-worker`: `front.rs` answers health with its version.
 - `klenba-client`: `--version`; `status` asks the server's health; the daemon's `status.json` records its version.
 - The live Worker reports its version from its next deploy, which the owner runs.
+
+## Comments
+
+- 2026-10-03: the owner deployed `6c73bf4` from a clean `main`. `curl https://api.klenba.app/v1/health` answers `{"status":"ok","version":"6c73bf4"}`, matching `git rev-parse --short HEAD`.
