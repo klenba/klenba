@@ -64,3 +64,16 @@ None.
   - the GitHub repository `klenba/homebrew-klenba`, and a token limited to it;
   - all of them as Forgejo secrets.
 - The home runners must be up for a release. Without one, a release waits until it is.
+
+## Comments
+
+- 2026-10-03: the owner released `v0.1.0` by creating a release in the forge's UI, which tags `v0.1.0` on `b8fafce` and starts the same run as pushing the tag. Run 753 passed all 15 jobs:
+  - `api.klenba.app` reports `b8fafce`. This deploy also shipped `observe-the-worker`.
+  - `dl.klenba.app` serves the downloads and the apt, dnf and pacman repositories. `SHA256SUMS` verifies against the release key `5CB2 9F0B B188 43D8 B76C 41B0 4CA2 0C67 FC79 F12B`.
+  - The smoke test installed `klenba 0.1.0 (b8fafce)` on Debian, Ubuntu, Fedora and Arch.
+  - The tap's formula points at the macOS tarball, with its checksum.
+- The owner then installed klenba with the package managers:
+  - On Omarchy, with pacman. The background sync now runs `/usr/bin/klenba`. The old copy in `~/.local/bin` wasn't a cargo install, so `docs/client.md` now says how to remove a copied klenba too.
+  - On the Mac, with `brew install klenba/klenba/klenba`.
+
+  `klenba start` switched each one's background sync over, and `klenba status` shows `b8fafce` for both this klenba and the server.
