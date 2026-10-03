@@ -148,7 +148,7 @@ When confirming a recovery key, the client SHALL ask for words at three distinct
 - **THEN** the command fails and nothing is revoked
 
 ### Requirement: Status
-`klenba status` SHALL show the username, server, this device's name and ID, and the storage used against the quota (or "unlimited"). It SHALL show the commit this klenba was built from and the commit the server reports, or `unknown` for the server when it can't be reached or reports none. It SHALL also show whether the background daemon is running and, if it is, its state (idle, syncing, paused, offline or stopped), since when, the time of the last successful sync, the reason when it is paused, offline or stopped, and the items the last cycle skipped. When the running daemon was built from a different commit from this klenba, or does not say which, `klenba status` SHALL say so and that `klenba start` restarts it on this klenba. When the server can't be reached, it SHALL still show everything this computer knows locally, say in place of the storage that the server can't be reached and why, and exit successfully. When no account is configured it SHALL say so and suggest `klenba signup` or `klenba login`.
+`klenba status` SHALL show the username, server, this device's name and ID, and the storage used against the quota (or "unlimited"). It SHALL show the commit this klenba was built from and the commit the server reports, or `unknown` for the server when it can't be reached or reports none. It SHALL also show whether the background daemon is running and, if it is, its state (idle, syncing, paused, offline or stopped), since when, the time of the last successful sync, the reason when it is paused, offline or stopped, and what the last cycle skipped: one line per reason, naming the item when there is one and giving the count and one example when there are several, or every item on its own line with `--skipped`. When the running daemon was built from a different commit from this klenba, or does not say which, `klenba status` SHALL say so and that `klenba start` restarts it on this klenba. When the server can't be reached, it SHALL still show everything this computer knows locally, say in place of the storage that the server can't be reached and why, and exit successfully. When no account is configured it SHALL say so and suggest `klenba signup` or `klenba login`.
 
 #### Scenario: Signed in
 - **WHEN** a signed-in user runs `klenba status`
@@ -177,6 +177,14 @@ When confirming a recovery key, the client SHALL ask for words at three distinct
 #### Scenario: Background sync runs an older klenba
 - **WHEN** klenba was rebuilt at a new commit while the background sync kept running the old one, and the user runs `klenba status`
 - **THEN** it shows which commit the background sync runs, and that `klenba start` restarts it on this klenba
+
+#### Scenario: Many items skipped for one reason
+- **WHEN** the daemon's last cycle skipped 3572 symbolic links and the user runs `klenba status`
+- **THEN** it shows one line for them, with the count and one link's path, and says `klenba status --skipped` lists them all
+
+#### Scenario: Every skipped item
+- **WHEN** the user runs `klenba status --skipped`
+- **THEN** it lists each of the 3572 links on its own line
 
 ### Requirement: Version
 Every klenba SHALL know the git commit it was built from: abbreviated, with `-dirty` appended when it was built from a tree with uncommitted changes to tracked files, or `unknown` when it was built without git. `klenba --version` SHALL print the package version and that commit, as `klenba 0.1.0 (8c57aad)`.
