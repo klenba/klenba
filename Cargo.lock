@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-api-conformance"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures",
  "klenba-client",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -1974,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "bip39",
@@ -1993,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-protocol"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "klenba-core",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-rules"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-worker"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytes",
  "console_error_panic_hook",
