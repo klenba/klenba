@@ -11,18 +11,22 @@ routes = [{ pattern = "api.klenba.app", custom_domain = true }]
 [build]
 command = "worker-build --release"
 
-# Cloudflare keeps the Worker's logs and traces for 7 days, and sends them nowhere else
-# (docs/server.md): every console line, an invocation log per request, and each request's
-# calls to its objects and R2. Not inherited by environments, so `cloudtest` repeats it.
+# Cloudflare keeps the Worker's logs and traces for 7 days (docs/server.md): every console
+# line, an invocation log per request, and each request's calls to its objects and R2. It
+# also sends them to the owner's PostHog project, through the destinations of these names
+# in the account's Observability settings, which hold its token (docs/release-setup.md).
+# Not inherited by environments, so `cloudtest` repeats it, with no destinations.
 [observability]
 enabled = true
 
 [observability.logs]
 enabled = true
 invocation_logs = true
+destinations = ["posthog-logs"]
 
 [observability.traces]
 enabled = true
+destinations = ["posthog-traces"]
 
 # The hourly backup check (docs/server.md): a backup when the newest is more than a day
 # old, sealed with the KLENBA_BACKUP_KEY secret. Without that secret, none are taken.

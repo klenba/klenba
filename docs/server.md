@@ -496,9 +496,9 @@ restore` instead.
 
 ### Watch it on Cloudflare
 
-Cloudflare keeps the Worker's logs and traces for 7 days, in your account, and sends
-them nowhere else (`[observability]` in `wrangler.toml`). Find them in the dashboard,
-under Workers & Pages → klenba → Observability:
+Cloudflare keeps the Worker's logs and traces for 7 days, in your account
+(`[observability]` in `wrangler.toml`). Find them in the dashboard, under Workers &
+Pages → klenba → Observability:
 
 - **Logs**: the Worker's own lines, such as backups and errors, and Cloudflare's log of
   each request, with its outcome and CPU time.
@@ -523,6 +523,18 @@ names. File names, contents and keys never appear: they are encrypted, inside re
 bodies.
 
 `npx wrangler tail` shows the same lines live, as they come.
+
+The production Worker also sends its logs and traces to a PostHog project, over
+OpenTelemetry, for charts of requests, latency and errors per route over time. Cloudflare
+sends them through two destinations in the account's Observability settings,
+`posthog-logs` and `posthog-traces`, which hold the project's token
+([release-setup.md](release-setup.md)). `wrangler.toml` only names them. Without those
+destinations, as on a server of your own, remove the two `destinations` lines before
+deploying. The `cloudtest` Worker sends nothing.
+
+PostHog receives what Cloudflare keeps, as above: request lines, request addresses, and
+Cloudflare's details of each request, such as the client's address and location. It
+never receives a token, a password, or anything from a request body.
 
 ### Test it on Cloudflare first
 

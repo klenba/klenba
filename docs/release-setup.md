@@ -20,6 +20,21 @@ owner. Each secret goes on the forge, in the repository's Settings, Actions, Sec
 Create an API token from the template **Edit Cloudflare Workers**, limited to this
 account and the zone `klenba.app`. Set it as the secret `CLOUDFLARE_API_TOKEN`.
 
+## PostHog: the Worker's logs and traces
+
+The Worker's `wrangler.toml` names two destinations, which must exist before a release
+deploys it (`docs/server.md`, "Watch it on Cloudflare"):
+
+1. Create a PostHog project, in the US or EU region. Its project token starts with
+   `phc_` (Project settings, General). It can only send data in. Never use a personal
+   API key (`phx_`), which can read the project.
+2. In Cloudflare, under Workers & Pages, Observability, Destinations, add:
+   - `posthog-logs`: type Logs, endpoint `https://<region>.i.posthog.com/i/v1/logs`;
+   - `posthog-traces`: type Traces, endpoint `https://<region>.i.posthog.com/i/v1/traces`.
+
+   Each has one custom header, `Authorization`, with the value `Bearer <project token>`.
+   The token is kept there and nowhere else: never in the repository or a forge secret.
+
 ## The release key
 
 One GPG key signs every release: the checksums, and the apt, dnf and pacman

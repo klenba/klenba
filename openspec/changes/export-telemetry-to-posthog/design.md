@@ -49,12 +49,17 @@ Before trusting the export, the owner looks up a made-up invite code against the
 
 ### D5. The APM check decides whether PostHog stays
 
-PostHog is the owner's choice, but its fit for APM charts isn't documented. Its pages describe searching logs and exploring traces rather than percentile charts. The last task is the owner (or an agent, through the PostHog connector once it is signed in) building, from the request lines, three charts per route over a week: requests, `ms` at p50 and p95, and the share of `status` ≥ 500. If PostHog can't, that is recorded with what it can do, and Honeycomb or Grafana Cloud, both covered by Cloudflare's guide, become the next proposal.
+PostHog is the owner's choice, but its fit for APM charts isn't documented. Its pages describe searching logs and exploring traces rather than percentile charts. The last task is the owner (or an agent, through the PostHog connector once it is signed in) building, from the request lines, three charts per route over a week: requests, `ms` at p50 and p95, and the share of `status` ≥ 500. If PostHog can't, that is recorded with what it can do. PostHog's own guidance puts percentiles on traces (its APM view) and on metrics, which Cloudflare can't export, so logs alone may not chart.
+
+The fallback keeps PostHog: a next change has the Worker send its request line (`route`, `status`, `ms`) to PostHog's capture API as one event per request. PostHog's Trends charts percentiles of an event's number property, broken down by another, as standard product analytics. D1's objection is met by sending it after the answer, through the request's `waitUntil`, so a slow or failed send never delays or breaks a request. The cost is a project token in a Worker secret, and one outbound request per API call.
+
+- *Instead:* another provider, such as Honeycomb or Grafana Cloud. That means setting everything up again, and is kept for if PostHog can't chart events either.
 
 ## Risks / Trade-offs
 
 - [Telemetry now leaves Cloudflare: request metadata, client addresses and locations, SQL statement text] → never contents, names or keys. The docs say what goes where, and D4 checks the sensitive case.
 - [PostHog's pricing for Logs at this volume] → one user's traffic is far below any free allowance PostHog offers. The owner confirms that when creating the project.
+- [The release's deploy token may lack permission to use the destinations: it is made from the **Edit Cloudflare Workers** template] → the release's deploy step fails, and the live Worker stays as it was. The token then gains the Workers Observability permission, and the release is run again.
 - [A changed or revoked PostHog token] → export stops, and Cloudflare's destination page shows `Error`. Requests are unaffected.
 
 ## Migration Plan
