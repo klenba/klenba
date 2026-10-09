@@ -7,6 +7,8 @@
 
 use serde_json::{Value as Json, json};
 
+use crate::backup::{self, BackupKey};
+
 use crate::chunking::{Chunker, chunk_id, gear_table};
 use crate::envelope::{self, ALG_XCHACHA20_POLY1305, Context, VERSION_1, WrappedKeyKind};
 use crate::keys::bundle::{
@@ -301,6 +303,31 @@ fn key_bundle_v2_vectors() -> Json {
     })
 }
 
+fn backup_vectors() -> Json {
+    let key_bytes: [u8; 32] = seq(0xb0);
+    let key = BackupKey::parse(&h(&key_bytes)).unwrap();
+    let nonce: [u8; 24] = seq(0xd0);
+    let taken_at = 1_790_823_600;
+    let name = backup::name::for_time(taken_at);
+    let contents = b"klenba backup contents";
+    let object = |version| {
+        h(&backup::format::seal_with_nonce(
+            &key, &name, version, taken_at, nonce, contents,
+        ))
+    };
+    json!({
+        "description": "the same contents sealed as a home server backup (version 1) and a \
+                        Worker backup (version 2)",
+        "key": h(&key_bytes),
+        "name": name,
+        "taken_at": taken_at,
+        "nonce": h(&nonce),
+        "contents": h(contents),
+        "server": object(backup::format::SERVER),
+        "worker": object(backup::format::WORKER),
+    })
+}
+
 fn compute() -> Json {
     json!({
         "format_version": 1,
@@ -316,6 +343,7 @@ fn compute() -> Json {
         "x25519": x25519_vectors(),
         "key_bundle": key_bundle_vectors(),
         "key_bundle_v2": key_bundle_v2_vectors(),
+        "backup": backup_vectors(),
     })
 }
 

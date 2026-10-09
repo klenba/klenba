@@ -201,6 +201,56 @@ fn admin_samples() {
             quota_bytes: Some(10_737_418_240),
         },
     );
+    check(
+        "admin_backups",
+        AdminBackupsResponse {
+            backups: vec![AdminBackup {
+                name: "20261001T030000Z".into(),
+                taken_at: 1_790_823_600,
+                size: 48_213,
+            }],
+        },
+    );
+    check(
+        "admin_backup_response",
+        AdminBackupResponse {
+            name: "20261001T030000Z".into(),
+        },
+    );
+
+    use klenba_protocol::export::*;
+    let report = ImportReport {
+        users: 2,
+        invites: 1,
+        devices: 3,
+        namespaces: vec![NamespaceReport {
+            id: ns(),
+            seq: 42,
+            usage_bytes: 2_097_210,
+            entries: 7,
+            revisions: 12,
+            chunks: 3,
+        }],
+    };
+    check("admin_import_report", report.clone());
+    check("admin_imported", Imported::AlreadyThere);
+    check(
+        "admin_backup_check",
+        BackupCheck {
+            taken_at: 1_790_823_600,
+            holds: report.clone(),
+            refused: None,
+            already_there: false,
+        },
+    );
+    check(
+        "admin_restored",
+        Restored {
+            taken_at: 1_790_823_600,
+            backup: report.clone(),
+            server: report,
+        },
+    );
 }
 
 #[test]

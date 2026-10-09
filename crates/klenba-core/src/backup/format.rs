@@ -74,10 +74,28 @@ fn associated_data(version: u8, name: &str) -> Vec<u8> {
 
 /// Encrypts `contents`, taken at `taken_at`, as the backup of `version` called `name`.
 pub fn seal(key: &BackupKey, name: &str, version: u8, taken_at: i64, contents: &[u8]) -> Vec<u8> {
+    seal_with_nonce(
+        key,
+        name,
+        version,
+        taken_at,
+        crate::random::array(),
+        contents,
+    )
+}
+
+/// [`seal`] with a given nonce, for the test vectors.
+pub(crate) fn seal_with_nonce(
+    key: &BackupKey,
+    name: &str,
+    version: u8,
+    taken_at: i64,
+    nonce: [u8; NONCE_LEN],
+    contents: &[u8],
+) -> Vec<u8> {
     let mut plain = Zeroizing::new(Vec::with_capacity(8 + contents.len()));
     plain.extend_from_slice(&taken_at.to_be_bytes());
     plain.extend_from_slice(contents);
-    let nonce: [u8; NONCE_LEN] = crate::random::array();
     let cipher = XChaCha20Poly1305::new(key.bytes().into());
     let sealed = cipher
         .encrypt(

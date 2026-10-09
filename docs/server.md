@@ -306,11 +306,18 @@ Every command below runs in `crates/klenba-worker`.
 
 ### Deploy
 
+`wrangler.toml` holds klenba's own production settings: the domain `api.klenba.app`, the
+bucket `klenba-local`, and destinations that send logs to its PostHog project. The steps
+below make it yours.
+
 1. Log in to Cloudflare, once: `npx wrangler login`.
 2. Name the bucket for chunks in `wrangler.toml`: `bucket_name`, under `[[r2_buckets]]`.
    For a new server, create one with `npx wrangler r2 bucket create <name>`. To move a
-   home server in, use that server's bucket (its `s3_bucket`).
-3. Deploy:
+   home server in, use that server's bucket (its `s3_bucket`). Remove the two
+   `destinations` lines under `[observability.logs]` and `[observability.traces]`
+   ([Watch it on Cloudflare](#watch-it-on-cloudflare)).
+3. For now, reach it at Cloudflare's own address: in `wrangler.toml`, set
+   `workers_dev = true` and remove the `routes` line. Then deploy:
 
    ```sh
    npx wrangler deploy
@@ -320,7 +327,7 @@ Every command below runs in `crates/klenba-worker`.
    `https://klenba.<your subdomain>.workers.dev`. Wrangler warns that no environment
    was named: the production Worker is the top-level one, so that is right. Check it:
    `curl https://klenba.<your subdomain>.workers.dev/v1/health` answers
-   `{"status":"ok"}`. Just after the first deploy, it may answer `error code: 1042`
+   `{"status":"ok","version":"<commit>"}`. Just after the first deploy, it may answer `error code: 1042`
    for a minute, while the new address spreads.
 4. Give it an admin token. Create one with `openssl rand -hex 32`, keep it in your
    password manager, and set it as the Worker's secret:
@@ -331,7 +338,8 @@ Every command below runs in `crates/klenba-worker`.
 
    Paste the token when asked. Without it, the admin routes are not there.
 5. Give it your domain, whose DNS Cloudflare must already serve. In `wrangler.toml`,
-   uncomment `routes` with your domain, set `workers_dev = false`, and deploy again.
+   put back `routes = [{ pattern = "<your domain>", custom_domain = true }]`, set
+   `workers_dev = false`, and deploy again.
    Cloudflare makes the domain's DNS record and certificate. When you are moving a home
    server in at its own address, this is a step of the switch below, not now.
 

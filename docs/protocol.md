@@ -3,7 +3,8 @@
 How clients talk to a klenba server. Every endpoint is under `/v1`. Request and
 response bodies are JSON, except chunk bodies, which are raw bytes
 (`application/octet-stream`). The Rust types live in `crates/klenba-protocol`, and
-`crates/klenba-protocol/tests/samples/` has an example of every JSON body.
+`crates/klenba-protocol/tests/samples/` has an example of every JSON body. The
+owner's routes are at the end, in [Admin](#admin).
 
 The format of what is inside the ciphertexts (key bundles, envelopes, chunk IDs, name
 tags, metadata) is in [format.md](format.md).
@@ -254,3 +255,54 @@ the folder survives with the new file ("edit beats delete").
 otherwise as soon as a commit advances one; or an empty list when the timeout passes.
 It carries no data; pull the changes feed afterwards. Behind a reverse proxy, keep the
 proxy's read timeout above the long-poll timeout.
+
+## Admin
+
+The owner's routes, for a server with no machine to run `klenba-server admin` on: a
+server on Cloudflare has them, the home server does not. `klenba admin` uses them. They
+need `Authorization: Bearer <admin token>`, the server's `KLENBA_ADMIN_TOKEN`, instead of
+a device token: a missing or wrong token is `unauthenticated`. A server with no admin
+token set answers `not_found`, as if the routes were not there. Samples of every body
+are in `tests/samples/` under `admin_*`.
+
+### Users
+
+- `POST /v1/admin/invites`: `{"username": "bob"}` returns
+  `{"code": "<32 hex>", "expires_at": <unix>}`, a one-time invite for that username.
+- `GET /v1/admin/users` returns `{"users": [...]}`, each with `username`, `disabled`,
+  `usage_bytes` (the total of the namespaces the user owns), `quota_bytes` (`null`:
+  unlimited) and `devices`.
+- `PUT /v1/admin/users/{username}/disabled`: `{"disabled": true}` returns 204. A
+  disabled user's requests are `forbidden`.
+- `PUT /v1/admin/users/{username}/quota`: `{"quota_bytes": <n or null>}` returns 204.
+
+### Import
+
+Moving a home server's data in, from the file `klenba-server admin export` writes:
+
+- `POST /v1/admin/import/accounts`: `{"secret": "<base64>", "accounts": {...}}`, the
+  file's server secret and accounts.
+- `POST /v1/admin/import/namespace/{ns}`: the file's rows for one namespace, whose `id`
+  must be `{ns}`.
+
+Each returns `"imported"` when it filled an empty object, or `"already_there"` when the
+object already held exactly those rows, so an interrupted import can be sent again. An
+object holding anything else is `malformed`. `GET /v1/admin/import/report` returns what
+the server holds, to compare with the file: counts of `users`, `invites` and `devices`,
+and per namespace its `id`, `seq`, `usage_bytes`, `entries`, `revisions` and `chunks`.
+
+### Backups
+
+Backups are sealed with the server's backup key ([format.md](format.md#backups)). Without
+the key, these routes are `not_found`.
+
+- `GET /v1/admin/backups` returns `{"backups": [...]}`, newest first, each with `name`
+  (the UTC time it was taken, as `20261001T030000Z`), `taken_at` and `size` in bytes.
+- `POST /v1/admin/backups` takes one now, and returns `{"name": "<name>"}`.
+- `POST /v1/admin/backups/{name}/check` returns what restoring it would do, writing
+  nothing: `taken_at`; `holds`, a report as above; `refused`, why it would be refused,
+  or `null`; and `already_there`, whether the server already holds exactly that.
+- `POST /v1/admin/backups/{name}/restore` restores it into a server that is empty, or
+  already holds it, and returns `taken_at`, `backup` and `server`: what the backup holds
+  and what the server now reports, to compare. A backup that does not open with the key,
+  or a server holding other data, is `malformed`; an unknown name is `not_found`.

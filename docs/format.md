@@ -22,8 +22,9 @@ The sync protocol (endpoints, transport, sessions) is not part of this document.
 9. [Names](#names)
 10. [Entry metadata](#entry-metadata)
 11. [Deterministic CBOR](#deterministic-cbor)
-12. [Test vectors](#test-vectors)
-13. [Crypto review checklist](#crypto-review-checklist)
+12. [Backups](#backups)
+13. [Test vectors](#test-vectors)
+14. [Crypto review checklist](#crypto-review-checklist)
 
 ## Overview
 
@@ -97,7 +98,8 @@ readers.
 
 ## Encrypted envelope
 
-Every ciphertext in klenba (chunks, entry metadata and wrapped keys) uses one layout:
+Every ciphertext a client makes (chunks, entry metadata and wrapped keys) uses one
+layout. A server's [backups](#backups) have their own.
 
 ```text
 offset  length  field
@@ -402,6 +404,35 @@ Readers reject anything else: floats, tags, `null`, indefinite lengths, non-shor
 forms, unsorted or duplicate keys, invalid UTF-8, trailing bytes, or nesting deeper than
 16 levels.
 
+## Backups
+
+A server backs itself up to its chunk bucket, encrypted with a backup key the owner keeps
+apart from both: 256 random bits, written as 64 hex digits. The backups hold only what
+the server already holds, so file names, contents and keys are still encrypted inside
+them under the users' keys.
+
+A backup's name is the UTC time it was taken, as `20261001T030000Z`, and it is stored as
+that name with an extension that says whose it is: `.klenba-backup` for the home server,
+`.klenba-worker-backup` for a Worker. Each object is:
+
+```text
+object = magic "KLBACKUP" (8) | version (1) | nonce (24) | ciphertext || tag (16)
+AAD    = magic | version | name
+plain  = taken_at (8, big-endian Unix seconds) | contents
+```
+
+The cipher is XChaCha20-Poly1305 under the backup key, with a random nonce. The version
+says what the contents are:
+
+| Version | Written by | Contents |
+|---|---|---|
+| 1 | the home server | its server secret (32 bytes), then a copy of its SQLite database |
+| 2 | a Worker | its export, the JSON that `klenba-server admin export` also writes |
+
+Each reader opens only its own version. A backup renamed to pass as another fails
+authentication, since its name is in the associated data, and a reader also checks that
+`taken_at` matches the name.
+
 ## Test vectors
 
 `crates/klenba-core/vectors/format-v1.json` gives fixed inputs and the exact output
@@ -415,7 +446,8 @@ bytes for:
 - name normalization and name tags;
 - metadata CBOR and encrypted metadata;
 - X25519 public key derivation;
-- a key bundle encoding.
+- a key bundle encoding;
+- a backup sealed as each version.
 
 Inputs are sequences counting up from a starting byte (for example 16 bytes from
 `0x10`: `101112...1f`), so they are easy to reproduce. `klenba-core`'s tests check the

@@ -1,7 +1,8 @@
 # The macOS CI runner
 
-The `test-macos` job in `.forgejo/workflows/ci.yml` runs the whole test suite on an
-Apple-silicon Mac. It needs a Forgejo runner on that Mac, in **host mode** (jobs run
+Two jobs in `.forgejo/workflows/ci.yml` run on an Apple-silicon Mac: `test-macos` runs
+the whole test suite, and `build-macos` builds the client for macOS, which a release
+publishes (`packaging/build-macos.sh`). They need a Forgejo runner on that Mac, in **host mode** (jobs run
 directly on macOS, not in a container), with the label `macos-arm64`. This is how the
 project's runner is set up.
 
@@ -11,8 +12,12 @@ for repositories whose workflows you trust (see [Who can run jobs](#who-can-run-
 ## 1. Install
 
 ```sh
+xcode-select --install
 brew install forgejo-runner node
 ```
+
+`build-macos` needs Xcode's command line tools, for `lipo` and `codesign`. Homebrew asks
+for them when it installs, so they are usually there already.
 
 `node` is needed by actions such as `actions/checkout`. Check where the runner landed
 (`/opt/homebrew/bin/forgejo-runner` on Apple silicon):
@@ -121,9 +126,10 @@ sudo env HOME=/var/forgejo-runner CARGO_HOME=/var/forgejo-runner/.cargo \
   sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none'
 ```
 
-The job installs the toolchain `rust-toolchain.toml` pins (`rustup toolchain install`) and
-keeps its build output in `/var/forgejo-runner/target/klenba`, so later runs rebuild only
-what changed.
+The jobs install the toolchain `rust-toolchain.toml` pins (`rustup toolchain install`),
+and `build-macos` adds the targets `aarch64-apple-darwin` and `x86_64-apple-darwin` to
+it. They keep their build output in `/var/forgejo-runner/target/klenba` and
+`/var/forgejo-runner/target/klenba-release`, so later runs rebuild only what changed.
 
 ## 5. Start it
 

@@ -1,0 +1,33 @@
+{
+  "taken_at": 1790823600,
+  "backup": {
+    "users": 2,
+    "invites": 1,
+    "devices": 3,
+    "namespaces": [
+      {
+        "id": "101112131415161718191a1b1c1d1e1f",
+        "seq": 42,
+        "usage_bytes": 2097210,
+        "entries": 7,
+        "revisions": 12,
+        "chunks": 3
+      }
+    ]
+  },
+  "server": {
+    "users": 2,
+    "invites": 1,
+    "devices": 3,
+    "namespaces": [
+      {
+        "id": "101112131415161718191a1b1c1d1e1f",
+        "seq": 42,
+        "usage_bytes": 2097210,
+        "entries": 7,
+        "revisions": 12,
+        "chunks": 3
+      }
+    ]
+  }
+}
