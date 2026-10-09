@@ -14,12 +14,12 @@
 
 ## 2. Ship and check
 
-- [ ] 2.1 (Owner) Release the next version (`docs/server.md`, Releasing). After an hour of normal syncing, check both destinations' status on Cloudflare's Destinations page, and record each as delivering or failing under `## Comments` in `proposal.md`.
-- [ ] 2.2 (Owner) The invite check (D4): run `curl https://api.klenba.app/v1/invites/<a made-up code>`, then search PostHog's logs for that code a few minutes later. Record whether it appears.
+- [x] 2.1 (Owner) Release the next version (`docs/server.md`, Releasing). After an hour of normal syncing, check both destinations' status on Cloudflare's Destinations page, and record each as delivering or failing under `## Comments` in `proposal.md`.
+- [x] 2.2 (Owner) The invite check (D4): run `curl https://api.klenba.app/v1/invites/<a made-up code>`, then search PostHog's logs for that code a few minutes later. Record whether it appears.
 - [ ] 2.3 Apply what 2.1 and 2.2 found:
   - remove `posthog-traces` if it failed (D3);
   - set `invocation_logs = false` if the code appeared (D4);
   - update `docs/server.md` to match.
 
   If nothing needs changing, record that and tick this. Verify as in 1.1. A change ships with the next release, whose checks repeat 2.1 and 2.2.
-- [ ] 2.4 (Owner, or an agent through the PostHog connector) The APM check (D5): in PostHog, from the request lines, chart per route over the last week: requests, `ms` at p50 and p95, and the share with `status` ≥ 500. Save them as a dashboard. Record under `## Comments` what worked and what didn't. If PostHog can't chart them from the logs or traces it receives, propose the Worker sending its request line to PostHog as events instead (D5).
+- [x] 2.4 (Owner, or an agent through the PostHog connector) The APM check (D5): in PostHog, from the request lines, chart per route over the last week: requests, `ms` at p50 and p95, and the share with `status` ≥ 500. Save them as a dashboard. Record under `## Comments` what worked and what didn't. If PostHog can't chart them from the logs or traces it receives, propose the Worker sending its request line to PostHog as events instead (D5).
