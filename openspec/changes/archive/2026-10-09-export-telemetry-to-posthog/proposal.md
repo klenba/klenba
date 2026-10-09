@@ -1,6 +1,6 @@
 # Proposal
 
-Status: ready-for-human
+Status: ready-for-agent
 
 ## Why
 

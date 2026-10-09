@@ -16,5 +16,5 @@ A server on Cloudflare SHALL be deployed with Cloudflare's logs and traces on, s
 - **THEN** its only destinations outside Cloudflare are the owner's PostHog ones, and the test deployment names none
 
 #### Scenario: An invite code stays out
-- **WHEN** someone looks up an invite code on the production Worker
-- **THEN** the code appears nowhere in what PostHog received for that request
+- **WHEN** someone looks up an invite code, as the server issues them, on the production Worker
+- **THEN** the code appears nowhere in what PostHog received for that request, its place in the address showing `REDACTED`
