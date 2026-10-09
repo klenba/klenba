@@ -517,10 +517,12 @@ long the answer took: a Worker's clock moves only while it waits, so this is the
 spent on its objects and the bucket, and Cloudflare's own request log has the CPU time.
 The line never holds the path, the client's address, a token or a username.
 
-Cloudflare's own request logs and traces do keep each request's address, and with it the
-IDs of folders and chunks, an invite code being looked up, or the user an admin command
-names. File names, contents and keys never appear: they are encrypted, inside request
-bodies.
+Cloudflare's own request logs and traces do keep each request's address. Cloudflare
+replaces the parts of it that look like IDs with `REDACTED`, which covers the IDs of folders
+and chunks and a real invite code, but keeps the rest whole: the user an admin command
+names, or a mistyped invite code. They also keep each client's user agent, approximate
+location (city) and network. File names, contents and keys never appear: they are
+encrypted, inside request bodies.
 
 `npx wrangler tail` shows the same lines live, as they come.
 
@@ -532,9 +534,10 @@ sends them through two destinations in the account's Observability settings,
 destinations, as on a server of your own, remove the two `destinations` lines before
 deploying. The `cloudtest` Worker sends nothing.
 
-PostHog receives what Cloudflare keeps, as above: request lines, request addresses, and
-Cloudflare's details of each request, such as the client's address and location. It
-never receives a token, a password, or anything from a request body.
+PostHog receives what Cloudflare keeps, as above: request lines, request addresses with
+their IDs redacted, and Cloudflare's details of each request, such as the client's user
+agent and location. It never receives a token, a password, or anything from a request
+body.
 
 ### Test it on Cloudflare first
 
