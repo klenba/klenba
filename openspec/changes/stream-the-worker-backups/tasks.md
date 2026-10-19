@@ -65,7 +65,14 @@ Blocked by: 3
 
 Blocked by: 4
 
-- [ ] 5.1 Run CI's checks locally (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, the two wasm32 checks), `cargo test -p klenba-worker -- --ignored`, and `npx wrangler deploy --dry-run` in `crates/klenba-worker`. Push, and verify every CI job passes on the pushed commit.
+- [x] 5.1 Run CI's checks locally (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, the two wasm32 checks), `cargo test -p klenba-worker -- --ignored`, and `npx wrangler deploy --dry-run` in `crates/klenba-worker`. Push, and verify every CI job passes on the pushed commit.
+
+  Done 2026-10-19: everything passed locally, then CI on 1e5c89e (run 807). Getting there took three fixes on the way:
+  - rustls updated to 0.23.46 for RUSTSEC-2026-0346 to 0349;
+  - three zbus crates RustSec marks unmaintained ignored in `deny.toml`, until keyring's Secret Service backend moves to zbus 6;
+  - CI's caches saved before the tests run. The runner deletes an entry unused for 7 days, and every cold run on the home runner passed its 20-minute limit before reaching the save at the end.
+
+  The macOS lock test also retries taking the lock now, not only checking it.
 - [ ] 5.2 (Owner) Release with a version tag. After the next hourly check:
   - PostHog shows `backed up as …` and no `blockConcurrencyWhile` error;
   - `klenba admin restore-backup` lists the new backup and its size;
