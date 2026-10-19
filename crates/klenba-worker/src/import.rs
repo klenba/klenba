@@ -1,11 +1,14 @@
 //! Moving a home server's data in, from `klenba-server admin export` (design D3), and
-//! restoring a backup, which holds the same export. Each object is imported into only
-//! when it is empty, skipped when it already holds exactly the file's rows, and refused
-//! otherwise, so an import that stopped halfway can simply be run again. Each runs as
-//! one call, so it is whole or absent. A dry run says which it would be, writing
-//! nothing, so a restore can ask every object before it writes to any.
+//! restoring a backup of version 2, which holds the same export. Each object is imported
+//! into only when it is empty, skipped when it already holds exactly the file's rows, and
+//! refused otherwise, so an import that stopped halfway can simply be run again. Each
+//! runs as one call, so it is whole or absent. A dry run says which it would be, writing
+//! nothing, so a restore can ask every object before it writes to any. The rows go in
+//! through the Worker's own stores, and the report counts them.
 //!
-//! The rows go in through the Worker's own stores, and the report reads them back.
+//! A streamed backup (version 3) is copied out and written back page by page instead,
+//! in many short calls (`stream-the-worker-backups`, design D1, D2 and D6): see
+//! "Streamed backups" below.
 
 use klenba_core::NamespaceId;
 use klenba_protocol::export::{

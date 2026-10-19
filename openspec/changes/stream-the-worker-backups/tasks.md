@@ -37,11 +37,11 @@
 
 Blocked by: 1, 2
 
-- [ ] 3.1 Write the backup as an R2 multipart upload in 8 MiB parts (D5): a part splitter, tested natively. Cover segments of any size: every part but the last exactly the part size, and every byte once, in order. Aborting the upload on any failure.
-- [ ] 3.2 Rewrite `backup::take` to stream: accounts, `backup_start` on each namespace, manifest, pages, `E`, complete, prune (D5). Log `backed up as <name> (<size>)` from the hourly check. Let the test route `__backup_check` lower the page limits and the part size (to R2's 5 MiB minimum). Verify Miniflare tests:
+- [x] 3.1 Write the backup as an R2 multipart upload in 8 MiB parts (D5): a part splitter, tested natively. Cover segments of any size: every part but the last exactly the part size, and every byte once, in order. Aborting the upload on any failure.
+- [x] 3.2 Rewrite `backup::take` to stream: accounts, `backup_start` on each namespace, manifest, pages, `E`, complete, prune (D5). Log `backed up as <name> (<size>)` from the hourly check. Let the test route `__backup_check` lower the page limits and the part size (to R2's 5 MiB minimum). Verify Miniflare tests:
   - the existing `tests/backup.rs` tests, with the backup now opened through `Opener`: the manifest and pages hold what the instance's export holds, and no username is readable;
   - with the limits lowered, a namespace of 1,000 revisions with 4 KiB metadata backs up in many pages and at least 2 parts, and every page appears once, in order.
-- [ ] 3.3 Update `docs/server.md` "Back up on Cloudflare" and the code comments that describe a backup as one export (`backup.rs`, `import.rs`, `lib.rs`): what a backup holds, that leftover uploads are not in it, and the log line. Verify `cargo test -p klenba-server --test server_doc` and the protocol doc tests pass.
+- [x] 3.3 Update `docs/server.md` "Back up on Cloudflare" and the code comments that describe a backup as one export (`backup.rs`, `import.rs`, `lib.rs`): what a backup holds, that leftover uploads are not in it, and the log line. Verify `cargo test -p klenba-server --test server_doc` and the protocol doc tests pass.
 
 ## 4. Restoring a streamed backup
 

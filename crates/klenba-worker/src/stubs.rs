@@ -17,8 +17,9 @@ use worker::wasm_bindgen::JsValue;
 use worker::{Env, Method, Request, RequestInit, Stub};
 
 use crate::accounts::{AccountsCall, AccountsReport, ListedUser, QuotaInfo, Session};
-use crate::routes::{CommitCall, Quota, RecordCall, Recorded};
-use crate::wire::{internal, read_answer};
+use crate::routes::{CommitCall, PAGE_END, Quota, RecordCall, Recorded};
+use crate::storage::PageLimits;
+use crate::wire::{internal, read_answer, read_text};
 
 /// Where objects are made: near the owner, in Oceania. A hint only applies when an object
 /// is first created, so it places each object once, for good.
@@ -316,9 +317,55 @@ impl NamespaceStub {
         self.get("report").await
     }
 
-    /// Everything the namespace holds, as of one moment.
-    pub async fn export(&self) -> ApiResult<NamespaceExport> {
-        self.get("export").await
+    /// Begins a backup's copy of the namespace: what the copy holds, as of now.
+    pub async fn backup_start(&self) -> ApiResult<NamespaceReport> {
+        self.get("backup_start").await
+    }
+
+    /// The backup's page after `after`, up to `upto`, as the object's JSON, unread, and
+    /// the sequence value it ends at.
+    pub async fn backup_page(
+        &self,
+        after: u64,
+        upto: u64,
+        limits: PageLimits,
+    ) -> ApiResult<(String, u64)> {
+        let url = format!(
+            "{}/backup_page?after={after}&upto={upto}&revisions={}&refs={}",
+            self.base, limits.revisions, limits.chunk_refs
+        );
+        let response = self.stub.fetch_with_str(&url).await.map_err(internal)?;
+        let end = response.headers().get(PAGE_END).ok().flatten();
+        let text = read_text(response).await?;
+        let end = end
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| internal("a backup page came without its end"))?;
+        Ok((text, end))
+    }
+
+    /// What restoring a backup that holds `backup` of the namespace would do.
+    pub async fn restore_status(&self, backup: &NamespaceReport) -> ApiResult<Imported> {
+        self.post("restore_status", backup).await
+    }
+
+    /// Writes a backup's page, as the JSON `backup_page` answered, into the namespace.
+    pub async fn restore_page(&self, page: &str) -> ApiResult<()> {
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_body(Some(JsValue::from_str(page)));
+        let url = format!("{}/restore_page", self.base);
+        let request = Request::new_with_init(&url, &init).map_err(internal)?;
+        let response = self
+            .stub
+            .fetch_with_request(request)
+            .await
+            .map_err(internal)?;
+        read_answer(response).await
+    }
+
+    /// Finishes restoring the namespace, once every page is written.
+    pub async fn restore_finish(&self, backup: &NamespaceReport) -> ApiResult<()> {
+        self.post("restore_finish", backup).await
     }
 }
 

@@ -468,7 +468,9 @@ impl Front<'_> {
             }
             Route::AdminBackup => {
                 let key = backup::configured_key(self.env)?.ok_or_else(backup::no_key)?;
-                let name = backup::take(self.env, self.accounts, &key, now).await?;
+                let (name, _) =
+                    backup::take(self.env, self.accounts, &key, now, backup::Sizes::DEFAULT)
+                        .await?;
                 json(&AdminBackupResponse { name })
             }
             Route::AdminBackupCheck(name) => {

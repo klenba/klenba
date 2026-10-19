@@ -14,7 +14,7 @@ use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::web_sys::ReadableStream;
 use worker::worker_sys::R2Bucket;
-use worker::{Bucket, Env, Range, ResponseBody, Result};
+use worker::{Bucket, Env, MultipartUpload, Range, ResponseBody, Result, UploadedPart};
 
 /// The binding `wrangler.toml` gives the bucket.
 pub const BINDING: &str = "CHUNKS";
@@ -187,9 +187,127 @@ impl Objects {
         self.0.put(key, bytes).execute().await.map(|_| ())
     }
 
+    /// The size of the object under `key`, or none if there is none.
+    pub async fn size(&self, key: &str) -> Result<Option<u64>> {
+        Ok(self.0.head(key).await?.map(|object| object.size()))
+    }
+
+    /// `length` bytes of the object under `key` from `offset`, or fewer at its end; none
+    /// if there is no such object.
+    pub async fn get_range(&self, key: &str, offset: u64, length: u64) -> Result<Option<Vec<u8>>> {
+        let read = self
+            .0
+            .get(key)
+            .range(Range::OffsetWithLength { offset, length });
+        let Some(object) = read.execute().await? else {
+            return Ok(None);
+        };
+        match object.body() {
+            Some(body) => body.bytes().await.map(Some),
+            None => Ok(Some(Vec::new())),
+        }
+    }
+
+    /// Starts writing an object under `key` in parts of `part_size` bytes (design D5).
+    /// Nothing is there until the upload completes.
+    pub async fn start_upload(&self, key: &str, part_size: usize) -> Result<Upload> {
+        Ok(Upload {
+            upload: self.0.create_multipart_upload(key).execute().await?,
+            parts: Parts::new(part_size),
+            uploaded: Vec::new(),
+            size: 0,
+        })
+    }
+
     /// Deletes the object under `key`. Deleting what is not there succeeds.
     pub async fn delete(&self, key: &str) -> Result<()> {
         self.0.delete(key).await
+    }
+}
+
+/// The most parts an upload holds, as R2 allows.
+const MAX_PARTS: usize = 10_000;
+
+/// An object being written in parts, as R2 requires them: every part but the last the
+/// same size. Completed, it is stored; aborted, or never completed, it is not.
+pub struct Upload {
+    upload: MultipartUpload,
+    parts: Parts,
+    uploaded: Vec<UploadedPart>,
+    size: u64,
+}
+
+impl Upload {
+    /// Appends `bytes`, uploading each part as it fills.
+    pub async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.size += bytes.len() as u64;
+        for part in self.parts.push(bytes) {
+            self.send(part).await?;
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, part: Vec<u8>) -> Result<()> {
+        if self.uploaded.len() >= MAX_PARTS {
+            return Err(worker::Error::RustError(format!(
+                "an upload of more than {MAX_PARTS} parts"
+            )));
+        }
+        let number = u16::try_from(self.uploaded.len() + 1)
+            .map_err(|_| worker::Error::RustError("too many parts".into()))?;
+        self.uploaded
+            .push(self.upload.upload_part(number, part).await?);
+        Ok(())
+    }
+
+    /// Uploads what is left as the last part, and stores the object. Returns its size.
+    pub async fn complete(mut self) -> Result<u64> {
+        let last = std::mem::replace(&mut self.parts, Parts::new(1)).finish();
+        // A last part only if something is left, or nothing was sent.
+        if !last.is_empty() || self.uploaded.is_empty() {
+            self.send(last).await?;
+        }
+        self.upload.complete(self.uploaded).await?;
+        Ok(self.size)
+    }
+
+    /// Gives up the upload: nothing is stored.
+    pub async fn abort(self) -> Result<()> {
+        self.upload.abort().await
+    }
+}
+
+/// Bytes cut into parts of one size, the last of whatever is left.
+pub struct Parts {
+    size: usize,
+    buffer: Vec<u8>,
+}
+
+impl Parts {
+    pub fn new(size: usize) -> Parts {
+        Parts {
+            size,
+            buffer: Vec::new(),
+        }
+    }
+
+    /// Appends `bytes`: the parts now whole, in order.
+    pub fn push(&mut self, mut bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut whole = Vec::new();
+        while self.buffer.len() + bytes.len() >= self.size {
+            let take = self.size - self.buffer.len();
+            let mut part = std::mem::take(&mut self.buffer);
+            part.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            whole.push(part);
+        }
+        self.buffer.extend_from_slice(bytes);
+        whole
+    }
+
+    /// What is left: the last part.
+    pub fn finish(self) -> Vec<u8> {
+        self.buffer
     }
 }
 
@@ -224,5 +342,37 @@ impl klenba_rules::blob::BlobStore for NoBytes {
 
     async fn remove_interrupted(&self, _: i64) -> io::Result<usize> {
         refused()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Parts;
+
+    #[test]
+    fn every_part_but_the_last_is_whole_and_every_byte_is_kept_in_order() {
+        let input: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        for writes in [
+            &[1000][..],
+            &[1, 7, 8, 9, 0, 20, 64, 891],
+            &[8; 125],
+            &[3; 333],
+        ] {
+            let mut parts = Parts::new(8);
+            let mut out = Vec::new();
+            let mut at = 0;
+            for &n in writes {
+                let n = n.min(input.len() - at);
+                for part in parts.push(&input[at..at + n]) {
+                    assert_eq!(part.len(), 8, "whole parts only, writing {writes:?}");
+                    out.push(part);
+                }
+                at += n;
+            }
+            let last = parts.finish();
+            assert!(last.len() < 8);
+            let joined: Vec<u8> = out.into_iter().flatten().chain(last).collect();
+            assert_eq!(joined, input[..at], "writing {writes:?}");
+        }
     }
 }

@@ -427,7 +427,12 @@ The Worker backs itself up to its chunk bucket, as a home server does
 ([Back up](#back-up)). Every hour it checks, and takes a backup when there is none or
 the newest is more than a day old:
 
-- everything its objects hold, and the server secret, sealed with your backup key;
+- everything its objects hold, and the server secret, sealed with your backup key. Each
+  folder is copied as it was when its copy began, so files that sync while a backup runs
+  wait for the next one. Uploads that were never committed are left out, as the Worker
+  removes them anyway;
+- copied in pieces, each sealed and stored as it comes, so a backup works whatever the
+  size of your data;
 - stored under `backups/` as `<UTC time>.klenba-worker-backup`, such as
   `20261003T030000Z.klenba-worker-backup`;
 - the 7 newest kept.
@@ -453,6 +458,12 @@ klenba admin backup
 
 It prints the backup's name. Without the key, the Worker takes no backups, and
 `klenba admin backup` says so.
+
+Each hourly check that takes a backup logs `backed up as <name> (<size> bytes)`, and one
+that fails logs `a backup failed (…)` with the reason, then tries again an hour later
+([Watch it on Cloudflare](#watch-it-on-cloudflare)). A day with no `backed up as` line is
+worth a look. A failed backup stores nothing, so `klenba admin restore-backup` lists only
+backups that are whole.
 
 ### Restore on Cloudflare
 

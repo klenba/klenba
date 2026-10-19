@@ -1,21 +1,28 @@
 //! The Worker's backups (the `server-admin` spec, "Backups on Cloudflare"): the move's
-//! export of every object, sealed with the owner's backup key as version 2 of the backup
-//! format (`klenba_core::backup`), and kept in the chunk bucket beside the home server's.
+//! export of every object, sealed with the owner's backup key, and kept in the chunk
+//! bucket beside the home server's.
 //!
 //! What is due, and what goes, are decided here from the bucket's listing alone, so the
-//! decisions are tested natively. Taking one reads the Accounts object, then each
-//! namespace it names, each in one transaction (design D3).
+//! decisions are tested natively. Taking one reads the Accounts object in one call, then
+//! each namespace it names as of the moment its copy begins, page by page, in many short
+//! calls. Each page is sealed as it comes, as version 3 of the backup format
+//! (`klenba_core::backup::format`, a stream of segments), and stored as an R2 multipart
+//! upload, so no step holds a whole namespace (`stream-the-worker-backups`, design D1 to
+//! D5). Backups of version 2, the export sealed whole, are still restored.
 
+use klenba_core::NamespaceId;
+use klenba_core::backup::format::Sealer;
 use klenba_core::backup::{self, BackupKey, format, name};
 use klenba_protocol::ErrorCode;
 use klenba_protocol::export::{
-    AccountsImport, BackupCheck, EXPORT_VERSION, Export, Imported, Restored,
+    AccountsImport, BackupCheck, BackupManifest, EXPORT_VERSION, Export, Imported, Restored,
 };
 use klenba_rules::error::{ApiError, ApiResult};
 use worker::{Env, console_warn};
 use zeroize::Zeroizing;
 
-use crate::r2::Objects;
+use crate::r2::{Objects, Upload};
+use crate::storage::PageLimits;
 use crate::stubs::{AccountsStub, NamespaceStub};
 use crate::wire::internal;
 
@@ -132,38 +139,151 @@ pub async fn list(env: &Env, accounts: &str) -> ApiResult<Vec<Stored>> {
     Ok(own(&files))
 }
 
+/// How a backup is cut up: the most each namespace's page holds, and the size of the
+/// upload's parts. The deployed Worker uses [`Sizes::DEFAULT`]; tests set smaller ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sizes {
+    pub page: PageLimits,
+    pub part: usize,
+}
+
+impl Sizes {
+    pub const DEFAULT: Sizes = Sizes {
+        page: PageLimits::DEFAULT,
+        part: 8 * 1024 * 1024,
+    };
+    /// The smallest part R2 takes, but for the last.
+    pub const MIN_PART: usize = 5 * 1024 * 1024;
+}
+
+/// What a version 3 backup's segments hold (`docs/format.md`, "Streamed backups").
+#[derive(Debug, PartialEq, Eq)]
+pub enum Contents<'a> {
+    /// The first: the manifest's JSON.
+    Manifest(&'a [u8]),
+    /// A namespace's page, its JSON.
+    Page(NamespaceId, &'a [u8]),
+    /// The last: nothing.
+    End,
+}
+
+const MANIFEST: u8 = b'M';
+const PAGE: u8 = b'P';
+const END: u8 = b'E';
+
+impl Contents<'_> {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Contents::Manifest(json) => [&[MANIFEST][..], json].concat(),
+            Contents::Page(id, json) => [&[PAGE][..], id.as_bytes(), json].concat(),
+            Contents::End => vec![END],
+        }
+    }
+
+    /// A segment's contents, or none if they are not one of the three.
+    pub fn parse(bytes: &[u8]) -> Option<Contents<'_>> {
+        let (&kind, rest) = bytes.split_first()?;
+        match kind {
+            MANIFEST => Some(Contents::Manifest(rest)),
+            PAGE if rest.len() >= NamespaceId::LEN => {
+                let (id, json) = rest.split_at(NamespaceId::LEN);
+                let id = NamespaceId::from_bytes(id.try_into().ok()?);
+                Some(Contents::Page(id, json))
+            }
+            END if rest.is_empty() => Some(Contents::End),
+            _ => None,
+        }
+    }
+}
+
 /// Takes a backup of the Accounts object `accounts`, and every namespace it names, as of
-/// `now`: sealed with `key` and stored, then all but the newest 7 removed. Returns its
-/// name. A failure stores nothing and removes nothing.
-pub async fn take(env: &Env, accounts: &str, key: &BackupKey, now: i64) -> ApiResult<String> {
+/// `now`: the accounts copied, then each namespace from the moment its copy begins, page
+/// by page, each page sealed and stored as it comes (design D5). Then all but the newest
+/// 7 are removed. Returns its name and size. A failure stores nothing and removes
+/// nothing.
+pub async fn take(
+    env: &Env,
+    accounts: &str,
+    key: &BackupKey,
+    now: i64,
+    sizes: Sizes,
+) -> ApiResult<(String, u64)> {
     let AccountsImport {
         secret,
         accounts: rows,
     } = AccountsStub::new(env, accounts)?.export().await?;
     let mut namespaces = Vec::new();
     for owner in &rows.owners {
-        namespaces.push(NamespaceStub::new(env, owner.namespace)?.export().await?);
+        namespaces.push(
+            NamespaceStub::new(env, owner.namespace)?
+                .backup_start()
+                .await?,
+        );
     }
-    let export = Export {
+    let manifest = BackupManifest {
         version: EXPORT_VERSION,
         exported_at: now,
         secret,
         accounts: rows,
         namespaces,
     };
-    let json = Zeroizing::new(serde_json::to_vec(&export).map_err(internal)?);
     let name = name::for_time(now);
-    let sealed = format::seal(key, &name, format::WORKER, now, &json);
     let objects = Objects::new(env).map_err(internal)?;
     let prefix = prefix(accounts);
-    objects
-        .put(&object_key(&prefix, &name), sealed)
+    let mut upload = objects
+        .start_upload(&object_key(&prefix, &name), sizes.part)
         .await
         .map_err(internal)?;
+    if let Err(e) = write(env, &mut upload, key, &name, &manifest, sizes.page).await {
+        if let Err(abort) = upload.abort().await {
+            console_warn!("could not abort a failed backup's upload ({abort})");
+        }
+        return Err(e);
+    }
+    let size = upload.complete().await.map_err(internal)?;
     if let Err(e) = prune(&objects, &prefix).await {
         console_warn!("could not remove old backups ({e}); the next backup will try again");
     }
-    Ok(name)
+    Ok((name, size))
+}
+
+/// Writes the backup called `name` of what `manifest` names into `upload`.
+async fn write(
+    env: &Env,
+    upload: &mut Upload,
+    key: &BackupKey,
+    name: &str,
+    manifest: &BackupManifest,
+    limits: PageLimits,
+) -> ApiResult<()> {
+    let (mut sealer, header) = Sealer::new(key, name, format::STREAM, manifest.exported_at);
+    upload.write(&header).await.map_err(internal)?;
+    let json = Zeroizing::new(serde_json::to_vec(manifest).map_err(internal)?);
+    let mut seal = |contents: Contents<'_>| {
+        sealer
+            .segment(&Zeroizing::new(contents.to_bytes()))
+            .map_err(internal)
+    };
+    let segment = seal(Contents::Manifest(&json))?;
+    upload.write(&segment).await.map_err(internal)?;
+    for ns in &manifest.namespaces {
+        let stub = NamespaceStub::new(env, ns.id)?;
+        let mut after = 0;
+        while after < ns.seq {
+            let (page, end) = stub.backup_page(after, ns.seq, limits).await?;
+            if end <= after {
+                return Err(internal(format!(
+                    "namespace {}'s page after {after} did not move on",
+                    ns.id
+                )));
+            }
+            let segment = seal(Contents::Page(ns.id, page.as_bytes()))?;
+            upload.write(&segment).await.map_err(internal)?;
+            after = end;
+        }
+    }
+    let end = sealer.finish(&Contents::End.to_bytes()).map_err(internal)?;
+    upload.write(&end).await.map_err(internal)
 }
 
 async fn prune(objects: &Objects, prefix: &str) -> worker::Result<()> {
@@ -174,12 +294,17 @@ async fn prune(objects: &Objects, prefix: &str) -> worker::Result<()> {
 }
 
 /// The hourly check for the Accounts object `accounts` at `now`: a backup if one is due.
-/// Returns its name if it took one.
-pub async fn hourly(env: &Env, accounts: &str, now: i64) -> ApiResult<Option<String>> {
+/// Returns its name and size if it took one.
+pub async fn hourly(
+    env: &Env,
+    accounts: &str,
+    now: i64,
+    sizes: Sizes,
+) -> ApiResult<Option<(String, u64)>> {
     let key = configured_key(env)?;
     let own = list(env, accounts).await?;
     match (check(key.is_some(), now, &own), key) {
-        (Check::Due, Some(key)) => take(env, accounts, &key, now).await.map(Some),
+        (Check::Due, Some(key)) => take(env, accounts, &key, now, sizes).await.map(Some),
         _ => Ok(None),
     }
 }
@@ -334,6 +459,32 @@ mod tests {
         let pruned = to_prune(&own(&files));
         assert_eq!(pruned, ["20261002T030000Z", "20261001T030000Z"]);
         assert!(to_prune(&own(&files[..7])).is_empty());
+    }
+
+    #[test]
+    fn segments_say_what_they_hold() {
+        let id = NamespaceId::from_bytes([7; 16]);
+        for contents in [
+            Contents::Manifest(b"{\"version\":1}"),
+            Contents::Manifest(b""),
+            Contents::Page(id, b"{\"revisions\":[]}"),
+            Contents::Page(id, b""),
+            Contents::End,
+        ] {
+            assert_eq!(Contents::parse(&contents.to_bytes()), Some(contents));
+        }
+        assert_eq!(Contents::parse(b""), None, "nothing");
+        assert_eq!(Contents::parse(b"X{}"), None, "another kind");
+        assert_eq!(
+            Contents::parse(b"Pshort"),
+            None,
+            "a page without a whole ID"
+        );
+        assert_eq!(
+            Contents::parse(b"Emore"),
+            None,
+            "an end that holds something"
+        );
     }
 
     #[test]

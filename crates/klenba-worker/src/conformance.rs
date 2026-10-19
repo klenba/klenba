@@ -10,7 +10,7 @@ use klenba_rules::store::{
     AccountStore, AccountTx, EntryRow, InviteRow, NamespaceStore, NamespaceTx,
 };
 use serde::Deserialize;
-use worker::{Env, Method, Response, Result, State};
+use worker::{Env, Method, Request, Response, Result, State};
 
 use crate::account_store::DoAccountStore;
 use crate::call::in_call;
@@ -260,14 +260,32 @@ async fn write_invite_then(store: DoAccountStore, then: Then) -> ApiResult<()> {
 // ---- Backups ---------------------------------------------------------------------------
 
 /// `__backup_check`: the test instance's hourly backup check, on its clock. Answers
-/// `{"took": <name>}`, or `{"took": null}` when none was due.
-pub async fn backup_check(env: &Env, instance: &str) -> Result<Response> {
+/// `{"took": <name>, "size": <bytes>}`, or `{"took": null}` when none was due. Its query
+/// may set smaller pages and parts than the deployed Worker's: `?revisions=R&refs=C`,
+/// and `&part=P`, no smaller than R2 takes.
+pub async fn backup_check(env: &Env, instance: &str, req: &Request) -> Result<Response> {
     let (accounts, now) = match self::instance(env, instance).await {
         Ok(found) => found,
         Err(e) => return crate::wire::error(e),
     };
-    match crate::backup::hourly(env, &accounts, now).await {
-        Ok(took) => Response::from_json(&serde_json::json!({ "took": took })),
+    let url = req.url()?;
+    let value = |key: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| v.parse::<u32>().ok())
+    };
+    let default = crate::backup::Sizes::DEFAULT;
+    let sizes = crate::backup::Sizes {
+        page: crate::storage::PageLimits::at_most(value("revisions"), value("refs")),
+        part: value("part").map_or(default.part, |p| {
+            (p as usize).clamp(crate::backup::Sizes::MIN_PART, default.part)
+        }),
+    };
+    match crate::backup::hourly(env, &accounts, now, sizes).await {
+        Ok(Some((name, size))) => {
+            Response::from_json(&serde_json::json!({ "took": name, "size": size }))
+        }
+        Ok(None) => Response::from_json(&serde_json::json!({ "took": null })),
         Err(e) => crate::wire::error(e),
     }
 }

@@ -133,8 +133,8 @@ pub fn target(path: &str) -> Target<'_> {
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     logging::init();
-    match backup::hourly(&env, ACCOUNTS, now()).await {
-        Ok(Some(name)) => console_log!("backed up as {name}"),
+    match backup::hourly(&env, ACCOUNTS, now(), backup::Sizes::DEFAULT).await {
+        Ok(Some((name, size))) => console_log!("backed up as {name} ({size} bytes)"),
         Ok(None) => {}
         Err(e) => console_error!("a backup failed ({e}); the next hourly check tries again"),
     }
@@ -245,7 +245,7 @@ async fn serve(req: &Request, env: &Env) -> Result<Response> {
             forward(stub, req, &body).await
         }
         #[cfg(feature = "conformance")]
-        Target::BackupCheck(instance) => conformance::backup_check(env, instance).await,
+        Target::BackupCheck(instance) => conformance::backup_check(env, instance, req).await,
         #[cfg(feature = "conformance")]
         Target::Bucket(key) => conformance::bucket(env, req.method(), key, &body.to_vec()).await,
         #[cfg(feature = "conformance")]

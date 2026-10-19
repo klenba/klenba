@@ -38,11 +38,16 @@ pub fn internal(e: impl std::fmt::Display) -> ApiError {
 }
 
 /// An object's answer, read back: the value, or the error it answered with.
-pub async fn read_answer<T: DeserializeOwned>(mut response: Response) -> ApiResult<T> {
+pub async fn read_answer<T: DeserializeOwned>(response: Response) -> ApiResult<T> {
+    serde_json::from_str(&read_text(response).await?).map_err(internal)
+}
+
+/// An object's answer, read back unparsed: its text, or the error it answered with.
+pub async fn read_text(mut response: Response) -> ApiResult<String> {
     let status = response.status_code();
     let text = response.text().await.map_err(internal)?;
     if (200..300).contains(&status) {
-        return serde_json::from_str(&text).map_err(internal);
+        return Ok(text);
     }
     let retry_after = response
         .headers()

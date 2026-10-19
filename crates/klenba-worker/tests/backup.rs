@@ -12,14 +12,18 @@ use klenba_client::admin::Admin;
 use klenba_client::api::Client;
 use klenba_client::keystore::MemoryKeyStore;
 use klenba_client::prompt::ScriptedPrompt;
-use klenba_core::backup::{BackupKey, format, name};
+use klenba_core::backup::format::{self, Opener};
+use klenba_core::backup::{BackupKey, name};
 use klenba_core::metadata::EntryKind;
-use klenba_core::{EntryId, NameTag};
+use klenba_core::{EntryId, NameTag, NamespaceId};
 use klenba_protocol::export::{
-    AccountsImport, BackupCheck, Export, ImportReport, NamespaceExport, NamespaceReport, Restored,
+    AccountsImport, BackupCheck, BackupManifest, BackupPage, Export, ImportReport, NamespaceExport,
+    NamespaceReport, Restored,
 };
+use klenba_protocol::limits::MAX_ENCRYPTED_METADATA;
 use klenba_protocol::{AdminBackupsResponse, ChunkRef, Op, OpResult};
 use klenba_server::testing::TestServer;
+use klenba_worker::backup::Contents;
 use serde_json::Value;
 
 const HOUR: i64 = 60 * 60;
@@ -117,10 +121,43 @@ async fn the_export_calls_answer_what_the_report_counts() {
 
 /// Runs the instance's hourly backup check: the name of the backup it took, if any.
 async fn hourly_check(server: &OnWorker) -> Option<String> {
-    let path = format!("/__test/{}/__backup_check", server.instance);
+    hourly_check_with(server, "").await.map(|(name, _)| name)
+}
+
+/// The hourly check with `query` setting its page and part sizes: the name and size of
+/// the backup it took, if any.
+async fn hourly_check_with(server: &OnWorker, query: &str) -> Option<(String, u64)> {
+    let path = format!("/__test/{}/__backup_check{query}", server.instance);
     let (status, answer) = server.worker.get(&path).await;
-    assert_eq!(status, 200, "{answer}");
-    answer["took"].as_str().map(str::to_owned)
+    assert_eq!(status, 200, "{answer}\n{}", server.worker.log_tail());
+    let name = answer["took"].as_str()?.to_owned();
+    Some((name, answer["size"].as_u64().unwrap()))
+}
+
+/// A streamed backup called `name`, opened with the test key: its manifest, and each
+/// page with the namespace it is of, in order.
+fn open_backup(name: &str, object: &[u8]) -> (BackupManifest, Vec<(NamespaceId, BackupPage)>) {
+    let key = common::backup_key();
+    let mut opener = Opener::new(&key, name, format::STREAM, object).unwrap();
+    let mut rest = &object[format::STREAM_HEADER_LEN..];
+    let (mut manifest, mut pages, mut ended) = (None, Vec::new(), false);
+    while let Some((used, segment)) = opener.next(rest).unwrap() {
+        match Contents::parse(&segment.contents).expect("a segment of a known kind") {
+            Contents::Manifest(json) => {
+                assert!(manifest.is_none() && pages.is_empty(), "the manifest first");
+                manifest = Some(serde_json::from_slice(json).unwrap());
+            }
+            Contents::Page(id, json) => pages.push((id, serde_json::from_slice(json).unwrap())),
+            Contents::End => {
+                assert!(segment.last, "the end is last");
+                ended = true;
+            }
+        }
+        rest = &rest[used..];
+    }
+    assert!(rest.is_empty() && ended, "the whole backup, to its end");
+    opener.end().unwrap();
+    (manifest.expect("a manifest"), pages)
 }
 
 /// The instance's backups, as the admin route lists them.
@@ -211,18 +248,84 @@ async fn a_backup_holds_the_instance_and_reveals_nothing_without_the_key() {
         assert!(!found, "{word} is readable in the backup");
     }
 
-    let opened = format::open(&common::backup_key(), &name, format::WORKER, &sealed).unwrap();
-    let export: Export = serde_json::from_slice(&opened.contents).unwrap();
-    assert_eq!(export.exported_at, opened.taken_at);
+    let (manifest, pages) = open_backup(&name, &sealed);
+    assert_eq!(Some(manifest.exported_at), name::time_of(&name));
     let path = format!("/__test/{}/__export", server.instance);
     let accounts: AccountsImport =
         serde_json::from_value(server.worker.get(&path).await.1).unwrap();
-    assert_eq!(export.accounts, accounts.accounts);
-    assert_eq!(export.secret, accounts.secret);
-    let path = format!("/ns/{}/export", alexandra.namespace_id);
-    let namespace: NamespaceExport =
-        serde_json::from_value(server.worker.get(&path).await.1).unwrap();
-    assert_eq!(export.namespaces, vec![namespace]);
+    assert_eq!(manifest.accounts, accounts.accounts);
+    assert_eq!(manifest.secret, accounts.secret);
+    let namespace = namespace_export(&server, alexandra.namespace_id).await;
+    assert_eq!(
+        manifest.namespaces,
+        vec![NamespaceReport {
+            id: namespace.id,
+            seq: namespace.seq,
+            usage_bytes: namespace.usage_bytes,
+            entries: namespace.entries.len() as u64,
+            revisions: namespace.revisions.len() as u64,
+            chunks: namespace.chunks.len() as u64,
+        }]
+    );
+    assert!(pages.iter().all(|(id, _)| *id == namespace.id));
+    let revisions: Vec<_> = pages
+        .iter()
+        .flat_map(|(_, p)| p.revisions.clone())
+        .collect();
+    assert_eq!(revisions, namespace.revisions);
+    let chunks: Vec<_> = pages.iter().flat_map(|(_, p)| p.chunks.clone()).collect();
+    assert_eq!(chunks, namespace.chunks);
+}
+
+async fn namespace_export(server: &OnWorker, id: NamespaceId) -> NamespaceExport {
+    let (status, export) = server.worker.get(&format!("/ns/{id}/export")).await;
+    assert_eq!(status, 200, "{export}");
+    serde_json::from_value(export).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_big_namespace_backs_up_in_many_pages_and_parts() {
+    let server = OnWorker::new().await;
+    let ida = server.signup("ida", "pw").await;
+    let ns = ida.namespace_id;
+    // 1,000 files, each with the most metadata there can be: more than one 5 MiB part.
+    let ops: Vec<Op> = (0..1000u32)
+        .map(|n| {
+            let mut tag = [0u8; 32];
+            tag[..4].copy_from_slice(&n.to_be_bytes());
+            Op::Create {
+                entry_id: EntryId::random(),
+                parent_id: EntryId::ROOT,
+                kind: EntryKind::File,
+                name_tag: NameTag::from_bytes(tag),
+                encrypted_metadata: vec![(n % 251) as u8; MAX_ENCRYPTED_METADATA],
+                chunks: vec![],
+            }
+        })
+        .collect();
+    let results = ida.client.commit(ns, ops).await.unwrap();
+    assert!(results.iter().all(|r| matches!(r, OpResult::Ok { .. })));
+
+    let query = format!("?revisions=37&part={}", 5 * 1024 * 1024);
+    let (name, size) = hourly_check_with(&server, &query).await.expect("one taken");
+    assert!(size > 5 * 1024 * 1024, "{size} bytes: more than one part");
+    let sealed = object(&server, &backup_key(&server, &name)).await.unwrap();
+    assert_eq!(sealed.len() as u64, size);
+
+    let (manifest, pages) = open_backup(&name, &sealed);
+    assert_eq!(manifest.namespaces[0].revisions, 1000);
+    assert_eq!(pages.len(), 28, "1,000 revisions, 37 to a page");
+    assert!(pages.iter().all(|(_, p)| p.revisions.len() <= 37));
+    let revisions: Vec<_> = pages
+        .iter()
+        .flat_map(|(_, p)| p.revisions.clone())
+        .collect();
+    assert_eq!(
+        revisions,
+        namespace_export(&server, ns).await.revisions,
+        "every revision once, in order"
+    );
 }
 
 /// The owner, at the terminal: answers only the admin token question.
