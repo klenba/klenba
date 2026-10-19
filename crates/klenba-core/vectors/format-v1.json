@@ -10,6 +10,19 @@
     "taken_at": 1790823600,
     "worker": "4b4c4241434b555002d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e75396277e85de989ce845e39fdb5d2ad209f90b65815025ec3efa2e2685b7a57fb454150a00c22941fcc30a54b963"
   },
+  "backup_stream": {
+    "description": "three segments sealed as a streamed Worker backup (version 3), the last marked last",
+    "key": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "name": "20261001T030000Z",
+    "nonce_prefix": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "object": "4b4c4241434b555003d0d1d2d3d4d5d6d7d8d9dadbdcdddedf00000023008aadd74e099f631d072aba72f71333a4de88233a84294a18de47208688b552cd9d4a220000001700241706e717c36b0da84aeca64b555ae4298b022f25217e000000110139edf49cf1f790887a9ba96d87ecefc45d",
+    "segments": [
+      "4d61206d616e6966657374",
+      "50612070616765",
+      "45"
+    ],
+    "taken_at": 1790823600
+  },
   "chunking": {
     "chunk_ids": [
       {

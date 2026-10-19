@@ -328,6 +328,32 @@ fn backup_vectors() -> Json {
     })
 }
 
+fn backup_stream_vectors() -> Json {
+    let key_bytes: [u8; 32] = seq(0xb0);
+    let key = BackupKey::parse(&h(&key_bytes)).unwrap();
+    let prefix: [u8; 16] = seq(0xd0);
+    let taken_at = 1_790_823_600;
+    let name = backup::name::for_time(taken_at);
+    let segments: [&[u8]; 3] = [b"Ma manifest", b"Pa page", b"E"];
+    let (mut sealer, header) =
+        backup::format::Sealer::with_prefix(&key, &name, backup::format::STREAM, taken_at, prefix);
+    let mut object = header;
+    for contents in &segments[..2] {
+        object.extend_from_slice(&sealer.segment(contents).unwrap());
+    }
+    object.extend_from_slice(&sealer.finish(segments[2]).unwrap());
+    json!({
+        "description": "three segments sealed as a streamed Worker backup (version 3), the \
+                        last marked last",
+        "key": h(&key_bytes),
+        "name": name,
+        "taken_at": taken_at,
+        "nonce_prefix": h(&prefix),
+        "segments": segments.iter().map(|s| h(s)).collect::<Vec<_>>(),
+        "object": h(&object),
+    })
+}
+
 fn compute() -> Json {
     json!({
         "format_version": 1,
@@ -344,6 +370,7 @@ fn compute() -> Json {
         "key_bundle": key_bundle_vectors(),
         "key_bundle_v2": key_bundle_v2_vectors(),
         "backup": backup_vectors(),
+        "backup_stream": backup_stream_vectors(),
     })
 }
 

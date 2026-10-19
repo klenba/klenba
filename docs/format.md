@@ -427,11 +427,57 @@ says what the contents are:
 | Version | Written by | Contents |
 |---|---|---|
 | 1 | the home server | its server secret (32 bytes), then a copy of its SQLite database |
-| 2 | a Worker | its export, the JSON that `klenba-server admin export` also writes |
+| 2 | a Worker, until version 3 | its export, the JSON that `klenba-server admin export` also writes |
+| 3 | a Worker | the same export, in segments ([Streamed backups](#streamed-backups)) |
 
 Each reader opens only its own version. A backup renamed to pass as another fails
 authentication, since its name is in the associated data, and a reader also checks that
 `taken_at` matches the name.
+
+### Streamed backups
+
+A Worker's backups are now version 3: sealed in segments, so that neither the Worker
+taking one nor the one restoring it holds the whole backup at once.
+
+```text
+object  = magic "KLBACKUP" (8) | version (1) = 3 | nonce prefix (16) | segment ...
+segment = length (4, big-endian, of sealed) | last (1: 0 or 1) | sealed
+sealed  = ciphertext || tag (16)
+nonce   = nonce prefix | index (8, big-endian)
+AAD     = magic | version | index (8, big-endian) | last (1) | name
+plain   = taken_at (8, big-endian Unix seconds) | contents, in segment 0
+          contents, in every later segment
+```
+
+The cipher is XChaCha20-Poly1305 under the backup key, the nonce prefix random for each
+backup, and the index counts segments from 0.
+
+Each segment is bound to its place, to its backup's name, and to whether it ends the
+backup. So a reader refuses:
+
+- a segment removed, repeated or moved;
+- a backup cut short, since it has no segment marked last;
+- bytes after the last segment.
+
+A segment holds at most 16 MiB of sealed bytes. A longer length is refused before
+anything is read for it.
+
+Each segment's contents start with a byte that says what they hold:
+
+| Kind | Where | What follows |
+|---|---|---|
+| `M` | segment 0 only | the manifest, as JSON |
+| `P` | between the two | a namespace's ID (16 bytes), then a page of its revisions, as JSON |
+| `E` | the last segment only | nothing |
+
+- **The manifest** holds:
+  - the export's version and time;
+  - the server secret;
+  - the accounts, as in an export;
+  - for each namespace, what the backup holds of it: its sequence value, its usage, and how many entries, revisions and chunks.
+- **A page** holds some of a namespace's revisions, in sequence order, each with its chunk list, and the records of the chunks they use.
+- **Order.** Each namespace's pages come together, in the manifest's order.
+- **Entries are not stored:** each is its latest revision.
 
 ## Test vectors
 
@@ -447,7 +493,7 @@ bytes for:
 - metadata CBOR and encrypted metadata;
 - X25519 public key derivation;
 - a key bundle encoding;
-- a backup sealed as each version.
+- a backup sealed as each version, and a streamed backup of three segments.
 
 Inputs are sequences counting up from a starting byte (for example 16 bytes from
 `0x10`: `101112...1f`), so they are easy to reproduce. `klenba-core`'s tests check the

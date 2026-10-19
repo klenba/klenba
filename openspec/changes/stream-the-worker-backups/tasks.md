@@ -2,7 +2,7 @@
 
 ## 1. Backup format version 3: a sealed stream
 
-- [ ] 1.1 Add `format::STREAM` (3), `Sealer` and `Opener` to `klenba_core::backup::format` (design D3): a random 16-byte nonce prefix, `prefix | index` nonces, index, last flag and name in each segment's AAD, `taken_at` at the head of segment 0, and at most 16 MiB of sealed bytes per segment. Verify native tests:
+- [x] 1.1 Add `format::STREAM` (3), `Sealer` and `Opener` to `klenba_core::backup::format` (design D3): a random 16-byte nonce prefix, `prefix | index` nonces, index, last flag and name in each segment's AAD, `taken_at` at the head of segment 0, and at most 16 MiB of sealed bytes per segment. Verify native tests:
   - a round trip of several segments, fed to the opener whole and a few bytes at a time;
   - each of these refused, without panicking:
     - another key;
@@ -15,7 +15,7 @@
     - bytes after the last;
     - a length over 16 MiB;
   - the version 1 and 2 opener refusing a version 3 object, and the version 3 opener refusing versions 1 and 2.
-- [ ] 1.2 Add a version 3 vector to `crates/klenba-core/vectors/format-v1.json` (`KLENBA_WRITE_VECTORS=1 cargo test -p klenba-core`), and document version 3 and its segment kinds (D4) in `docs/format.md` "Backups". Verify the diff of the vectors file only adds lines, and `cargo test -p klenba-core` passes.
+- [x] 1.2 Add a version 3 vector to `crates/klenba-core/vectors/format-v1.json` (`KLENBA_WRITE_VECTORS=1 cargo test -p klenba-core`), and document version 3 and its segment kinds (D4) in `docs/format.md` "Backups". Verify the diff of the vectors file only adds lines, and `cargo test -p klenba-core` passes.
 
 ## 2. A namespace's calls for backing up and restoring
 
