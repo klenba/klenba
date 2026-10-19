@@ -74,6 +74,9 @@ pub enum Target<'a> {
     /// A test instance's hourly backup check, on its clock.
     #[cfg(feature = "conformance")]
     BackupCheck(&'a str),
+    /// A test instance's restore of a backup, stopped after some pages.
+    #[cfg(feature = "conformance")]
+    RestoreStopped(&'a str),
     /// An object in the bucket by key, for tests to look inside backups and plant them.
     #[cfg(feature = "conformance")]
     Bucket(&'a str),
@@ -109,6 +112,9 @@ pub fn target(path: &str) -> Target<'_> {
             let (instance, rest) = rest.split_once('/').unwrap_or((rest, ""));
             if rest == "__backup_check" {
                 return Target::BackupCheck(instance);
+            }
+            if rest == "__restore_stopped" {
+                return Target::RestoreStopped(instance);
             }
             if rest.starts_with("__") {
                 return Target::InstanceAccounts(instance);
@@ -246,6 +252,8 @@ async fn serve(req: &Request, env: &Env) -> Result<Response> {
         }
         #[cfg(feature = "conformance")]
         Target::BackupCheck(instance) => conformance::backup_check(env, instance, req).await,
+        #[cfg(feature = "conformance")]
+        Target::RestoreStopped(instance) => conformance::restore_stopped(env, instance, req).await,
         #[cfg(feature = "conformance")]
         Target::Bucket(key) => conformance::bucket(env, req.method(), key, &body.to_vec()).await,
         #[cfg(feature = "conformance")]

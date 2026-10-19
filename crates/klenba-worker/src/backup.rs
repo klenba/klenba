@@ -11,7 +11,7 @@
 //! D5). Backups of version 2, the export sealed whole, are still restored.
 
 use klenba_core::NamespaceId;
-use klenba_core::backup::format::Sealer;
+use klenba_core::backup::format::{OpenError, Opener, Sealer, Segment};
 use klenba_core::backup::{self, BackupKey, format, name};
 use klenba_protocol::ErrorCode;
 use klenba_protocol::export::{
@@ -309,34 +309,273 @@ pub async fn hourly(
     }
 }
 
+// ---- Opening, checking and restoring --------------------------------------------------
+
+/// How much of a backup is read from the bucket at a time.
+pub const RANGE: u64 = 8 * 1024 * 1024;
+
+fn refused(name: &str, e: OpenError) -> ApiError {
+    ApiError::malformed(format!("backup {name} was refused: {e}"))
+}
+
+/// Where a backup's bytes come from, a range at a time: the bucket, or a test's bytes.
+pub trait Source {
+    /// Up to `length` bytes from `offset`.
+    fn read(&self, offset: u64, length: u64) -> impl Future<Output = ApiResult<Vec<u8>>>;
+}
+
+/// A backup object in the bucket, of a known size.
+struct InBucket {
+    objects: Objects,
+    key: String,
+}
+
+impl Source for InBucket {
+    async fn read(&self, offset: u64, length: u64) -> ApiResult<Vec<u8>> {
+        self.objects
+            .get_range(&self.key, offset, length)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| internal(format!("{} went while it was read", self.key)))
+    }
+}
+
+/// A streamed backup, read a range at a time and opened a segment at a time, so that only
+/// a range and a segment are held (design D6).
+pub struct Reader<S> {
+    source: S,
+    name: String,
+    size: u64,
+    /// How far the source has been read.
+    offset: u64,
+    /// Read, but not yet opened.
+    buffer: Vec<u8>,
+    opener: Opener,
+    range: u64,
+}
+
+impl<S: Source> Reader<S> {
+    /// The backup called `name`, `size` bytes from `source`, opened with `key`, to be
+    /// read `range` bytes at a time.
+    pub async fn new(
+        source: S,
+        size: u64,
+        key: &BackupKey,
+        name: &str,
+        range: u64,
+    ) -> ApiResult<Reader<S>> {
+        // At least the header, whatever the range.
+        let first = range.max(format::STREAM_HEADER_LEN as u64).min(size);
+        let mut buffer = source.read(0, first).await?;
+        let opener =
+            Opener::new(key, name, format::STREAM, &buffer).map_err(|e| refused(name, e))?;
+        buffer.drain(..format::STREAM_HEADER_LEN);
+        Ok(Reader {
+            offset: buffer.len() as u64 + format::STREAM_HEADER_LEN as u64,
+            source,
+            name: name.to_owned(),
+            size,
+            buffer,
+            opener,
+            range,
+        })
+    }
+
+    /// The next segment, or none after the last. Refused if the backup was altered, or
+    /// ends before its last segment, or goes on after it.
+    pub async fn next(&mut self) -> ApiResult<Option<Segment>> {
+        loop {
+            if let Some((used, segment)) = self
+                .opener
+                .next(&self.buffer)
+                .map_err(|e| refused(&self.name, e))?
+            {
+                self.buffer.drain(..used);
+                return Ok(Some(segment));
+            }
+            if self.offset >= self.size {
+                if !self.buffer.is_empty() {
+                    return Err(refused(&self.name, OpenError::WrongKeyOrAltered));
+                }
+                self.opener.end().map_err(|e| refused(&self.name, e))?;
+                return Ok(None);
+            }
+            let length = self.range.min(self.size - self.offset);
+            let bytes = self.source.read(self.offset, length).await?;
+            if bytes.is_empty() {
+                return Err(internal(format!("backup {} ended early", self.name)));
+            }
+            self.offset += bytes.len() as u64;
+            self.buffer.extend_from_slice(&bytes);
+        }
+    }
+
+    /// When the backup was taken, once its first segment is open.
+    pub fn taken_at(&self) -> Option<i64> {
+        self.opener.taken_at()
+    }
+}
+
+/// A backup, as its version is read: whole, or a stream.
+enum Opened {
+    Whole(Export),
+    Stream(Box<Reader<InBucket>>, BackupManifest),
+}
+
 /// The backup called `name` among the Accounts object's, opened with `key`: refused,
 /// changing nothing, when there is none, or it cannot be read with this key, or was
-/// altered or renamed.
-pub async fn open(env: &Env, accounts: &str, key: &BackupKey, name: &str) -> ApiResult<Export> {
+/// altered or renamed. A streamed backup is opened as far as its manifest.
+async fn open(env: &Env, accounts: &str, key: &BackupKey, name: &str) -> ApiResult<Opened> {
     let missing = || ApiError::new(ErrorCode::NotFound, format!("there is no backup {name}"));
     if name::time_of(name).is_none() {
         return Err(missing());
     }
     let objects = Objects::new(env).map_err(internal)?;
-    let Some(sealed) = objects
-        .get(&object_key(&prefix(accounts), name))
-        .await
-        .map_err(internal)?
-    else {
+    let object = object_key(&prefix(accounts), name);
+    let Some(size) = objects.size(&object).await.map_err(internal)? else {
         return Err(missing());
     };
-    let opened = format::open(key, name, format::WORKER, &sealed)
-        .map_err(|e| ApiError::malformed(format!("backup {name} was refused: {e}")))?;
+    let head = objects
+        .get_range(&object, 0, format::STREAM_HEADER_LEN as u64)
+        .await
+        .map_err(internal)?
+        .unwrap_or_default();
+    if format::version_of(&head) == Some(format::STREAM) {
+        let source = InBucket {
+            objects,
+            key: object,
+        };
+        let mut reader = Reader::new(source, size, key, name, RANGE).await?;
+        let manifest = manifest(&mut reader, name).await?;
+        return Ok(Opened::Stream(Box::new(reader), manifest));
+    }
+    let sealed = objects
+        .get(&object)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+    let opened = format::open(key, name, format::WORKER, &sealed).map_err(|e| refused(name, e))?;
     let export: Export = serde_json::from_slice(&opened.contents).map_err(|e| {
         ApiError::malformed(format!("backup {name} does not hold a whole export: {e}"))
     })?;
     if export.version != EXPORT_VERSION {
-        return Err(ApiError::malformed(format!(
-            "backup {name} holds an export of version {}, and this Worker reads {EXPORT_VERSION}",
-            export.version
-        )));
+        return Err(newer_export(name, export.version));
     }
-    Ok(export)
+    Ok(Opened::Whole(export))
+}
+
+fn newer_export(name: &str, version: u32) -> ApiError {
+    ApiError::malformed(format!(
+        "backup {name} holds an export of version {version}, and this Worker reads \
+         {EXPORT_VERSION}"
+    ))
+}
+
+fn not_whole(name: &str, what: &str) -> ApiError {
+    ApiError::malformed(format!(
+        "backup {name} does not hold a whole export: {what}"
+    ))
+}
+
+/// A streamed backup's first segment, its manifest.
+async fn manifest<S: Source>(reader: &mut Reader<S>, name: &str) -> ApiResult<BackupManifest> {
+    let segment = reader
+        .next()
+        .await?
+        .ok_or_else(|| not_whole(name, "it is empty"))?;
+    let Some(Contents::Manifest(json)) = Contents::parse(&segment.contents) else {
+        return Err(not_whole(name, "it does not start with its manifest"));
+    };
+    let manifest: BackupManifest =
+        serde_json::from_slice(json).map_err(|e| not_whole(name, &e.to_string()))?;
+    if manifest.version != EXPORT_VERSION {
+        return Err(newer_export(name, manifest.version));
+    }
+    if reader.taken_at() != Some(manifest.exported_at) {
+        return Err(not_whole(name, "its manifest is of another time"));
+    }
+    Ok(manifest)
+}
+
+/// A streamed backup's pages after its manifest, each with the index in the manifest of
+/// the namespace it is of, in turn, to its last segment. Refused if a page is of a
+/// namespace the manifest does not name, or out of the manifest's order, or the backup
+/// does not end as it should.
+struct Pages<'a, S> {
+    reader: &'a mut Reader<S>,
+    manifest: &'a BackupManifest,
+    name: &'a str,
+    /// The namespace the pages are of, by its index in the manifest.
+    at: usize,
+    ended: bool,
+}
+
+impl<'a, S: Source> Pages<'a, S> {
+    fn new(reader: &'a mut Reader<S>, manifest: &'a BackupManifest, name: &'a str) -> Self {
+        Pages {
+            reader,
+            manifest,
+            name,
+            at: 0,
+            ended: false,
+        }
+    }
+
+    /// The next page, as its namespace's index and its JSON, or none after the last.
+    async fn next(&mut self) -> ApiResult<Option<(usize, String)>> {
+        let Some(segment) = self.reader.next().await? else {
+            if !self.ended {
+                return Err(not_whole(self.name, "it has no end"));
+            }
+            return Ok(None);
+        };
+        match Contents::parse(&segment.contents) {
+            Some(Contents::Page(id, json)) => {
+                let Some(found) = self.manifest.namespaces[self.at..]
+                    .iter()
+                    .position(|ns| ns.id == id)
+                else {
+                    return Err(not_whole(
+                        self.name,
+                        &format!("a page of namespace {id}, which it does not name there"),
+                    ));
+                };
+                self.at += found;
+                let json = String::from_utf8(json.to_vec())
+                    .map_err(|_| not_whole(self.name, "a page that is not text"))?;
+                Ok(Some((self.at, json)))
+            }
+            Some(Contents::End) if segment.last => {
+                self.ended = true;
+                // Nothing may follow: the reader refuses anything after the last segment.
+                match self.reader.next().await? {
+                    None => Ok(None),
+                    Some(_) => Err(not_whole(self.name, "it goes on after its end")),
+                }
+            }
+            _ => Err(not_whole(self.name, "a segment out of place")),
+        }
+    }
+}
+
+/// What restoring each object would do, writing nothing: the first refusal, if any, or
+/// else for the accounts and then each namespace in the manifest, whether it is to be
+/// restored or already holds what the backup does.
+async fn stream_dry_run(
+    env: &Env,
+    accounts: &AccountsStub,
+    manifest: &BackupManifest,
+) -> ApiResult<(Imported, Vec<Imported>)> {
+    let import = AccountsImport {
+        secret: manifest.secret,
+        accounts: manifest.accounts.clone(),
+    };
+    let held = accounts.import_accounts(import, true).await?;
+    let mut namespaces = Vec::new();
+    for ns in &manifest.namespaces {
+        namespaces.push(NamespaceStub::new(env, ns.id)?.restore_status(ns).await?);
+    }
+    Ok((held, namespaces))
 }
 
 /// Asks the Accounts object, and each namespace in `export`, what importing it would do,
@@ -355,52 +594,116 @@ async fn dry_run(env: &Env, accounts: &AccountsStub, export: &Export) -> ApiResu
     Ok(all_there)
 }
 
+/// What a dry run's answer says: why a restore would be refused, or whether everything is
+/// already there. Errors other than a refusal stand.
+fn decided(answer: ApiResult<bool>) -> ApiResult<(Option<String>, bool)> {
+    match answer {
+        Ok(all_there) => Ok((None, all_there)),
+        Err(e) if e.code == ErrorCode::Malformed => Ok((Some(e.message), false)),
+        Err(e) => Err(e),
+    }
+}
+
 /// Opens the backup called `name` and says what it holds, and whether this server would
-/// take it, changing nothing.
+/// take it, changing nothing. A streamed backup is read through to its end, so a backup
+/// with any part of it missing or altered is found now (design D7).
 pub async fn check_backup(
     env: &Env,
     accounts: &str,
     key: &BackupKey,
     name: &str,
 ) -> ApiResult<BackupCheck> {
-    let export = open(env, accounts, key, name).await?;
     let stub = AccountsStub::new(env, accounts)?;
-    let (refused, already_there) = match dry_run(env, &stub, &export).await {
-        Ok(all_there) => (None, all_there),
-        Err(e) if e.code == ErrorCode::Malformed => (Some(e.message), false),
-        Err(e) => return Err(e),
-    };
-    Ok(BackupCheck {
-        taken_at: export.exported_at,
-        holds: export.expected_report(),
-        refused,
-        already_there,
-    })
+    match open(env, accounts, key, name).await? {
+        Opened::Whole(export) => {
+            let (refused, already_there) = decided(dry_run(env, &stub, &export).await)?;
+            Ok(BackupCheck {
+                taken_at: export.exported_at,
+                holds: export.expected_report(),
+                refused,
+                already_there,
+            })
+        }
+        Opened::Stream(mut reader, manifest) => {
+            let mut pages = Pages::new(&mut reader, &manifest, name);
+            while pages.next().await?.is_some() {}
+            let answer = stream_dry_run(env, &stub, &manifest).await.map(|(a, ns)| {
+                a == Imported::AlreadyThere && ns.iter().all(|n| *n == Imported::AlreadyThere)
+            });
+            let (refused, already_there) = decided(answer)?;
+            Ok(BackupCheck {
+                taken_at: manifest.exported_at,
+                holds: manifest.expected_report(),
+                refused,
+                already_there,
+            })
+        }
+    }
 }
 
-/// Restores the backup called `name` into this server, by the move's import: first every
-/// object is asked, and any refusal refuses the restore before anything is written; then
-/// the accounts, then each namespace. Answers the backup's report and the server's.
+/// Restores the backup called `name` into this server. First every object is asked, and
+/// any refusal refuses the restore before anything is written. Then each namespace is
+/// restored, a streamed backup's page by page, and the accounts last, so that no device
+/// can use the server before the restore is whole (design D6). Run again after it
+/// stopped, it carries on. Answers the backup's report and the server's.
+///
+/// `stop_after`, for tests, stops a streamed restore after that many pages, as an
+/// interruption would.
 pub async fn restore(
     env: &Env,
     accounts: &str,
     key: &BackupKey,
     name: &str,
+    stop_after: Option<usize>,
 ) -> ApiResult<Restored> {
-    let export = open(env, accounts, key, name).await?;
     let stub = AccountsStub::new(env, accounts)?;
-    dry_run(env, &stub, &export).await?;
-    let import = AccountsImport {
-        secret: export.secret,
-        accounts: export.accounts.clone(),
+    let (taken_at, backup, import) = match open(env, accounts, key, name).await? {
+        Opened::Whole(export) => {
+            dry_run(env, &stub, &export).await?;
+            for ns in &export.namespaces {
+                NamespaceStub::new(env, ns.id)?.import(ns, false).await?;
+            }
+            let import = AccountsImport {
+                secret: export.secret,
+                accounts: export.accounts.clone(),
+            };
+            (export.exported_at, export.expected_report(), import)
+        }
+        Opened::Stream(mut reader, manifest) => {
+            let (_, decisions) = stream_dry_run(env, &stub, &manifest).await?;
+            let stubs = manifest
+                .namespaces
+                .iter()
+                .map(|ns| NamespaceStub::new(env, ns.id))
+                .collect::<ApiResult<Vec<_>>>()?;
+            let mut pages = Pages::new(&mut reader, &manifest, name);
+            let mut written = 0;
+            while let Some((at, page)) = pages.next().await? {
+                if decisions[at] == Imported::AlreadyThere {
+                    continue;
+                }
+                if stop_after.is_some_and(|stop| written >= stop) {
+                    return Err(ApiError::internal());
+                }
+                stubs[at].restore_page(&page).await?;
+                written += 1;
+            }
+            for ((ns, stub), decision) in manifest.namespaces.iter().zip(&stubs).zip(&decisions) {
+                if *decision == Imported::Imported {
+                    stub.restore_finish(ns).await?;
+                }
+            }
+            let import = AccountsImport {
+                secret: manifest.secret,
+                accounts: manifest.accounts.clone(),
+            };
+            (manifest.exported_at, manifest.expected_report(), import)
+        }
     };
     stub.import_accounts(import, false).await?;
-    for ns in &export.namespaces {
-        NamespaceStub::new(env, ns.id)?.import(ns, false).await?;
-    }
     Ok(Restored {
-        taken_at: export.exported_at,
-        backup: export.expected_report(),
+        taken_at,
+        backup,
         server: crate::front::import_report(env, &stub).await?,
     })
 }
@@ -484,6 +787,84 @@ mod tests {
             Contents::parse(b"Emore"),
             None,
             "an end that holds something"
+        );
+    }
+
+    /// A backup's bytes, read as the bucket would answer a range.
+    struct InMemory(Vec<u8>);
+
+    impl Source for InMemory {
+        async fn read(&self, offset: u64, length: u64) -> ApiResult<Vec<u8>> {
+            let start = (offset as usize).min(self.0.len());
+            let end = (start + length as usize).min(self.0.len());
+            Ok(self.0[start..end].to_vec())
+        }
+    }
+
+    /// A streamed backup of `pieces`, the last marked last.
+    fn sealed(key: &BackupKey, name: &str, pieces: &[Vec<u8>]) -> Vec<u8> {
+        let (mut sealer, mut object) = Sealer::new(key, name, format::STREAM, T);
+        let (last, rest) = pieces.split_last().unwrap();
+        for piece in rest {
+            object.extend(sealer.segment(piece).unwrap());
+        }
+        object.extend(sealer.finish(last).unwrap());
+        object
+    }
+
+    /// Every segment's contents, read `range` bytes at a time; the futures are ready at
+    /// once, as `InMemory`'s are.
+    fn read_all(object: &[u8], key: &BackupKey, name: &str, range: u64) -> ApiResult<Vec<Vec<u8>>> {
+        use futures::FutureExt;
+        let source = InMemory(object.to_vec());
+        let size = object.len() as u64;
+        let mut reader = Reader::new(source, size, key, name, range)
+            .now_or_never()
+            .unwrap()?;
+        let mut all = Vec::new();
+        while let Some(segment) = reader.next().now_or_never().unwrap()? {
+            all.push(segment.contents.to_vec());
+        }
+        assert_eq!(reader.taken_at(), Some(T));
+        Ok(all)
+    }
+
+    #[test]
+    fn a_streamed_backup_is_read_whole_in_ranges_of_any_size() {
+        let key = BackupKey::random();
+        let name = name::for_time(T);
+        let pieces: Vec<Vec<u8>> = [0usize, 1, 100, 5000, 3]
+            .iter()
+            .map(|&n| (0..n).map(|i| (i % 251) as u8).collect())
+            .collect();
+        let object = sealed(&key, &name, &pieces);
+        for range in [1, 2, 24, 25, 26, 99, 4096, object.len() as u64, RANGE] {
+            assert_eq!(
+                read_all(&object, &key, &name, range).unwrap(),
+                pieces,
+                "read {range} bytes at a time"
+            );
+        }
+    }
+
+    #[test]
+    fn a_streamed_backup_cut_short_or_too_short_is_refused() {
+        let key = BackupKey::random();
+        let name = name::for_time(T);
+        let object = sealed(&key, &name, &[b"M{}".to_vec(), b"E".to_vec()]);
+        let message = |r: ApiResult<Vec<Vec<u8>>>| r.unwrap_err().message;
+        for cut in [1, 10, object.len() - 1] {
+            assert!(
+                message(read_all(&object[..cut], &key, &name, 7)).contains("was refused"),
+                "{cut} bytes"
+            );
+        }
+        let mut longer = object.clone();
+        longer.extend_from_slice(b"more");
+        assert!(message(read_all(&longer, &key, &name, 7)).contains("was refused"));
+        assert!(
+            message(read_all(&object, &BackupKey::random(), &name, 7))
+                .contains("cannot be read with this backup key")
         );
     }
 

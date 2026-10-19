@@ -290,6 +290,29 @@ pub async fn backup_check(env: &Env, instance: &str, req: &Request) -> Result<Re
     }
 }
 
+/// `__restore_stopped?name=N&pages=P`: the test instance's restore of backup `N`, stopped
+/// after `P` pages are written, as an interruption would stop it. Answers 500, as an
+/// interrupted restore does, or the restore's refusal.
+pub async fn restore_stopped(env: &Env, instance: &str, req: &Request) -> Result<Response> {
+    let (accounts, _) = match self::instance(env, instance).await {
+        Ok(found) => found,
+        Err(e) => return crate::wire::error(e),
+    };
+    let url = req.url()?;
+    let value = |key: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    };
+    let name = value("name").unwrap_or_default();
+    let pages = value("pages").and_then(|p| p.parse().ok()).unwrap_or(0);
+    let restored = async {
+        let key = crate::backup::configured_key(env)?.ok_or_else(crate::backup::no_key)?;
+        crate::backup::restore(env, &accounts, &key, &name, Some(pages)).await
+    };
+    crate::wire::answer(restored.await)
+}
+
 /// `GET` or `PUT /__conformance/bucket/<key>`: an object in the bucket, read or written
 /// whole.
 pub async fn bucket(env: &Env, method: Method, key: &str, body: &[u8]) -> Result<Response> {

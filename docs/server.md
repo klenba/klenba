@@ -485,7 +485,7 @@ restore` instead.
    klenba admin restore-backup 20261003T030000Z --check
    ```
 
-   It opens the backup on the Worker with its key, says when it was taken and what it
+   It opens the backup on the Worker with its key, reads it through to its end, says when it was taken and what it
    holds, and changes nothing. On the running Worker, it also says that a restore there
    would be refused, as it holds other data, or, if nothing has changed since the backup,
    that it already holds exactly that. A backup that does not open is found now, while
@@ -507,9 +507,15 @@ restore` instead.
    ```
 
    It refuses, changing nothing, if the Worker holds anything, or if the backup does not
-   open with its key. Otherwise it restores it, compares what the Worker then holds with
-   the backup, namespace by namespace, and says when the backup was taken. If it was interrupted, run it again:
-   what is already there is skipped.
+   open with its key. Otherwise it restores each folder piece by piece, and the accounts
+   last. It then compares what the Worker holds with the backup, namespace by namespace,
+   and says when the backup was taken.
+
+   If it was interrupted, run it again: it carries on, and what is already there is
+   skipped. Until it finishes, no computer can sign in, so none can sync with a
+   half-restored server. A backup that turns out to be altered or cut short is refused
+   at the piece where that shows. To try another one, delete and deploy the Worker again
+   first.
 7. **Every computer that synced since the backup was taken must sign out and in again**
    (`klenba logout`, then `klenba login`), as after a home server's restore.
 

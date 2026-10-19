@@ -479,7 +479,7 @@ impl Front<'_> {
             }
             Route::AdminBackupRestore(name) => {
                 let key = backup::configured_key(self.env)?.ok_or_else(backup::no_key)?;
-                json(&backup::restore(self.env, self.accounts, &key, name).await?)
+                json(&backup::restore(self.env, self.accounts, &key, name, None).await?)
             }
             Route::NotFound => Err(ApiError::not_found()),
         }

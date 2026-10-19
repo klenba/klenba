@@ -47,15 +47,19 @@ Blocked by: 1, 2
 
 Blocked by: 3
 
-- [ ] 4.1 Read backups in 8 MiB ranges (D6), with the opener fed from a ranged reader tested natively against a fake source: ranges of every boundary, and an object shorter than its header. Choose version 2 or 3 from the first bytes. Verify the existing version 2 restore tests (`a_backup_is_checked_then_restored_into_an_empty_worker`, `klenba_admin_restore_backup_lists_checks_and_restores`, `a_restore_is_refused_over_other_data_or_with_another_key`) pass unchanged.
-- [ ] 4.2 Check and restore version 3 backups (D6, D7): the dry run, pages, finish, then the accounts. Let a test route stop a restore after a given number of pages. Verify Miniflare tests:
+- [x] 4.1 Read backups in 8 MiB ranges (D6), with the opener fed from a ranged reader tested natively against a fake source: ranges of every boundary, and an object shorter than its header. Choose version 2 or 3 from the first bytes. Verify the existing version 2 restore tests (`a_backup_is_checked_then_restored_into_an_empty_worker`, `klenba_admin_restore_backup_lists_checks_and_restores`, `a_restore_is_refused_over_other_data_or_with_another_key`) pass unchanged.
+- [x] 4.2 Check and restore version 3 backups (D6, D7): the dry run, pages, finish, then the accounts. Let a test route stop a restore after a given number of pages. Verify Miniflare tests:
   - a backup taken on one instance and copied under another, empty one's prefix is checked, then restored. Its report equals the backup's, a device token from the backup works, and its changes feed equals the source's;
   - a restore stopped after some pages: no device token is accepted; run again, it finishes with the same result;
   - over a namespace with other data, or with another key, refused and nothing changed;
   - a segment removed, or the end cut off, in the copied object: refused, as altered;
   - `--check` on the source instance just after its backup: already there;
   - a backup of a namespace with a leftover upload, restored: no record of that chunk.
-- [ ] 4.3 Update `docs/server.md` "Restore on Cloudflare": running an interrupted restore again, and the accounts coming last. Verify the doc tests pass, and every documented command still matches `klenba admin restore-backup --help`.
+
+  Done 2026-10-19 (`tests/backup.rs`), with two changes from the list above:
+  - Namespace objects are named by namespace ID across every test instance. So a backup taken on one instance cannot be restored into another: its namespaces already hold the data there, and the restore would rightly skip them as already there. The restore tests seal a home server's export as a streamed backup instead (`plant_a_stream`), giving namespaces no instance holds. The Worker's own streamed backups are opened in full by `a_backup_holds_the_instance…` and `a_big_namespace_backs_up…`, and checked as already there by `the_workers_own_backup_checks_as_already_there…`.
+  - The leftover upload is checked at the backup, not after a restore: `the_pages_hold_the_namespace_as_it_was_when_its_copy_began` (`tests/backup_pages.rs`) shows no page carries its record, so a restore has none to write.
+- [x] 4.3 Update `docs/server.md` "Restore on Cloudflare": running an interrupted restore again, and the accounts coming last. Verify the doc tests pass, and every documented command still matches `klenba admin restore-backup --help`.
 
 ## 5. Integration and the live Worker
 

@@ -564,3 +564,245 @@ async fn klenba_admin_restore_backup_lists_checks_and_restores() {
         "{refused}"
     );
 }
+
+// ---- Streamed backups (version 3) ------------------------------------------------------
+
+/// A home server's export as a streamed backup's segments, one revision to a page: the
+/// manifest, the pages, and the end, each sealed with `key` as the backup called `name`.
+fn stream_of(export: &Export, key: &BackupKey, name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let mut namespaces = Vec::new();
+    let mut pages = Vec::new();
+    for ns in &export.namespaces {
+        let committed: Vec<_> = ns.chunks.iter().filter(|c| c.referenced).collect();
+        namespaces.push(NamespaceReport {
+            id: ns.id,
+            seq: ns.seq,
+            usage_bytes: committed.iter().map(|c| c.size).sum(),
+            entries: ns.entries.len() as u64,
+            revisions: ns.revisions.len() as u64,
+            chunks: committed.len() as u64,
+        });
+        for revision in &ns.revisions {
+            let chunks = committed
+                .iter()
+                .filter(|c| revision.chunks.iter().any(|r| r.id == c.id))
+                .map(|c| (*c).clone())
+                .collect();
+            let page = BackupPage {
+                revisions: vec![revision.clone()],
+                chunks,
+            };
+            pages.push(Contents::Page(ns.id, &serde_json::to_vec(&page).unwrap()).to_bytes());
+        }
+    }
+    let manifest = BackupManifest {
+        version: export.version,
+        exported_at: export.exported_at,
+        secret: export.secret,
+        accounts: export.accounts.clone(),
+        namespaces,
+    };
+    let json = serde_json::to_vec(&manifest).unwrap();
+    let (mut sealer, header) = format::Sealer::new(key, name, format::STREAM, export.exported_at);
+    let mut segments = vec![
+        sealer
+            .segment(&Contents::Manifest(&json).to_bytes())
+            .unwrap(),
+    ];
+    segments.extend(pages.iter().map(|p| sealer.segment(p).unwrap()));
+    segments.push(sealer.finish(&Contents::End.to_bytes()).unwrap());
+    (header, segments)
+}
+
+fn joined(header: &[u8], segments: &[Vec<u8>]) -> Vec<u8> {
+    let mut object = header.to_vec();
+    segments.iter().for_each(|s| object.extend_from_slice(s));
+    object
+}
+
+/// A home server with Bob and a file changed once, its export sealed as a streamed
+/// backup with `key` and planted among `server`'s backups. Answers the home server, Bob,
+/// the export, the backup's name and its segments.
+async fn plant_a_stream(
+    server: &OnWorker,
+    key: &BackupKey,
+) -> (Home, Account, Export, String, (Vec<u8>, Vec<Vec<u8>>)) {
+    let home = Home(TestServer::start().await);
+    let bob = with_a_file(&home, "bob").await;
+    let secret = *home.0.state.secret;
+    let export = klenba_server::admin::export(&home.0.state.store, &secret, TAKEN_AT)
+        .await
+        .unwrap();
+    let name = name::for_time(TAKEN_AT);
+    let stream = stream_of(&export, key, &name);
+    plant(
+        server,
+        &backup_key(server, &name),
+        joined(&stream.0, &stream.1),
+    )
+    .await;
+    (home, bob, export, name, stream)
+}
+
+/// What the backup's manifest says the server should hold after restoring it.
+fn stream_report(export: &Export) -> ImportReport {
+    let mut report = export.expected_report();
+    for (r, ns) in report.namespaces.iter_mut().zip(&export.namespaces) {
+        let committed = ns.chunks.iter().filter(|c| c.referenced);
+        r.chunks = committed.clone().count() as u64;
+        r.usage_bytes = committed.map(|c| c.size).sum();
+    }
+    report
+}
+
+/// Bob's device on the Worker: whether it is signed in there.
+async fn signed_in(server: &OnWorker, bob: &Account) -> bool {
+    let on_worker = Client::with_http(server.url(), common::client())
+        .unwrap()
+        .with_token(&bob.session.device_token);
+    on_worker.account().await.is_ok()
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_streamed_backup_is_checked_then_restored_into_an_empty_worker() {
+    let server = OnWorker::new().await;
+    let (_home, bob, export, name, _) = plant_a_stream(&server, &common::backup_key()).await;
+    assert!(
+        export.namespaces[0].revisions.len() >= 2,
+        "more than one page"
+    );
+    let empty = report(&server).await;
+
+    let (status, check) = on_backup(&server, &name, "check").await;
+    assert_eq!(status, 200, "{check}");
+    let check: BackupCheck = serde_json::from_value(check).unwrap();
+    assert_eq!(check.taken_at, TAKEN_AT);
+    assert_eq!(check.holds, stream_report(&export));
+    assert_eq!((check.refused, check.already_there), (None, false));
+    assert_eq!(report(&server).await, empty, "checking changes nothing");
+
+    let (status, restored) = on_backup(&server, &name, "restore").await;
+    assert_eq!(status, 200, "{restored}");
+    let restored: Restored = serde_json::from_value(restored).unwrap();
+    assert_eq!(restored.taken_at, TAKEN_AT);
+    assert_eq!(restored.backup, stream_report(&export));
+    assert_eq!(restored.server, restored.backup);
+
+    // Bob's device, signed in before the backup, carries on, with the same feeds.
+    assert!(signed_in(&server, &bob).await);
+    let on_worker = Client::with_http(server.url(), common::client())
+        .unwrap()
+        .with_token(&bob.session.device_token);
+    let ns = bob.namespace_id;
+    let feed = |c: Client| async move {
+        let changes = c.changes(ns, 0, None).await.unwrap();
+        let revisions = c.revisions(ns, 0, None).await.unwrap();
+        serde_json::to_value((changes, revisions)).unwrap()
+    };
+    assert_eq!(feed(on_worker).await, feed(bob.client.clone()).await);
+
+    // Run again: everything is already there, and the check says so.
+    let (status, again) = on_backup(&server, &name, "restore").await;
+    assert_eq!(status, 200, "{again}");
+    let (_, check) = on_backup(&server, &name, "check").await;
+    assert_eq!(check["already_there"], true, "{check}");
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_streamed_restore_that_stopped_is_finished_by_running_it_again() {
+    let server = OnWorker::new().await;
+    let (_home, bob, export, name, _) = plant_a_stream(&server, &common::backup_key()).await;
+    let path = format!(
+        "/__test/{}/__restore_stopped?name={name}&pages=1",
+        server.instance
+    );
+    let (status, stopped) = server.worker.get(&path).await;
+    assert_eq!(status, 500, "{stopped}");
+    assert!(
+        !signed_in(&server, &bob).await,
+        "no device signs in to a half-restored server"
+    );
+
+    let (status, restored) = on_backup(&server, &name, "restore").await;
+    assert_eq!(status, 200, "{restored}");
+    let restored: Restored = serde_json::from_value(restored).unwrap();
+    assert_eq!(restored.server, stream_report(&export));
+    assert!(signed_in(&server, &bob).await);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_streamed_backup_is_refused_over_other_data_with_another_key_or_altered() {
+    let message = |answer: &Value| answer["message"].as_str().unwrap_or_default().to_owned();
+
+    // Over a server that already has a user.
+    let server = OnWorker::new().await;
+    server.signup("dora", "pw").await;
+    let (_home, _bob, _export, name, _) = plant_a_stream(&server, &common::backup_key()).await;
+    let before = report(&server).await;
+    let (status, refused) = on_backup(&server, &name, "restore").await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(
+        message(&refused).contains("already holds other accounts"),
+        "{refused}"
+    );
+    assert_eq!(report(&server).await, before, "nothing changed");
+
+    // With another key.
+    let server = OnWorker::new().await;
+    let (_home, _bob, _export, name, _) = plant_a_stream(&server, &BackupKey::random()).await;
+    for what in ["check", "restore"] {
+        let (status, refused) = on_backup(&server, &name, what).await;
+        assert_eq!(status, 400, "{what}: {refused}");
+        assert!(
+            message(&refused).contains("cannot be read with this backup key"),
+            "{what}: {refused}"
+        );
+    }
+
+    // Altered: a page removed, or the end cut off.
+    let server = OnWorker::new().await;
+    let (_home, bob, _export, name, (header, segments)) =
+        plant_a_stream(&server, &common::backup_key()).await;
+    let before = report(&server).await;
+    let mut removed = segments.clone();
+    removed.remove(1);
+    for altered in [removed, segments[..segments.len() - 1].to_vec()] {
+        plant(
+            &server,
+            &backup_key(&server, &name),
+            joined(&header, &altered),
+        )
+        .await;
+        for what in ["check", "restore"] {
+            let (status, refused) = on_backup(&server, &name, what).await;
+            assert_eq!(status, 400, "{what}: {refused}");
+            assert!(
+                message(&refused).contains("was refused"),
+                "{what}: {refused}"
+            );
+        }
+    }
+    assert_eq!(report(&server).await, before, "nothing usable restored");
+    assert!(!signed_in(&server, &bob).await);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_workers_own_backup_checks_as_already_there_just_after_it_is_taken() {
+    let server = OnWorker::new().await;
+    bob_with_a_file(&server).await;
+    let name = hourly_check_with(&server, "?revisions=1")
+        .await
+        .expect("one taken")
+        .0;
+    let (status, check) = on_backup(&server, &name, "check").await;
+    assert_eq!(status, 200, "{check}");
+    let check: BackupCheck = serde_json::from_value(check).unwrap();
+    assert_eq!(check.refused, None);
+    assert!(check.already_there, "nothing changed since");
+    assert_eq!(check.holds.users, 1);
+    assert_eq!(check.holds.namespaces[0].revisions, 2);
+}
