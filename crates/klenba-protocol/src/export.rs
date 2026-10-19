@@ -227,6 +227,43 @@ pub enum Imported {
     AlreadyThere,
 }
 
+/// What a streamed backup's first segment holds (`docs/format.md`, "Streamed backups"):
+/// everything but the namespaces' revisions, and what each namespace's pages add up to,
+/// as of the moment its copy began. Its `Debug` hides everything, as it holds the server
+/// secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupManifest {
+    /// The export format's version, [`EXPORT_VERSION`].
+    pub version: u32,
+    /// Unix seconds.
+    pub exported_at: i64,
+    #[serde(with = "b64_array")]
+    pub secret: [u8; 32],
+    pub accounts: AccountsExport,
+    /// In the order their pages follow.
+    pub namespaces: Vec<NamespaceReport>,
+}
+
+impl BackupManifest {
+    /// What the server should report after restoring the backup.
+    pub fn expected_report(&self) -> ImportReport {
+        ImportReport {
+            users: self.accounts.users.len() as u64,
+            invites: self.accounts.invites.len() as u64,
+            devices: self.accounts.devices.len() as u64,
+            namespaces: self.namespaces.clone(),
+        }
+    }
+}
+
+/// Some of a namespace's revisions, in sequence order, each with its chunk list, and the
+/// records of the chunks they use, each once: one page of a streamed backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupPage {
+    pub revisions: Vec<ExportedRevision>,
+    pub chunks: Vec<ExportedChunk>,
+}
+
 impl Export {
     /// What the file says the Worker should report after the import.
     pub fn expected_report(&self) -> ImportReport {

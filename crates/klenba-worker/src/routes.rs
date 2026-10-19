@@ -3,7 +3,7 @@
 //! back as the API's JSON `ErrorBody`.
 
 use klenba_core::ChunkId;
-use klenba_protocol::export::NamespaceExport;
+use klenba_protocol::export::{BackupPage, NamespaceExport, NamespaceReport};
 use klenba_protocol::{
     ChangesResponse, CommitResponse, DeviceId, MissingChunksRequest, MissingChunksResponse, Op,
     RevisionsResponse,
@@ -18,7 +18,7 @@ use worker::{Method, Request, Response, Result, State};
 use crate::call::in_call;
 use crate::cleanup;
 use crate::r2::{Chunks, NoBytes};
-use crate::storage::DoStore;
+use crate::storage::{DoStore, PageLimits};
 use crate::wire::{answer, error};
 
 /// A namespace on its object: storage on the object's SQLite. Its chunk bytes are in R2,
@@ -75,6 +75,28 @@ fn page(req: &Request) -> Result<(u64, Option<u32>)> {
     let since = value("since").and_then(|v| v.parse().ok()).unwrap_or(0);
     let limit = value("limit").and_then(|v| v.parse().ok());
     Ok((since, limit))
+}
+
+/// The header a backup's page answers with: the sequence value the page ends at, so the
+/// Worker can ask for the next without reading the page.
+pub const PAGE_END: &str = "X-Klenba-Page-End";
+
+/// The query of `GET backup_page`: `?after=N&upto=S`, and optionally lower limits than
+/// the deployed ones, `&revisions=R&refs=C`, for tests.
+fn backup_page_query(req: &Request) -> Result<(u64, u64, PageLimits)> {
+    let url = req.url()?;
+    let value = |key: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+    };
+    let small = |key: &str| value(key).and_then(|v| u32::try_from(v).ok());
+    let limits = PageLimits::at_most(small("revisions"), small("refs"));
+    Ok((
+        value("after").unwrap_or(0),
+        value("upto").unwrap_or(0),
+        limits,
+    ))
 }
 
 fn chunk_id(text: &str) -> ApiResult<ChunkId> {
@@ -191,6 +213,43 @@ pub async fn handle(
         (Method::Get, ["export"]) => {
             let export = crate::import::namespace_export(store.clone(), ns.id());
             answer(in_call(state, &store.0, export).await?)
+        }
+        (Method::Get, ["backup_start"]) => {
+            let report = crate::import::backup_start(store.clone(), ns.id());
+            answer(in_call(state, &store.0, report).await?)
+        }
+        (Method::Get, ["backup_page"]) => {
+            let (after, upto, limits) = backup_page_query(&req)?;
+            let page = crate::import::backup_page(store.clone(), ns.id(), after, upto, limits);
+            match in_call(state, &store.0, page).await? {
+                Ok((page, end)) => {
+                    let mut response = Response::from_json(&page)?;
+                    response.headers_mut().set(PAGE_END, &end.to_string())?;
+                    Ok(response)
+                }
+                Err(e) => error(e),
+            }
+        }
+        (Method::Post, ["restore_status"]) => {
+            let report: NamespaceReport = req.json().await?;
+            if report.id != ns.id() {
+                return error(ApiError::malformed("the report is another namespace's"));
+            }
+            let status = crate::import::restore_status(store.clone(), report);
+            answer(in_call(state, &store.0, status).await?)
+        }
+        (Method::Post, ["restore_page"]) => {
+            let page: BackupPage = req.json().await?;
+            let restored = crate::import::restore_page(store.clone(), ns.id(), page);
+            answer(in_call(state, &store.0, restored).await?)
+        }
+        (Method::Post, ["restore_finish"]) => {
+            let report: NamespaceReport = req.json().await?;
+            if report.id != ns.id() {
+                return error(ApiError::malformed("the report is another namespace's"));
+            }
+            let finished = crate::import::restore_finish(store.clone(), report);
+            answer(in_call(state, &store.0, finished).await?)
         }
         _ => error(ApiError::not_found()),
     }

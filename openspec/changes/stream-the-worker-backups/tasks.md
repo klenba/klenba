@@ -19,19 +19,19 @@
 
 ## 2. A namespace's calls for backing up and restoring
 
-- [ ] 2.1 Add `BackupManifest` and `BackupPage` to `klenba_protocol::export` (D4). Then add the namespace calls `backup_start` (D1) and `backup_page` (D2), with the page's end in `X-Klenba-Page-End`, and limits of 2,000 revisions and 50,000 chunk references, which a test route may lower. Verify Miniflare tests through `/ns/<id>/…`:
+- [x] 2.1 Add `BackupManifest` and `BackupPage` to `klenba_protocol::export` (D4). Then add the namespace calls `backup_start` (D1) and `backup_page` (D2), with the page's end in `X-Klenba-Page-End`, and limits of 2,000 revisions and 50,000 chunk references, which a test route may lower. Verify Miniflare tests through `/ns/<id>/…`:
   - on a namespace with creates, updates, moves and deletes, `backup_start`'s counts and usage equal what `export_rows` holds, and the pages up to S hold exactly its revisions with their chunk lists;
   - a commit after `backup_start` is not in the pages up to S;
   - a chunk uploaded and never committed is in no page;
   - with the limits lowered, pages end at the revision limit and at the chunk-reference limit, never empty, and together still hold every revision once.
-- [ ] 2.2 Add `restore_status`, `restore_page` and `restore_finish` (D6), and count the `report` call (D8). Verify Miniflare tests:
+- [x] 2.2 Add `restore_status`, `restore_page` and `restore_finish` (D6), and count the `report` call (D8). Verify Miniflare tests:
   - pages loaded into an empty namespace, then finished, report the source's seq, usage and counts, and answer the same changes and revisions feeds;
   - loading every page twice changes nothing;
   - `restore_status` answers *to restore*, *already there* and *refused* in the three cases;
   - `restore_page` is refused over a namespace with `seq` above 0;
   - `restore_finish` is refused when a page is missing, leaving `seq` at 0;
   - `report` agrees with `export_rows` (the existing `the_export_calls_answer_what_the_report_counts`).
-- [ ] 2.3 Make the move's `import_namespace` decide with counts first (D8). Verify the existing `tests/import.rs` and version 2 restore tests pass unchanged, and a new test: the dry run against a namespace holding other data is refused without reading its rows.
+- [x] 2.3 Make the move's `import_namespace` decide with counts first (D8). Verify the existing `tests/import.rs` and version 2 restore tests pass unchanged, and a new test: the dry run against a namespace holding other data is refused without reading its rows.
 
 ## 3. Taking a streamed backup
 

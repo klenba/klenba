@@ -10,7 +10,9 @@ use klenba_core::{ChunkId, EntryId, NameTag, NamespaceId};
 use klenba_protocol::DeviceId;
 use worker::SqlStorageValue as V;
 
-use klenba_protocol::export::{ExportedChunk, ExportedEntry, ExportedRevision, NamespaceExport};
+use klenba_protocol::export::{
+    BackupPage, ExportedChunk, ExportedEntry, ExportedRevision, NamespaceExport, NamespaceReport,
+};
 use klenba_rules::blob::BlobName;
 use klenba_rules::store::{
     BATCH, EntryRow, NamespaceStore, NamespaceTx, RevisionRow, StoreResult, json_ids,
@@ -239,6 +241,253 @@ impl DoTx {
             revisions,
             chunks,
         })
+    }
+
+    fn count(&mut self, query: &str) -> StoreResult<u64> {
+        self.0
+            .row(query, vec![])?
+            .ok_or_else(|| err("a count answered no row"))?
+            .uint(0)
+    }
+
+    /// What the namespace holds, counted: its sequence value and usage, and how many
+    /// entries, revisions and chunk records.
+    pub fn report(&mut self, id: NamespaceId) -> StoreResult<NamespaceReport> {
+        let state = self
+            .0
+            .row("SELECT seq, usage_bytes FROM state WHERE id = 1", vec![])?
+            .ok_or_else(|| err("the namespace has no state row"))?;
+        Ok(NamespaceReport {
+            id,
+            seq: state.uint(0)?,
+            usage_bytes: state.uint(1)?,
+            entries: self.count("SELECT COUNT(*) FROM entries")?,
+            revisions: self.count("SELECT COUNT(*) FROM revisions")?,
+            chunks: self.count("SELECT COUNT(*) FROM chunks")?,
+        })
+    }
+
+    /// What a backup of the namespace begun now holds (design D1): every revision, each
+    /// entry, and the chunks committed revisions use, with their usage. The sequence value
+    /// is the copy's end: everything there is now is at or below it.
+    pub fn backup_report(&mut self, id: NamespaceId) -> StoreResult<NamespaceReport> {
+        let chunks = self
+            .0
+            .row(
+                "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM chunks WHERE referenced = 1",
+                vec![],
+            )?
+            .ok_or_else(|| err("a count answered no row"))?;
+        Ok(NamespaceReport {
+            id,
+            seq: self.seq_now()?,
+            usage_bytes: chunks.uint(1)?,
+            entries: self.count("SELECT COUNT(*) FROM entries")?,
+            revisions: self.count("SELECT COUNT(*) FROM revisions")?,
+            chunks: chunks.uint(0)?,
+        })
+    }
+
+    fn seq_now(&mut self) -> StoreResult<u64> {
+        let row = self.0.row("SELECT seq FROM state WHERE id = 1", vec![])?;
+        Ok(row.map(|r| r.uint(0)).transpose()?.unwrap_or(0))
+    }
+
+    /// The page of a backup after `after`, up to `upto` (design D2): the revisions in
+    /// sequence order, as many as fit `limits` but at least one, with the records of the
+    /// chunks they use. Answers the page and the sequence value it ends at, `upto` when
+    /// nothing is left.
+    pub fn backup_page(
+        &mut self,
+        after: u64,
+        upto: u64,
+        limits: PageLimits,
+    ) -> StoreResult<(BackupPage, u64)> {
+        // Where the page ends, from each revision's count of chunks, before reading any.
+        let sizes = self.0.rows(
+            "SELECT r.seq, (SELECT COUNT(*) FROM revision_chunks c \
+             WHERE c.entry_id = r.entry_id AND c.rev = r.rev) \
+             FROM revisions r WHERE r.seq > ? AND r.seq <= ? ORDER BY r.seq LIMIT ?",
+            vec![int(after), int(upto), int(u64::from(limits.revisions))],
+        )?;
+        let mut end = after;
+        let mut refs = 0u64;
+        for row in &sizes {
+            refs += row.uint(1)?;
+            if end > after && refs > u64::from(limits.chunk_refs) {
+                break;
+            }
+            end = row.uint(0)?;
+        }
+        if sizes.is_empty() {
+            return Ok((
+                BackupPage {
+                    revisions: Vec::new(),
+                    chunks: Vec::new(),
+                },
+                upto,
+            ));
+        }
+        let rows = self.0.rows(
+            &format!(
+                "SELECT {REVISION_COLUMNS} FROM revisions WHERE seq > ? AND seq <= ? \
+                 ORDER BY seq"
+            ),
+            vec![int(after), int(end)],
+        )?;
+        let chunk_rows = self.0.rows(
+            "SELECT c.entry_id, c.rev, c.chunk_id, c.encrypted_len FROM revision_chunks c \
+             JOIN revisions r ON r.entry_id = c.entry_id AND r.rev = c.rev \
+             WHERE r.seq > ? AND r.seq <= ? ORDER BY c.entry_id, c.rev, c.position",
+            vec![int(after), int(end)],
+        )?;
+        let mut chunks = chunks_by_revision(&chunk_rows)?;
+        let revisions = rows
+            .iter()
+            .map(|row| {
+                let key = (EntryId::from_bytes(row.bytes(0)?), row.uint(1)?);
+                let rv = revision_row(row, chunks.remove(&key).unwrap_or_default())?;
+                Ok(ExportedRevision {
+                    entry_id: rv.entry_id,
+                    rev: rv.rev,
+                    seq: rv.seq,
+                    parent_id: rv.parent_id,
+                    kind: rv.kind,
+                    name_tag: rv.name_tag,
+                    deleted: rv.deleted,
+                    encrypted_metadata: rv.encrypted_metadata,
+                    device_id: rv.device_id,
+                    created_at: rv.created_at,
+                    chunks: rv.chunks.into_iter().map(Into::into).collect(),
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let chunks = self
+            .0
+            .rows(
+                "SELECT DISTINCT k.chunk_id, k.size, k.created_at, k.blob_name FROM chunks k \
+                 JOIN revision_chunks c ON c.chunk_id = k.chunk_id \
+                 JOIN revisions r ON r.entry_id = c.entry_id AND r.rev = c.rev \
+                 WHERE r.seq > ? AND r.seq <= ? ORDER BY k.chunk_id",
+                vec![int(after), int(end)],
+            )?
+            .iter()
+            .map(|r| {
+                Ok(ExportedChunk {
+                    id: ChunkId::from_bytes(r.bytes(0)?),
+                    size: r.uint(1)?,
+                    created_at: r.int(2)?,
+                    blob_name: r.text(3)?,
+                    referenced: true,
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok((BackupPage { revisions, chunks }, end))
+    }
+
+    /// Writes a backup's page into the namespace (design D6), changing nothing that is
+    /// already there: chunk records and revisions are added if missing, and each entry
+    /// moves to a revision only if it is later than the one it is at. Pages written in
+    /// sequence order, any number of times, leave the namespace as it was at the backup.
+    pub fn restore_rows(&mut self, page: &BackupPage) -> StoreResult<()> {
+        for c in &page.chunks {
+            self.0.write(
+                "INSERT OR IGNORE INTO chunks (chunk_id, size, created_at, blob_name, \
+                 referenced) VALUES (?, ?, ?, ?, 1)",
+                vec![
+                    blob(c.id.as_bytes()),
+                    int(c.size),
+                    V::Integer(c.created_at),
+                    c.blob_name.clone().map_or(V::Null, V::String),
+                ],
+            )?;
+        }
+        for r in &page.revisions {
+            let kind = V::String(kind_str(r.kind).into());
+            self.0.write(
+                "INSERT OR IGNORE INTO revisions (entry_id, rev, seq, parent_id, kind, \
+                 name_tag, deleted, encrypted_metadata, device_id, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    blob(r.entry_id.as_bytes()),
+                    int(r.rev),
+                    int(r.seq),
+                    blob(r.parent_id.as_bytes()),
+                    kind.clone(),
+                    blob(r.name_tag.as_bytes()),
+                    V::Integer(i64::from(r.deleted)),
+                    blob(&r.encrypted_metadata),
+                    r.device_id.map_or(V::Null, |d| blob(d.as_bytes())),
+                    V::Integer(r.created_at),
+                ],
+            )?;
+            for (position, chunk) in r.chunks.iter().enumerate() {
+                self.0.write(
+                    "INSERT OR IGNORE INTO revision_chunks (entry_id, rev, position, \
+                     chunk_id, encrypted_len) VALUES (?, ?, ?, ?, ?)",
+                    vec![
+                        blob(r.entry_id.as_bytes()),
+                        int(r.rev),
+                        int(position as u64),
+                        blob(chunk.id.as_bytes()),
+                        int(u64::from(chunk.len)),
+                    ],
+                )?;
+            }
+            self.0.write(
+                "INSERT INTO entries (entry_id, parent_id, kind, name_tag, rev, deleted, seq) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (entry_id) DO UPDATE SET parent_id = excluded.parent_id, \
+                 kind = excluded.kind, name_tag = excluded.name_tag, rev = excluded.rev, \
+                 deleted = excluded.deleted, seq = excluded.seq \
+                 WHERE excluded.seq > entries.seq",
+                vec![
+                    blob(r.entry_id.as_bytes()),
+                    blob(r.parent_id.as_bytes()),
+                    kind,
+                    blob(r.name_tag.as_bytes()),
+                    int(r.rev),
+                    V::Integer(i64::from(r.deleted)),
+                    int(r.seq),
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The sum of the chunk records' sizes.
+    pub fn chunk_usage(&mut self) -> StoreResult<u64> {
+        self.count("SELECT COALESCE(SUM(size), 0) FROM chunks")
+    }
+
+    /// How many chunk records a committed revision uses.
+    pub fn referenced_chunks(&mut self) -> StoreResult<u64> {
+        self.count("SELECT COUNT(*) FROM chunks WHERE referenced = 1")
+    }
+}
+
+/// How much one page of a backup takes at most (design D2): this many revisions, and
+/// this many chunk references, though never less than one revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageLimits {
+    pub revisions: u32,
+    pub chunk_refs: u32,
+}
+
+impl PageLimits {
+    /// The deployed Worker's.
+    pub const DEFAULT: PageLimits = PageLimits {
+        revisions: 2_000,
+        chunk_refs: 50_000,
+    };
+
+    /// `revisions` and `chunk_refs` where given, but never above the defaults, nor 0.
+    pub fn at_most(revisions: Option<u32>, chunk_refs: Option<u32>) -> PageLimits {
+        let pick = |given: Option<u32>, default: u32| given.unwrap_or(default).clamp(1, default);
+        PageLimits {
+            revisions: pick(revisions, Self::DEFAULT.revisions),
+            chunk_refs: pick(chunk_refs, Self::DEFAULT.chunk_refs),
+        }
     }
 }
 

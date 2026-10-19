@@ -9,7 +9,7 @@
 
 use klenba_core::NamespaceId;
 use klenba_protocol::export::{
-    AccountsExport, AccountsImport, Imported, NamespaceExport, NamespaceReport,
+    AccountsExport, AccountsImport, BackupPage, Imported, NamespaceExport, NamespaceReport,
 };
 use klenba_rules::blob::BlobName;
 use klenba_rules::error::{ApiError, ApiResult};
@@ -19,7 +19,7 @@ use klenba_rules::store::{
 };
 
 use crate::account_store::DoAccountStore;
-use crate::storage::DoStore;
+use crate::storage::{DoStore, PageLimits};
 
 fn no_accounts(accounts: &AccountsExport) -> bool {
     accounts.users.is_empty()
@@ -98,22 +98,34 @@ pub async fn import_accounts(
     Ok(Imported::Imported)
 }
 
-/// What importing `export` over `current` would do.
-fn namespace_decision(current: &NamespaceExport, export: &NamespaceExport) -> ApiResult<Imported> {
-    if current == export {
+/// What importing `export` into a namespace that holds `held` would do, by its counts:
+/// import into an empty one, refuse one whose counts differ from the file's, and
+/// otherwise read its rows to compare, which then are no more than the file's.
+fn namespace_decision(
+    tx: &mut crate::storage::DoTx,
+    export: &NamespaceExport,
+) -> ApiResult<Imported> {
+    let held = tx.report(export.id)?;
+    let empty = held.seq == 0 && held.entries == 0 && held.revisions == 0 && held.chunks == 0;
+    if empty {
+        return Ok(Imported::Imported);
+    }
+    let counts = |r: &NamespaceReport| (r.seq, r.usage_bytes, r.entries, r.revisions, r.chunks);
+    let file = NamespaceReport {
+        id: export.id,
+        seq: export.seq,
+        usage_bytes: export.usage_bytes,
+        entries: export.entries.len() as u64,
+        revisions: export.revisions.len() as u64,
+        chunks: export.chunks.len() as u64,
+    };
+    if counts(&held) == counts(&file) && tx.export_rows(export.id)? == *export {
         return Ok(Imported::AlreadyThere);
     }
-    let empty = current.seq == 0
-        && current.entries.is_empty()
-        && current.revisions.is_empty()
-        && current.chunks.is_empty();
-    if !empty {
-        return Err(ApiError::malformed(format!(
-            "namespace {} already holds other data: import only into an empty one",
-            export.id
-        )));
-    }
-    Ok(Imported::Imported)
+    Err(ApiError::malformed(format!(
+        "namespace {} already holds other data: import only into an empty one",
+        export.id
+    )))
 }
 
 /// Writes one namespace's rows into its object, or with `dry_run` says whether it would.
@@ -123,15 +135,11 @@ pub async fn import_namespace(
     dry_run: bool,
 ) -> ApiResult<Imported> {
     if dry_run {
-        let current = store
-            .read_namespace(export.id)
-            .await?
-            .export_rows(export.id)?;
-        return namespace_decision(&current, &export);
+        let mut tx = store.read_namespace(export.id).await?;
+        return namespace_decision(&mut tx, &export);
     }
     let mut tx = store.write_namespace(export.id).await?;
-    let current = tx.export_rows(export.id)?;
-    if namespace_decision(&current, &export)? == Imported::AlreadyThere {
+    if namespace_decision(&mut tx, &export)? == Imported::AlreadyThere {
         return Ok(Imported::AlreadyThere);
     }
     for c in &export.chunks {
@@ -175,20 +183,100 @@ pub async fn import_namespace(
     Ok(Imported::Imported)
 }
 
-/// Everything one namespace's object holds, in one read transaction: a backup's share.
+/// Everything one namespace's object holds, in one read transaction.
 pub async fn namespace_export(store: DoStore, id: NamespaceId) -> ApiResult<NamespaceExport> {
     Ok(store.read_namespace(id).await?.export_rows(id)?)
 }
 
-/// What one namespace's object holds, to compare with the file.
+/// What one namespace's object holds, counted, to compare with a file or a backup.
 pub async fn namespace_report(store: DoStore, id: NamespaceId) -> ApiResult<NamespaceReport> {
-    let rows = namespace_export(store, id).await?;
-    Ok(NamespaceReport {
-        id,
-        seq: rows.seq,
-        usage_bytes: rows.usage_bytes,
-        entries: rows.entries.len() as u64,
-        revisions: rows.revisions.len() as u64,
-        chunks: rows.chunks.len() as u64,
-    })
+    Ok(store.read_namespace(id).await?.report(id)?)
+}
+
+// ---- Streamed backups (design D1, D2, D6) -----------------------------------------------
+
+/// What a backup of the namespace begun now holds: the start of its copy.
+pub async fn backup_start(store: DoStore, id: NamespaceId) -> ApiResult<NamespaceReport> {
+    Ok(store.read_namespace(id).await?.backup_report(id)?)
+}
+
+/// The backup's page after `after`, up to `upto`, and the sequence value it ends at.
+pub async fn backup_page(
+    store: DoStore,
+    id: NamespaceId,
+    after: u64,
+    upto: u64,
+    limits: PageLimits,
+) -> ApiResult<(BackupPage, u64)> {
+    Ok(store
+        .read_namespace(id)
+        .await?
+        .backup_page(after, upto, limits)?)
+}
+
+fn holds_other_data(id: NamespaceId) -> ApiError {
+    ApiError::malformed(format!(
+        "namespace {id} already holds other data: restore only into an empty one"
+    ))
+}
+
+/// What restoring a backup that holds `backup` of this namespace would do: restore it,
+/// when the namespace is empty or a restore of it stopped before finishing, since no
+/// commit leaves the sequence value at 0; nothing, when it already holds every revision
+/// the backup does and no other; and otherwise refuse.
+fn restore_decision(held: &NamespaceReport, backup: &NamespaceReport) -> ApiResult<Imported> {
+    if held.seq == 0 {
+        Ok(Imported::Imported)
+    } else if (held.seq, held.entries, held.revisions)
+        == (backup.seq, backup.entries, backup.revisions)
+    {
+        Ok(Imported::AlreadyThere)
+    } else {
+        Err(holds_other_data(held.id))
+    }
+}
+
+/// What restoring a backup that holds `backup` of this namespace would do, writing
+/// nothing.
+pub async fn restore_status(store: DoStore, backup: NamespaceReport) -> ApiResult<Imported> {
+    let held = store.read_namespace(backup.id).await?.report(backup.id)?;
+    restore_decision(&held, &backup)
+}
+
+/// Writes one page of a backup into the namespace, which must not have finished a
+/// restore or been committed to.
+pub async fn restore_page(store: DoStore, id: NamespaceId, page: BackupPage) -> ApiResult<()> {
+    let mut tx = store.write_namespace(id).await?;
+    if tx.seq().await? != 0 {
+        return Err(holds_other_data(id));
+    }
+    tx.restore_rows(&page)?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Finishes a restore once every page is written: the namespace takes the backup's
+/// sequence value, and its usage is its chunks'. Refused, finishing nothing, unless it
+/// holds exactly the entries, revisions and chunks the backup does.
+pub async fn restore_finish(store: DoStore, backup: NamespaceReport) -> ApiResult<()> {
+    let id = backup.id;
+    let mut tx = store.write_namespace(id).await?;
+    let held = tx.report(id)?;
+    if restore_decision(&held, &backup)? == Imported::AlreadyThere {
+        return Ok(());
+    }
+    let chunks = tx.referenced_chunks()?;
+    if (held.entries, held.revisions, chunks) != (backup.entries, backup.revisions, backup.chunks) {
+        return Err(ApiError::malformed(format!(
+            "namespace {id} does not hold what the backup does: {} entries, {} revisions \
+             and {chunks} chunks, where the backup has {}, {} and {}. Run the restore \
+             again; if it says so again, the backup is incomplete or the server held other \
+             data",
+            held.entries, held.revisions, backup.entries, backup.revisions, backup.chunks
+        )));
+    }
+    let usage = tx.chunk_usage()?;
+    tx.set_state(backup.seq, usage)?;
+    tx.commit().await?;
+    Ok(())
 }

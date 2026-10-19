@@ -15,7 +15,7 @@ pub mod export;
 pub mod limits;
 
 use codec::{b64, b64_array, hex, hex_map, hex_opt, hex_vec, kind};
-use export::{AccountsImport, Export};
+use export::{AccountsImport, BackupManifest, Export};
 
 /// Every endpoint lives under this prefix.
 pub const API_PREFIX: &str = "/v1";
@@ -383,7 +383,8 @@ redacted_debug!(
     RecoveryKeyChangeRequest,
     AdminInviteResponse,
     Export,
-    AccountsImport
+    AccountsImport,
+    BackupManifest
 );
 
 // ---- Chunks -------------------------------------------------------------------------
