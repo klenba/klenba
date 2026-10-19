@@ -77,8 +77,8 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Test
-        run: cargo test --workspace
+      - name: Build the tests
+        run: cargo test --workspace --no-run
 
       # klenba-rules is what a Cloudflare Worker would run, so it must keep building for
       # WebAssembly: with its default features, which leave out the server's axum.
@@ -87,17 +87,13 @@ jobs:
           rustup target add wasm32-unknown-unknown
           cargo check -p klenba-rules --target wasm32-unknown-unknown
 
-      - name: Supply chain (cargo-deny)
-        run: |
-          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
-          curl -sSfL --retry 5 --retry-delay 10 -o /tmp/cargo-deny.tgz \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
-          echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tgz" | sha256sum -c -
-          tar -xzf /tmp/cargo-deny.tgz -C /tmp
-          "/tmp/${name}/cargo-deny" check
-
-      # Only when the cache was not an exact hit. klenba's own crates are rebuilt every
-      # run anyway, so they are left out of it.
+      # Saved once everything is built, before the tests run: a run that fails or times
+      # out after this still leaves a warm cache for the next. Saved only at the end, a
+      # cold run that passed the runner's time limit never saved one, and every run after
+      # it started cold too. The runner deletes an entry unused for 7 days, or 30 days
+      # after it was made, so a cold run comes now and then. Only when the cache was not
+      # an exact hit; klenba's own crates are rebuilt every run anyway, so they are left
+      # out of it.
       - name: Trim the cache
         if: steps.cache.outputs.cache-hit != 'true'
         run: cargo clean -p klenba-core -p klenba-protocol -p klenba-rules -p klenba-server -p klenba-client
@@ -114,6 +110,18 @@ jobs:
             /usr/local/cargo/git/db
             target
           key: cargo-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Supply chain (cargo-deny)
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 5 --retry-delay 10 -o /tmp/cargo-deny.tgz \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tgz" | sha256sum -c -
+          tar -xzf /tmp/cargo-deny.tgz -C /tmp
+          "/tmp/${name}/cargo-deny" check
 
   # klenba as a Cloudflare Worker, run in workerd under Miniflare: the shared API suite,
   # klenba-rules' cases inside it, and what a Durable Object guarantees per call, between
@@ -181,18 +189,15 @@ jobs:
         working-directory: crates/klenba-worker
         run: npm ci --no-audit --no-fund
 
-      - name: Test the Worker in workerd
-        run: cargo test -p klenba-worker -- --ignored
-
-      # What Miniflare and workerd said, which the tests only show in part.
-      - name: Show Miniflare's errors
-        if: failure()
+      # What the tests build, built first, as the harness builds the Worker
+      # (tests/common/mod.rs), so the cache below holds it.
+      - name: Build the Worker and its tests
         run: |
-          for log in target/tmp/miniflare-*.log; do
-            echo "== $log"
-            grep -E -A2 "ERROR|WARNING" "$log" | sed 's/\x1b\[[0-9;]*m//g' | tail -60 || true
-          done
+          (cd crates/klenba-worker && worker-build --release --features conformance)
+          cargo test -p klenba-worker --no-run
 
+      # Saved before the tests run, as `check` saves its own: a run that fails or times
+      # out after this still leaves a warm cache.
       - name: Trim the cache
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -214,6 +219,18 @@ jobs:
             /root/.npm
             target
           key: worker-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test the Worker in workerd
+        run: cargo test -p klenba-worker -- --ignored
+
+      # What Miniflare and workerd said, which the tests only show in part.
+      - name: Show Miniflare's errors
+        if: failure()
+        run: |
+          for log in target/tmp/miniflare-*.log; do
+            echo "== $log"
+            grep -E -A2 "ERROR|WARNING" "$log" | sed 's/\x1b\[[0-9;]*m//g' | tail -60 || true
+          done
 
   # Builds the server image to prove the Dockerfile works. Nothing is published.
   # Needs the runner to give job containers access to a Docker daemon.
