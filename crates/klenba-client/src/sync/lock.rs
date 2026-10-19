@@ -94,18 +94,22 @@ mod tests {
         }
     }
 
-    /// Whether the daemon lock is free within a few seconds. The kernel releases it as
-    /// soon as its holder closes it, but on the macOS runner it has once still looked held
-    /// on the very next check, while other tests ran: allow a moment.
-    fn freed_soon(paths: &Paths) -> bool {
+    /// The daemon lock, taken within a few seconds. The kernel releases it as soon as its
+    /// holder closes it, but on the macOS runner it has still looked held just after,
+    /// while other tests ran: a lock there belongs to the open file, which a child process
+    /// another test forks shares until it starts its program. That holds for the probe
+    /// `daemon_running` takes too, so the take itself is tried again, not only the check.
+    fn taken_soon(paths: &Paths) -> Option<Held> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while daemon_running(paths) {
+        loop {
+            if let Some(held) = take_daemon_lock(paths).unwrap() {
+                return Some(held);
+            }
             if Instant::now() >= deadline {
-                return false;
+                return None;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        true
     }
 
     #[test]
@@ -120,8 +124,7 @@ mod tests {
             "a second daemon is refused"
         );
         drop(first);
-        assert!(freed_soon(&paths), "free once the daemon is gone");
-        assert!(take_daemon_lock(&paths).unwrap().is_some());
+        assert!(taken_soon(&paths).is_some(), "free once the daemon is gone");
     }
 
     #[tokio::test]
