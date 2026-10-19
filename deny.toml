@@ -7,7 +7,14 @@ all-features = false
 # Fail on any RustSec security advisory, and on unmaintained or yanked crates.
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+    # Unmaintained, not vulnerable: merged into zbus 6, but keyring's Linux Secret Service
+    # backend (secret-service 5.2, zbus-secret-service-keyring-store 1.0.1) still needs zbus
+    # 5, with no newer release (checked 2026-10-19). Remove these once it moves to zbus 6.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant: merged into zbus 6; keyring still needs zbus 5" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names: merged into zbus 6; keyring still needs zbus 5" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: merged into zbus 6; keyring still needs zbus 5" },
+]
 
 [licenses]
 # Permissive licenses only. Add to this list deliberately, after reading the license.
