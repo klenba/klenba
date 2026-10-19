@@ -519,6 +519,9 @@ mod tests {
         );
     }
 
+    /// A segment's contents, and whether it was last.
+    type Piece = (Vec<u8>, bool);
+
     const PIECES: [&[u8]; 4] = [b"the manifest", b"", b"a page of revisions", b"the end"];
 
     /// A streamed backup of [`PIECES`], as its header and segments.
@@ -537,7 +540,7 @@ mod tests {
         name: &str,
         object: &[u8],
         step: usize,
-    ) -> Result<(Vec<(Vec<u8>, bool)>, Option<i64>), OpenError> {
+    ) -> Result<(Vec<Piece>, Option<i64>), OpenError> {
         let mut opener = Opener::new(key, name, STREAM, object)?;
         let mut rest = &object[STREAM_HEADER_LEN..];
         let mut buffer = Vec::new();
@@ -573,7 +576,7 @@ mod tests {
         let name = name::for_time(T);
         let (header, segments) = stream(&key, &name, T);
         let object = joined(&header, &segments);
-        let expected: Vec<(Vec<u8>, bool)> = PIECES
+        let expected: Vec<Piece> = PIECES
             .iter()
             .enumerate()
             .map(|(i, p)| (p.to_vec(), i == PIECES.len() - 1))
