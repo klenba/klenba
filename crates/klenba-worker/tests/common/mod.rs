@@ -188,11 +188,17 @@ pub const TEST_TOKEN: &str = "X-Klenba-Test-Token";
 
 /// Every request carries the test token. Requests that get no answer in time fail: a
 /// case that panics inside the Worker never answers.
+///
+/// workerd closes a connection left idle for 5 seconds, and a request sent on it just
+/// as it closes fails with no answer (`IncompleteMessage`, or a broken pipe). A test
+/// can sit that long between requests, deriving keys while other tests run. So the
+/// client drops idle connections well before then, and opens new ones.
 pub fn client() -> reqwest::Client {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(TEST_TOKEN, admin_token().parse().unwrap());
     reqwest::Client::builder()
         .default_headers(headers)
+        .pool_idle_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(60))
         .build()
         .unwrap()
