@@ -386,14 +386,17 @@ impl DoTx {
     }
 
     /// Writes a backup's page into the namespace (design D6), changing nothing that is
-    /// already there: chunk records and revisions are added if missing, and each entry
-    /// moves to a revision only if it is later than the one it is at. Pages written in
+    /// already there: revisions are added if missing, and each entry moves to a revision
+    /// only if it is later than the one it is at. Chunk records become the backup's,
+    /// committed, even where an upload left one of the same chunk. Pages written in
     /// sequence order, any number of times, leave the namespace as it was at the backup.
     pub fn restore_rows(&mut self, page: &BackupPage) -> StoreResult<()> {
         for c in &page.chunks {
             self.0.write(
-                "INSERT OR IGNORE INTO chunks (chunk_id, size, created_at, blob_name, \
-                 referenced) VALUES (?, ?, ?, ?, 1)",
+                "INSERT INTO chunks (chunk_id, size, created_at, blob_name, referenced) \
+                 VALUES (?, ?, ?, ?, 1) ON CONFLICT (chunk_id) DO UPDATE SET \
+                 size = excluded.size, created_at = excluded.created_at, \
+                 blob_name = excluded.blob_name, referenced = 1",
                 vec![
                     blob(c.id.as_bytes()),
                     int(c.size),

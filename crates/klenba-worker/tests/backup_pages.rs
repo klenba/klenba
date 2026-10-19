@@ -234,6 +234,8 @@ async fn pages_written_into_an_empty_namespace_give_it_back_as_it_was() {
     let pages = pages(w, &source, start.seq, "&revisions=2").await;
 
     let target = namespace();
+    // An upload of one of the backup's chunks, never committed, is already there.
+    record(w, &target, 1).await;
     let backup = for_namespace(&start, &target);
     let ask = |ns: String, backup: Value| async move {
         w.post(&format!("/ns/{ns}/restore_status"), backup).await
