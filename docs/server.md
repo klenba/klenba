@@ -485,8 +485,9 @@ restore` instead.
    klenba admin restore-backup 20261003T030000Z --check
    ```
 
-   It opens the backup on the Worker with its key, reads it through to its end, says when it was taken and what it
-   holds, and changes nothing. On the running Worker, it also says that a restore there
+   It opens the backup on the Worker with its key, reads it through to its end, says
+   when it was taken and what it holds, and changes nothing. On the running Worker, it
+   also says that a restore there
    would be refused, as it holds other data, or, if nothing has changed since the backup,
    that it already holds exactly that. A backup that does not open is found now, while
    the data is still there.
