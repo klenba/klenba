@@ -18,7 +18,8 @@ use crate::error::{Error, Result};
 pub const SHOWN_BY_DEFAULT: usize = 20;
 
 /// `arg` (absolute, or relative to `cwd`) as names below `folder`. It need not exist; the
-/// part that does is resolved through links, as the folder is.
+/// part that does is resolved through links, as the folder is, except its last name: a
+/// link in the folder is not synced, so it names its own path, not what it points to.
 pub fn below_folder(folder: &Path, cwd: &Path, arg: &Path) -> Result<Vec<String>> {
     let outside = || {
         Error::usage(format!(
@@ -39,22 +40,33 @@ pub fn below_folder(folder: &Path, cwd: &Path, arg: &Path) -> Result<Vec<String>
             other => absolute.push(other),
         }
     }
-    let mut existing = absolute.clone();
-    let mut rest = Vec::new();
-    let resolved = loop {
-        if let Ok(real) = std::fs::canonicalize(&existing) {
-            break real;
-        }
-        match (existing.file_name(), existing.parent()) {
-            (Some(name), Some(parent)) => {
-                rest.push(name.to_owned());
-                existing = parent.to_owned();
+    let resolve = |path: &Path| {
+        let mut existing = path.to_owned();
+        let mut rest = Vec::new();
+        let resolved = loop {
+            if let Ok(real) = std::fs::canonicalize(&existing) {
+                break real;
             }
-            _ => break existing,
-        }
+            match (existing.file_name(), existing.parent()) {
+                (Some(name), Some(parent)) => {
+                    rest.push(name.to_owned());
+                    existing = parent.to_owned();
+                }
+                _ => break existing,
+            }
+        };
+        rest.iter().rev().fold(resolved, |p, name| p.join(name))
     };
-    let full = rest.iter().rev().fold(resolved, |p, name| p.join(name));
-    let relative = full.strip_prefix(&folder).map_err(|_| outside())?;
+    let own = match (absolute.parent(), absolute.file_name()) {
+        (Some(parent), Some(name)) => resolve(parent).join(name),
+        _ => resolve(&absolute),
+    };
+    // The folder itself, named through a link to it, resolves only in full.
+    let full = resolve(&absolute);
+    let relative = own
+        .strip_prefix(&folder)
+        .or_else(|_| full.strip_prefix(&folder))
+        .map_err(|_| outside())?;
     relative
         .components()
         .map(|c| match c {
@@ -323,5 +335,16 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&folder, &link).unwrap();
         assert_eq!(names(&link, "docs/x").unwrap(), path(&["docs", "x"]));
+        assert_eq!(
+            names(dir.path(), link.to_str().unwrap()).unwrap(),
+            Vec::<String>::new()
+        );
+        // A link in the folder names itself, not what it points to: it is not synced, so
+        // its history is that of what was synced at its path.
+        std::os::unix::fs::symlink("/etc/hostname", folder.join("out")).unwrap();
+        assert_eq!(names(&folder, "out").unwrap(), path(&["out"]));
+        std::os::unix::fs::symlink(folder.join("docs"), folder.join("in")).unwrap();
+        assert_eq!(names(&folder, "in").unwrap(), path(&["in"]));
+        assert_eq!(names(&folder, "in/a").unwrap(), path(&["docs", "a"]));
     }
 }

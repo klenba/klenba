@@ -34,8 +34,10 @@
 - [x] 5.1 Run CI's checks locally (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, both wasm32 checks), push, and verify every CI job passes on the pushed commit.
 
   Done 2026-10-20: CI run 817 on 03d208a passed every job, after run 816 failed on the inode reuse noted under 2.1.
-- [ ] 5.2 (Owner) After releasing a version with this change, and running `klenba start` on this computer:
+- [x] 5.2 (Owner) After releasing a version with this change, and running `klenba start` on this computer:
   1. `echo test > ~/Klenba/held-test.txt`, and wait until `klenba status` says it synced.
   2. `rm ~/Klenba/held-test.txt && ln -s /etc/hostname ~/Klenba/held-test.txt`, then `klenba sync`.
   3. Verify `klenba status` shows `held-test.txt: not synced, symbolic links are not synced; the server keeps its last synced version`, and `klenba history ~/Klenba/held-test.txt` still shows it, not deleted.
   4. `rm ~/Klenba/held-test.txt` to clean up.
+
+  Done 2026-10-20 on 0.1.5 (54319fd): `klenba sync` printed `Everything is up to date.` and `held-test.txt: not synced, symbolic links are not synced; the server keeps its last synced version`, and `klenba status` listed the same line, so the run planned no deletion. `klenba history` refused the path as outside the folder: it followed the link to `/etc/hostname`. Fixed in `history::show::below_folder`, which now resolves links only above the last name.
