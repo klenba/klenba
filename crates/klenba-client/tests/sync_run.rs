@@ -260,6 +260,91 @@ async fn junk_is_ignored_and_invalid_names_are_reported() {
     );
 }
 
+/// Whether the run reported `path` as skipped.
+fn skipped(report: &run::Report, path: &str) -> bool {
+    report.skipped.iter().any(|s| s.path == path)
+}
+
+/// A synced file replaced by a symbolic link is skipped, not deleted: the server and the
+/// other computer keep it as last synced.
+#[tokio::test]
+async fn a_synced_file_replaced_by_a_link_is_kept() {
+    let (_server, a, b) = two_computers().await;
+    a.write("notes.txt", "notes");
+    a.write("other.txt", "other");
+    a.synced().await;
+    b.synced().await;
+
+    a.remove("notes.txt");
+    std::os::unix::fs::symlink("other.txt", a.path("notes.txt")).unwrap();
+    let report = a.sync().await.unwrap();
+    assert!(skipped(&report, "notes.txt"), "{:?}", report.skipped);
+    assert_eq!(report.deleted_there, 0);
+
+    b.synced().await;
+    assert_eq!(
+        b.tree(),
+        tree(&[("notes.txt", "notes"), ("other.txt", "other")])
+    );
+}
+
+/// A synced folder moved out of the sync folder and replaced by a link to its new place
+/// deletes nothing, and asks nothing.
+#[tokio::test]
+async fn a_synced_folder_replaced_by_a_link_is_kept() {
+    let (_server, a, b) = two_computers().await;
+    for name in ["one", "two", "three"] {
+        a.write(&format!("Projects/{name}.txt"), name);
+    }
+    a.synced().await;
+    b.synced().await;
+
+    let outside = tempfile::tempdir().unwrap();
+    let moved = outside.path().join("Projects");
+    std::fs::create_dir(&moved).unwrap();
+    for name in ["one", "two", "three"] {
+        std::fs::rename(
+            a.path(&format!("Projects/{name}.txt")),
+            moved.join(format!("{name}.txt")),
+        )
+        .unwrap();
+    }
+    a.remove("Projects");
+    std::os::unix::fs::symlink(&moved, a.path("Projects")).unwrap();
+    let report = a.sync().await.unwrap();
+    assert!(skipped(&report, "Projects"), "{:?}", report.skipped);
+    assert_eq!(report.deleted_there, 0);
+
+    b.synced().await;
+    assert_eq!(
+        b.tree(),
+        tree(&[
+            ("Projects/", ""),
+            ("Projects/one.txt", "one"),
+            ("Projects/three.txt", "three"),
+            ("Projects/two.txt", "two"),
+        ])
+    );
+}
+
+/// A synced file renamed to a name another platform forbids is skipped under its new
+/// name, and kept under its old one on the server.
+#[tokio::test]
+async fn a_synced_file_renamed_to_a_forbidden_name_is_kept() {
+    let (_server, a, b) = two_computers().await;
+    a.write("notes.txt", "notes");
+    a.synced().await;
+    b.synced().await;
+
+    a.rename("notes.txt", "notes:v2.txt");
+    let report = a.sync().await.unwrap();
+    assert!(skipped(&report, "notes:v2.txt"), "{:?}", report.skipped);
+    assert_eq!(report.deleted_there, 0);
+
+    b.synced().await;
+    assert_eq!(b.tree(), tree(&[("notes.txt", "notes")]));
+}
+
 #[tokio::test]
 async fn unchanged_files_are_not_read() {
     let (_server, a, _b) = two_computers().await;
@@ -362,6 +447,7 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
             remote: &remote,
             device: "desktop",
             date: "2026-09-29",
+            held: Default::default(),
         },
         &mut EntryId::random,
     )
@@ -431,6 +517,7 @@ async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
             remote: &remote,
             device: "laptop",
             date: "2026-10-02",
+            held: Default::default(),
         },
         &mut EntryId::random,
     )

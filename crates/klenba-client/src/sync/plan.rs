@@ -25,7 +25,7 @@ use crate::error::Error;
 use super::model::{
     Content, Fingerprint, Node, RemoteNode, RemoteTree, SyncedNode, SyncedTree, path_of,
 };
-use super::scan::{LocalItem, WORK_DIR};
+use super::scan::{LocalItem, Skipped, WORK_DIR};
 
 // ---- Matching -------------------------------------------------------------------------------
 
@@ -220,6 +220,63 @@ pub fn match_local(
     result
 }
 
+/// The synced entries a sync leaves as they were last synced, on both sides, because the
+/// scan skipped them (sync-safety, *Skipped items are never deleted*):
+/// - the entry at a skipped item's path;
+/// - the entry with a skipped item's inode: a synced file renamed to a name that fails the
+///   rules;
+/// - a synced file whose contents could not be read (`unread`);
+/// - everything below a held folder.
+///
+/// An entry something on disk was matched to is never held: it was moved, and the skipped
+/// item took its old place.
+pub fn held(
+    skipped: &[Skipped],
+    unread: &[EntryId],
+    synced: &SyncedTree,
+    local: &LocalTree,
+) -> HashSet<EntryId> {
+    let mut by_path: HashMap<Vec<String>, Vec<EntryId>> = HashMap::new();
+    let mut by_inode: HashMap<u64, Vec<EntryId>> = HashMap::new();
+    for (id, s) in synced {
+        if local.contains_key(id) {
+            continue;
+        }
+        if let Some(path) = synced_path(synced, *id) {
+            by_path.entry(normalized(&path)).or_default().push(*id);
+        }
+        if let Some(f) = s.fingerprint {
+            by_inode.entry(f.inode).or_default().push(*id);
+        }
+    }
+    let mut held: HashSet<EntryId> = unread
+        .iter()
+        .filter(|id| synced.contains_key(id))
+        .copied()
+        .collect();
+    for item in skipped {
+        if let Some(path) = &item.components {
+            held.extend(by_path.get(&normalized(path)).into_iter().flatten());
+        }
+        if let Some(inode) = item.inode {
+            held.extend(by_inode.get(&inode).into_iter().flatten());
+        }
+    }
+    loop {
+        let below: Vec<EntryId> = synced
+            .iter()
+            .filter(|(id, s)| {
+                !held.contains(id) && !local.contains_key(id) && held.contains(&s.node.parent)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if below.is_empty() {
+            return held;
+        }
+        held.extend(below);
+    }
+}
+
 // ---- The plan -------------------------------------------------------------------------------
 
 /// Where an entry's target position came from, which decides who keeps a contested name.
@@ -354,8 +411,8 @@ pub struct Plan {
     pub forget: Vec<EntryId>,
     /// Local versions that live on under another entry ID, in the order they moved.
     pub rekeyed: Vec<(EntryId, EntryId)>,
-    /// Files that were changing while they were read. Their content is unknown, so nothing
-    /// about them is recorded.
+    /// Files that were changing while they were read, whose content is unknown, and held
+    /// entries ([`held`]): nothing about them is recorded.
     pub busy: HashSet<EntryId>,
     /// Local items that, once placed, take over the inode another synced entry was
     /// recorded with: that entry stays and must stop claiming it. The server's version in
@@ -393,6 +450,8 @@ pub struct PlanInput<'a> {
     pub device: &'a str,
     /// Today, as `YYYY-MM-DD`, for conflicted copies.
     pub date: &'a str,
+    /// Synced entries left as they were last synced, on both sides ([`held`]).
+    pub held: HashSet<EntryId>,
 }
 
 /// Names the server holds only while entries swap places.
@@ -416,7 +475,25 @@ pub fn plan(
         remote,
         device,
         date,
+        held,
     } = input;
+
+    // A held entry stands as last synced here, whatever is on disk at its path.
+    for id in &held {
+        let s = &synced[id];
+        local.insert(
+            *id,
+            LocalView {
+                node: s.node.clone(),
+                fingerprint: s.fingerprint.unwrap_or(Fingerprint {
+                    size: 0,
+                    mtime_ns: 0,
+                    inode: 0,
+                }),
+                by_path_only: false,
+            },
+        );
+    }
 
     // A file whose content is unknown (busy) counts as unchanged; a new one waits.
     local.retain(|id, view| {
@@ -429,7 +506,8 @@ pub fn plan(
             busy.insert(*id);
         }
     }
-    let remote = effective_remote(remote, synced);
+    busy.extend(held.iter().copied());
+    let remote = effective_remote(remote, synced, &held);
 
     // A local version moved to an ID the server already has (an earlier run committed it
     // and stopped) is that entry from the start, so that what is inside it is matched to
@@ -561,18 +639,33 @@ fn plan_once(
 }
 
 /// The server's tree as the planner uses it. An unreadable entry stands at its synced
-/// state; an entry below an unreadable one it has never synced is left out.
-fn effective_remote(remote: &RemoteTree, synced: &SyncedTree) -> HashMap<EntryId, RemoteNode> {
+/// state; an entry below an unreadable one it has never synced is left out. A held entry
+/// stands at its synced state too, and so does each folder above it the server deleted,
+/// so that it keeps its place.
+fn effective_remote(
+    remote: &RemoteTree,
+    synced: &SyncedTree,
+    held: &HashSet<EntryId>,
+) -> HashMap<EntryId, RemoteNode> {
     let mut nodes = remote.live.clone();
+    let as_synced = |s: &SyncedNode| RemoteNode {
+        node: s.node.clone(),
+        rev: s.rev,
+    };
     for id in &remote.unreadable {
         if let Some(s) = synced.get(id) {
-            nodes.insert(
-                *id,
-                RemoteNode {
-                    node: s.node.clone(),
-                    rev: s.rev,
-                },
-            );
+            nodes.insert(*id, as_synced(s));
+        }
+    }
+    for id in held {
+        nodes.insert(*id, as_synced(&synced[id]));
+        let mut parent = synced[id].node.parent;
+        for _ in 0..synced.len() {
+            let Some(s) = synced.get(&parent) else {
+                break;
+            };
+            nodes.entry(parent).or_insert_with(|| as_synced(s));
+            parent = s.node.parent;
         }
     }
     for _ in 0..100 {

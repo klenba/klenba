@@ -59,6 +59,12 @@ pub enum SkipReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
     pub path: String,
+    /// Its path components below the folder root, as spelled on disk; `None` when a name
+    /// is not valid Unicode, so no synced entry can be there.
+    pub components: Option<Vec<String>>,
+    /// Its inode, when the scan could look at it: a synced file renamed to a forbidden
+    /// name is recognized by it.
+    pub inode: Option<u64>,
     pub reason: SkipReason,
 }
 
@@ -97,91 +103,104 @@ pub fn is_executable(meta: &std::fs::Metadata) -> bool {
     meta.is_file() && meta.permissions().mode() & 0o111 != 0
 }
 
-/// Walks the folder without following links. The folder must exist.
+/// Walks the folder without following links. The folder must exist and be readable; a
+/// folder below it that cannot be listed is skipped.
 pub fn scan(root: &Path) -> Result<Scan> {
-    let meta = std::fs::metadata(root)
-        .map_err(|e| Error::other(format!("cannot read {}: {e}", root.display())))?;
+    let unreadable =
+        |e: std::io::Error| Error::other(format!("cannot read {}: {e}", root.display()));
+    let meta = std::fs::metadata(root).map_err(unreadable)?;
+    let entries = list(root).map_err(unreadable)?;
     let mut scan = Scan {
         identity: (meta.dev(), meta.ino()),
         ..Scan::default()
     };
-    walk(root, &mut Vec::new(), &mut scan)?;
+    walk(entries, &mut Vec::new(), &mut scan);
     Ok(scan)
 }
 
-fn walk(dir: &Path, prefix: &mut Vec<String>, scan: &mut Scan) -> Result<()> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| Error::other(format!("cannot read {}: {e}", dir.display())))?;
-    let mut entries: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+/// A folder's entries, by name.
+fn list(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
+    Ok(entries)
+}
+
+fn walk(entries: Vec<std::fs::DirEntry>, prefix: &mut Vec<String>, scan: &mut Scan) {
     for entry in entries {
         let raw_name = entry.file_name();
-        let shown = || {
-            let mut p = prefix.join("/");
-            if !p.is_empty() {
-                p.push('/');
+        let Some(name) = raw_name.to_str() else {
+            let mut path = prefix.join("/");
+            if !path.is_empty() {
+                path.push('/');
             }
-            p.push_str(&raw_name.to_string_lossy());
-            p
-        };
-        let Some(name) = raw_name.to_str().map(str::to_owned) else {
+            path.push_str(&raw_name.to_string_lossy());
             scan.skipped.push(Skipped {
-                path: shown(),
+                path,
+                components: None,
+                inode: None,
                 reason: SkipReason::InvalidName("the name is not valid Unicode".into()),
             });
             continue;
         };
-        if is_ignored(&name, prefix.is_empty()) {
+        if is_ignored(name, prefix.is_empty()) {
             continue;
         }
-        if let Err(problem) = naming::validate(&name) {
-            scan.skipped.push(Skipped {
-                path: shown(),
-                reason: SkipReason::InvalidName(problem.to_string()),
-            });
-            continue;
-        }
-        let meta = match std::fs::symlink_metadata(entry.path()) {
-            Ok(meta) => meta,
-            Err(e) => {
-                scan.skipped.push(Skipped {
-                    path: shown(),
-                    reason: SkipReason::Unreadable(e.to_string()),
-                });
-                continue;
-            }
-        };
-        let file_type = meta.file_type();
-        let kind = if file_type.is_symlink() {
-            scan.skipped.push(Skipped {
-                path: shown(),
-                reason: SkipReason::Symlink,
-            });
-            continue;
-        } else if file_type.is_dir() {
-            EntryKind::Dir
-        } else if file_type.is_file() {
-            EntryKind::File
-        } else {
-            scan.skipped.push(Skipped {
-                path: shown(),
-                reason: SkipReason::Special,
-            });
-            continue;
-        };
-        prefix.push(name);
-        scan.items.push(LocalItem {
-            path: prefix.clone(),
-            kind,
-            fingerprint: fingerprint(&meta),
-            exec: is_executable(&meta),
-        });
-        if kind == EntryKind::Dir {
-            walk(&entry.path(), prefix, scan)?;
-        }
+        prefix.push(name.to_owned());
+        visit(&entry, prefix, scan);
         prefix.pop();
     }
-    Ok(())
+}
+
+/// The item at `path`: found, skipped, or a folder found and walked.
+fn visit(entry: &std::fs::DirEntry, path: &mut Vec<String>, scan: &mut Scan) {
+    // Looked at before the name is checked, so that a synced item renamed to a name that
+    // fails the rules is still known by its inode.
+    let meta = match std::fs::symlink_metadata(entry.path()) {
+        Ok(meta) => meta,
+        Err(e) => return scan.skip(path, None, SkipReason::Unreadable(e.to_string())),
+    };
+    let inode = Some(meta.ino());
+    if let Err(problem) = naming::validate(path.last().expect("a name was pushed")) {
+        return scan.skip(path, inode, SkipReason::InvalidName(problem.to_string()));
+    }
+    let file_type = meta.file_type();
+    let kind = if file_type.is_symlink() {
+        return scan.skip(path, inode, SkipReason::Symlink);
+    } else if file_type.is_dir() {
+        EntryKind::Dir
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else {
+        return scan.skip(path, inode, SkipReason::Special);
+    };
+    // A folder that cannot be listed is skipped whole: nothing below it is known.
+    let entries = match kind {
+        EntryKind::Dir => match list(&entry.path()) {
+            Ok(entries) => Some(entries),
+            Err(e) => return scan.skip(path, inode, SkipReason::Unreadable(e.to_string())),
+        },
+        _ => None,
+    };
+    scan.items.push(LocalItem {
+        path: path.clone(),
+        kind,
+        fingerprint: fingerprint(&meta),
+        exec: is_executable(&meta),
+    });
+    if let Some(entries) = entries {
+        walk(entries, path, scan);
+    }
+}
+
+impl Scan {
+    fn skip(&mut self, path: &[String], inode: Option<u64>, reason: SkipReason) {
+        self.skipped.push(Skipped {
+            path: path.join("/"),
+            components: Some(path.to_vec()),
+            inode,
+            reason,
+        });
+    }
 }
 
 /// The file's path on disk.
@@ -306,6 +325,77 @@ mod tests {
                 .any(|(p, r)| p == "link" && *r == SkipReason::Symlink)
         );
         assert_eq!(scan.skipped.len(), 3, "{:?}", scan.skipped);
+    }
+
+    #[test]
+    fn skipped_items_carry_their_path_and_inode() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/notes:v2.txt"), b"renamed").unwrap();
+        symlink("notes:v2.txt", root.join("docs/link")).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(root.join("socket")).unwrap();
+        // Some file systems (APFS) refuse a name that is not UTF-8 at all.
+        use std::os::unix::ffi::OsStrExt;
+        let not_unicode = std::ffi::OsStr::from_bytes(b"bad\xff");
+        let has_not_unicode = std::fs::write(root.join(not_unicode), b"x").is_ok();
+
+        let scan = scan(root).unwrap();
+        let inode = |path: &str| std::fs::symlink_metadata(root.join(path)).unwrap().ino();
+        let find = |path: &str| {
+            scan.skipped
+                .iter()
+                .find(|s| s.path == path)
+                .unwrap_or_else(|| panic!("{path} not skipped: {:?}", scan.skipped))
+        };
+        for path in ["docs/notes:v2.txt", "docs/link", "socket"] {
+            let skipped = find(path);
+            let components: Vec<String> = path.split('/').map(str::to_owned).collect();
+            assert_eq!(skipped.components, Some(components), "{path}");
+            assert_eq!(skipped.inode, Some(inode(path)), "{path}");
+        }
+        assert_eq!(find("socket").reason, SkipReason::Special);
+        if has_not_unicode {
+            let skipped = find("bad\u{fffd}");
+            assert_eq!((&skipped.components, skipped.inode), (&None, None));
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_skipped_and_the_rest_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("folder");
+        std::fs::create_dir_all(root.join("private")).unwrap();
+        std::fs::write(root.join("private/secret.txt"), b"secret").unwrap();
+        std::fs::write(root.join("notes.txt"), b"notes").unwrap();
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(&root.join("private"), 0o000);
+        if std::fs::read_dir(root.join("private")).is_ok() {
+            mode(&root.join("private"), 0o755);
+            eprintln!("skipped: running as root, which lists any folder");
+            return;
+        }
+
+        let found = scan(&root);
+        mode(&root, 0o000);
+        let refused = scan(&root);
+        mode(&root, 0o755);
+        mode(&root.join("private"), 0o755);
+
+        let found = found.unwrap();
+        assert_eq!(names(&found), vec!["notes.txt"]);
+        assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
+        let private = &found.skipped[0];
+        assert_eq!(private.path, "private");
+        assert!(
+            matches!(&private.reason, SkipReason::Unreadable(e) if e.contains("ermission denied")),
+            "{private:?}"
+        );
+        assert!(private.inode.is_some());
+        let refused = refused.unwrap_err();
+        assert!(refused.to_string().contains("cannot read"), "{refused}");
     }
 
     #[test]

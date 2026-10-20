@@ -16,11 +16,11 @@ use super::lock;
 use super::meter::Meter;
 use super::model::SyncedTree;
 use super::plan::{
-    FolderState, Matched, PlanInput, check_folder, deletions, match_local, needs_confirmation,
-    paths, plan,
+    FolderState, Matched, PlanInput, check_folder, deletions, held, match_local,
+    needs_confirmation, paths, plan,
 };
 use super::pull::pull;
-use super::scan::{SkipReason, disk_path, is_ignored, read_content, scan};
+use super::scan::{SkipReason, Skipped, disk_path, is_ignored, read_content, scan};
 use super::skipped::{self, NotSynced};
 use super::state::{State, state_path};
 use crate::account::{self, blocking};
@@ -348,6 +348,7 @@ async fn run(
         report.busy.extend(read.busy);
         report.files_read += read.files_read;
 
+        let held = held(&read.found_skipped, &read.unread, &synced, &matched.local);
         let remote = state.remote().await?;
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
         let plan = plan(
@@ -357,6 +358,7 @@ async fn run(
                 remote: &remote,
                 device,
                 date: &date,
+                held,
             },
             &mut EntryId::random,
         )?;
@@ -409,6 +411,10 @@ struct Read {
     skipped: Vec<NotSynced>,
     busy: Vec<String>,
     files_read: usize,
+    /// What the scan skipped, for the planner to hold.
+    found_skipped: Vec<Skipped>,
+    /// Files found whose contents could not be read: held too, unlike busy ones.
+    unread: Vec<EntryId>,
 }
 
 /// Scans the folder, matches what is there to the synced entries, and reads the content
@@ -420,7 +426,10 @@ fn scan_and_read(
     meter: &Meter,
 ) -> Result<(Matched, Read)> {
     let found = scan(folder)?;
-    let mut read = Read::default();
+    let mut read = Read {
+        found_skipped: found.skipped.clone(),
+        ..Read::default()
+    };
     read.skipped.extend(
         found
             .skipped
@@ -439,9 +448,11 @@ fn scan_and_read(
                 read.files_read += 1;
             }
             Ok(None) => read.busy.push(path.join("/")),
-            Err(e) => read
-                .skipped
-                .push(NotSynced::new(path.join("/"), format!("not synced, {e}"))),
+            Err(e) => {
+                read.unread.push(*id);
+                read.skipped
+                    .push(NotSynced::new(path.join("/"), format!("not synced, {e}")));
+            }
         }
     }
     Ok((matched, read))

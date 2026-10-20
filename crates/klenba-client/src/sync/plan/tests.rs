@@ -79,6 +79,7 @@ struct World {
     synced: SyncedTree,
     local: LocalTree,
     remote: RemoteTree,
+    held: HashSet<EntryId>,
     inodes: u64,
 }
 
@@ -228,6 +229,7 @@ impl World {
                 remote: &self.remote,
                 device: DEVICE,
                 date: DATE,
+                held: self.held.clone(),
             },
             &mut || {
                 n += 1;
@@ -691,6 +693,7 @@ fn converge(plan: &Plan, disk: &mut Disk, server: &mut Server, inodes: &mut u64)
             remote: &remote,
             device: DEVICE,
             date: DATE,
+            held: HashSet::new(),
         },
         &mut || {
             n += 1;
@@ -1852,4 +1855,155 @@ fn random_histories_converge_without_losing_versions() {
             std::panic::resume_unwind(e);
         }
     }
+}
+
+// ---- Held entries ---------------------------------------------------------------------------
+
+/// What the scan skipped at `path`, with `inode` if it could look at it.
+fn skipped_at(path: &str, inode: Option<u64>) -> Skipped {
+    Skipped {
+        path: path.into(),
+        components: Some(path.split('/').map(str::to_owned).collect()),
+        inode,
+        reason: crate::sync::scan::SkipReason::Symlink,
+    }
+}
+
+fn inode_of(w: &World, i: EntryId) -> u64 {
+    w.synced[&i].fingerprint.unwrap().inode
+}
+
+fn set(ids: &[EntryId]) -> HashSet<EntryId> {
+    ids.iter().copied().collect()
+}
+
+#[test]
+fn a_skipped_item_holds_the_synced_entry_at_its_path() {
+    let mut w = World::default();
+    w.dir(id(1), ROOT, "docs")
+        .file(id(2), id(1), "a.txt", 1)
+        .file(id(3), ROOT, "b.txt", 2);
+    w.local.remove(&id(3));
+    let skipped = [skipped_at("b.txt", Some(999))];
+    assert_eq!(held(&skipped, &[], &w.synced, &w.local), set(&[id(3)]));
+    // In another normalization form, as macOS may spell it.
+    let mut w = World::default();
+    w.file(id(4), ROOT, "caf\u{e9}.txt", 1);
+    w.local.remove(&id(4));
+    let skipped = [skipped_at("cafe\u{301}.txt", None)];
+    assert_eq!(held(&skipped, &[], &w.synced, &w.local), set(&[id(4)]));
+}
+
+#[test]
+fn a_synced_file_renamed_to_a_forbidden_name_is_held_by_its_inode() {
+    let mut w = World::default();
+    w.file(id(1), ROOT, "notes.txt", 1);
+    w.local.remove(&id(1));
+    let skipped = [skipped_at("notes:v2.txt", Some(inode_of(&w, id(1))))];
+    assert_eq!(held(&skipped, &[], &w.synced, &w.local), set(&[id(1)]));
+}
+
+#[test]
+fn an_entry_found_elsewhere_on_disk_is_not_held() {
+    // Moved, then a link put at its old path, with the inode the entry was recorded with.
+    let mut w = World::default();
+    w.file(id(1), ROOT, "notes.txt", 1);
+    w.rename(true, id(1), ROOT, "moved.txt");
+    let skipped = [skipped_at("notes.txt", Some(inode_of(&w, id(1))))];
+    assert!(held(&skipped, &[], &w.synced, &w.local).is_empty());
+}
+
+#[test]
+fn everything_below_a_held_folder_is_held_but_what_moved_out() {
+    let mut w = World::default();
+    w.dir(id(1), ROOT, "Projects")
+        .dir(id(2), id(1), "app")
+        .file(id(3), id(2), "main.rs", 1)
+        .file(id(4), id(1), "notes.txt", 2)
+        .file(id(5), id(1), "out.txt", 3);
+    w.delete(true, id(1));
+    w.put(true, node(id(5), ROOT, "out.txt", Some(content(3))));
+    let skipped = [skipped_at("Projects", Some(999))];
+    assert_eq!(
+        held(&skipped, &[], &w.synced, &w.local),
+        set(&[id(1), id(2), id(3), id(4)])
+    );
+}
+
+#[test]
+fn a_synced_file_that_cannot_be_read_is_held_and_a_new_one_is_not() {
+    let mut w = World::default();
+    w.file(id(1), ROOT, "secret.txt", 1);
+    assert_eq!(
+        held(&[], &[id(1), id(2)], &w.synced, &w.local),
+        set(&[id(1)])
+    );
+}
+
+/// A world where `x.txt` (2) inside `docs` (1) is held, with `change` made on the server.
+fn held_world(change: impl FnOnce(&mut World)) -> World {
+    let mut w = World::default();
+    w.dir(id(1), ROOT, "docs")
+        .file(id(2), id(1), "x.txt", 1)
+        .file(id(3), ROOT, "other.txt", 2);
+    w.local.remove(&id(2));
+    w.held = set(&[id(2)]);
+    change(&mut w);
+    w
+}
+
+/// The plan leaves the held `x.txt` alone: no step, no deletion, nothing recorded.
+fn assert_left_alone(w: &World) -> Plan {
+    let plan = w.plan();
+    let steps = |p: &Plan| {
+        let mut ids: Vec<EntryId> = p.server.iter().map(|s| s.node.id).collect();
+        ids.extend(p.disk.iter().chain(&p.downloads).map(|s| s.id()));
+        ids
+    };
+    assert!(
+        !steps(&plan).contains(&id(2)),
+        "{:?} {:?}",
+        plan.disk,
+        plan.server
+    );
+    assert!(deletions(&plan, &w.synced).is_empty(), "{:?}", plan.disk);
+    assert!(plan.forget.is_empty(), "{:?}", plan.forget);
+    assert!(
+        Progress::new(&plan)
+            .record(id(2), &w.synced, None)
+            .is_empty()
+    );
+    plan
+}
+
+#[test]
+fn a_held_entry_is_neither_deleted_nor_changed_by_the_server() {
+    // Unchanged on the server: the skipped item is not taken for a deletion here.
+    assert!(assert_left_alone(&held_world(|_| {})).is_empty());
+    // Edited, moved or deleted there: none of it is written over what is on disk here.
+    assert_left_alone(&held_world(|w| {
+        w.edit(false, id(2), 9);
+    }));
+    assert_left_alone(&held_world(|w| {
+        w.rename(false, id(2), ROOT, "moved.txt");
+    }));
+    assert_left_alone(&held_world(|w| {
+        w.delete(false, id(2));
+    }));
+}
+
+#[test]
+fn a_folder_the_server_deleted_around_a_held_entry_stays() {
+    let w = held_world(|w| {
+        w.delete(false, id(1));
+    });
+    let plan = assert_left_alone(&w);
+    assert!(plan.is_empty(), "{:?} {:?}", plan.disk, plan.server);
+    // Changes beside it still sync.
+    let w = held_world(|w| {
+        w.delete(false, id(1));
+        w.edit(false, id(3), 7);
+    });
+    let plan = assert_left_alone(&w);
+    assert_eq!(disk_steps(&plan).len(), 1, "{:?}", plan.downloads);
 }
