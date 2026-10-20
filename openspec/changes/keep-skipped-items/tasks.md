@@ -31,5 +31,7 @@
 
 ## 5. Integration
 
-- [ ] 5.1 Run CI's checks locally (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, both wasm32 checks), push, and verify every CI job passes on the pushed commit.
+- [x] 5.1 Run CI's checks locally (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, both wasm32 checks), push, and verify every CI job passes on the pushed commit.
+
+  Done 2026-10-20: CI run 817 on 03d208a passed every job, after run 816 failed on the inode reuse noted under 2.1.
 - [ ] 5.2 (Owner) After a release, check `klenba status` on this computer: no skipped line for the two `.luksheader` files, now owned by the user, and no deletion in the daemon's log from any skipped item.
