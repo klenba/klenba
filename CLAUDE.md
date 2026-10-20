@@ -79,7 +79,7 @@ Change the doc with the code.
 
 - Commits are plain prose, with no co-author or AI attribution lines.
 - The workspace has 500+ native tests; run the affected crate's tests before the whole suite.
-- Before every push that changes code, run all of CI's checks above locally (format, clippy, `cargo test --workspace`, both wasm32 checks), plus `cargo test -p klenba-worker -- --ignored` when the Worker changed. Push only when every one passes. CI confirms; it is not where tests are first run. A push that changes only docs or `openspec/` needs the doc tests that cover it.
+- Before every push that changes code, run all of CI's checks above locally (format, clippy, `cargo test --workspace`, both wasm32 checks), plus `cargo test -p klenba-worker -- --ignored` when the Worker or a crate it is built from changed. Push only when every one passes. CI confirms; it is not where tests are first run. A push that changes only `docs/` needs `cargo test --workspace`, which checks the docs. The `pre-push` hook in `.githooks/` runs exactly this; enable it once per clone with `git config core.hooksPath .githooks`.
 
 ## Agent skills
 

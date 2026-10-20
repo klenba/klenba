@@ -1,0 +1,66 @@
+#!/bin/sh
+# Runs CI's checks before a push, so that CI confirms what already passed here rather
+# than being where tests first run (CLAUDE.md, "Conventions"). Enable it once per clone:
+#
+#   git config core.hooksPath .githooks
+#
+# - Code changed: format, clippy, the workspace's tests, and both wasm32 checks.
+# - The Worker, or a crate it is built from, changed: its Miniflare tests too.
+# - Only docs changed: the workspace's tests, which check the docs.
+# - Only OpenSpec or other Markdown changed: nothing.
+# - Only tags, or deletions: nothing.
+#
+# The checks run on the working tree, so it must be what is pushed: HEAD, with no
+# uncommitted changes. `git push --no-verify` skips this hook.
+
+set -eu
+
+zero=0000000000000000000000000000000000000000
+changed=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$local_ref" in refs/tags/*) continue ;; esac
+    [ "$local_sha" = "$zero" ] && continue
+    if [ "$local_sha" != "$(git rev-parse HEAD)" ]; then
+        echo "pre-push: $local_ref is not HEAD; check it out so the checks run on what is pushed" >&2
+        exit 1
+    fi
+    if [ "$remote_sha" = "$zero" ]; then
+        base=$(git merge-base "$local_sha" origin/main 2>/dev/null || git rev-list --max-parents=0 "$local_sha")
+    else
+        base=$remote_sha
+    fi
+    changed="$changed
+$(git diff --name-only "$base" "$local_sha")"
+done
+
+changed=$(printf '%s\n' "$changed" | sed '/^$/d' | sort -u)
+[ -z "$changed" ] && exit 0
+
+if ! git diff --quiet HEAD -- || [ -n "$(git ls-files --others --exclude-standard)" ]; then
+    echo "pre-push: the working tree has changes not in HEAD; commit or stash them so the checks run on what is pushed" >&2
+    exit 1
+fi
+
+run() {
+    echo "pre-push: $*" >&2
+    "$@"
+}
+
+code=$(printf '%s\n' "$changed" | grep -Ev '^(docs/|openspec/)|\.md$' || true)
+if [ -z "$code" ]; then
+    # Tests in several crates read the docs, unit tests among them.
+    if printf '%s\n' "$changed" | grep -Eq '^docs/'; then
+        run cargo test --workspace
+    fi
+    exit 0
+fi
+
+run cargo fmt --check
+run cargo clippy --workspace --all-targets -- -D warnings
+run cargo test --workspace
+run cargo check -p klenba-rules --target wasm32-unknown-unknown
+run cargo check -p klenba-worker --target wasm32-unknown-unknown
+if printf '%s\n' "$code" | grep -Eq '^(Cargo\.(toml|lock)|crates/klenba-(worker|rules|protocol|core|api-conformance)/)'; then
+    run cargo test -p klenba-worker -- --ignored
+fi
+echo "pre-push: every check passed" >&2
