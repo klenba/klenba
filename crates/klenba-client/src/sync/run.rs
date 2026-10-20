@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use klenba_core::EntryId;
 use klenba_core::keys::{KeyBundle, NamespaceKeys};
+use klenba_core::metadata::EntryKind;
 
 use super::apply::{Applied, Applier};
 use super::folder::folder_of;
@@ -16,7 +17,7 @@ use super::lock;
 use super::meter::Meter;
 use super::model::SyncedTree;
 use super::plan::{
-    FolderState, Matched, PlanInput, check_folder, deletions, held, match_local,
+    DiskStep, FolderState, Matched, Plan, PlanInput, check_folder, deletions, held, match_local,
     needs_confirmation, paths, plan,
 };
 use super::pull::pull;
@@ -348,20 +349,33 @@ async fn run(
         report.busy.extend(read.busy);
         report.files_read += read.files_read;
 
-        let held = held(&read.found_skipped, &read.unread, &synced, &matched.local);
         let remote = state.remote().await?;
         let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let plan = plan(
-            PlanInput {
-                local: matched.local,
-                synced: &synced,
-                remote: &remote,
-                device,
-                date: &date,
-                held,
-            },
-            &mut EntryId::random,
-        )?;
+        let mut unread = read.unread;
+        let plan = loop {
+            let plan = plan(
+                PlanInput {
+                    local: matched.local.clone(),
+                    synced: &synced,
+                    remote: &remote,
+                    device,
+                    date: &date,
+                    held: held(&read.found_skipped, &unread, &synced, &matched.local),
+                },
+                &mut EntryId::random,
+            )?;
+            let more: Vec<_> = unreadable_targets(folder, &plan, &synced)
+                .into_iter()
+                .filter(|(id, _)| !unread.contains(id))
+                .collect();
+            if more.is_empty() {
+                break plan;
+            }
+            for (id, line) in more {
+                unread.push(id);
+                report.skipped.push(line);
+            }
+        };
 
         let doomed = deletions(&plan, &synced);
         if !confirmed && needs_confirmation(doomed.len(), synced.len()) {
@@ -456,6 +470,48 @@ fn scan_and_read(
         }
     }
     Ok((matched, read))
+}
+
+/// The synced files the plan would replace or delete that this computer cannot read, each
+/// with its report line. They are held rather than written over (sync-safety, *Skipped
+/// items are never deleted*). Only these are tried: an unchanged file is never read, and
+/// opening every one would cost each scan a call per file.
+fn unreadable_targets(
+    folder: &Path,
+    plan: &Plan,
+    synced: &SyncedTree,
+) -> Vec<(EntryId, NotSynced)> {
+    plan.disk
+        .iter()
+        .chain(&plan.downloads)
+        .filter_map(|step| match step {
+            DiskStep::Delete {
+                id,
+                path,
+                kind: EntryKind::File,
+                ..
+            }
+            | DiskStep::Download { id, path, .. }
+                if synced.contains_key(id) =>
+            {
+                Some((*id, path))
+            }
+            _ => None,
+        })
+        .filter_map(|(id, path)| {
+            let disk = disk_path(folder, path);
+            match std::fs::File::open(&disk) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Some((
+                    id,
+                    NotSynced::new(
+                        path.join("/"),
+                        format!("not synced, cannot read {}: {e}", disk.display()),
+                    ),
+                )),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Asks before a run that deletes many entries, at a terminal; refuses otherwise.

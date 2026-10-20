@@ -45,6 +45,10 @@ How a cycle reads the folder today (`run.rs` `scan_and_read`, `scan.rs`, `plan.r
 
 Entries the scan found, but whose contents `read_content` could not read, join the held set too. `scan_and_read` reports them separately from busy files. Today both arrive as `content: None` and look the same.
 
+An unchanged synced file is never read, so its being unreadable shows only when the plan would act on it. So after planning, `run` tries to open each synced file the plan would replace (`Download`) or delete (`Delete`). Any it may not open joins the held set, and the cycle plans again. Each pass holds at least one more entry and acts on none it holds, so this ends. Moves and stashes need no read, and are not tried.
+
+*Alternative:* open every file in the scan. Rejected: one more call per file on every scan, 242,000 for the owner's folder, to report files nothing would touch.
+
 *Alternative:* keep the skipped entries out of the plan and patch the result afterwards. Rejected: the merge would still plan moves and deletions of their parents around them.
 
 ### D3. A held entry stands at its synced state on both sides, and records nothing

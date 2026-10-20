@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: What is skipped
-Items whose names fail the entry-naming validation rules, symbolic links, sockets, devices and FIFOs SHALL NOT be synced, and SHALL be reported as skipped with the reason. So SHALL an item the sync cannot inspect, a file whose contents cannot be read, and a folder below the sync folder that cannot be listed. A folder that cannot be listed SHALL NOT stop the rest of the folder from syncing. What happens to a skipped item that was synced before is set by *Skipped items are never deleted* in `sync-safety`.
+Items whose names fail the entry-naming validation rules, symbolic links, sockets, devices and FIFOs SHALL NOT be synced, and SHALL be reported as skipped with the reason. So SHALL an item the sync cannot inspect, a file whose contents cannot be read when the sync needs to read, replace or delete it, and a folder below the sync folder that cannot be listed. An unchanged file is not opened only to check it can be read. A folder that cannot be listed SHALL NOT stop the rest of the folder from syncing. What happens to a skipped item that was synced before is set by *Skipped items are never deleted* in `sync-safety`.
 
 #### Scenario: Colon in a name on Linux
 - **WHEN** a file named `notes:v2.txt` is created on Linux

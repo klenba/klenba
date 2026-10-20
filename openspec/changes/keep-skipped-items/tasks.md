@@ -16,7 +16,9 @@
 
 - [x] 3.1 Add `plan::held` (D2): by normalized path, by inode for an entry no scanned item claimed, closed over everything below a held folder. Verify unit tests in `plan/tests.rs`: path match; inode match for a rename to a forbidden name; no inode match for an entry a scanned item claimed; the closure below a held folder.
 - [x] 3.2 Make held entries stand at their synced state locally and on the server, with ancestors deleted on the server standing at theirs too, and `Progress::record` writing nothing for them (D3). Verify unit tests in `plan/tests.rs` for each held case: no step and no record; a remote edit, move and deletion not applied; a remote deletion of the parent folder not applied; a held entry not counted in the deletions. Also verify the 1.1 tests now pass, and all existing `plan` tests pass unchanged.
-- [ ] 3.3 Add `sync_run.rs` tests for the remaining scenarios: a held file edited on another computer is left alone; readable again after that edit, it downloads with no conflicted copy; edited here while held, both versions are kept; a folder deleted elsewhere around a held file stays until the file is readable; an unlistable folder holds its 2 files while a new file beside it uploads. The permission-based ones return early as root. Verify they pass locally as a normal user.
+- [x] 3.3 Add `sync_run.rs` tests for the remaining scenarios: a held file edited on another computer is left alone; readable again after that edit, it downloads with no conflicted copy; edited here while held, both versions are kept; a folder deleted elsewhere around a held file stays until the file is readable; an unlistable folder holds its 2 files while a new file beside it uploads. The permission-based ones return early as root. Verify they pass locally as a normal user.
+
+  Done 2026-10-20, with one addition to the design (D2): an unchanged synced file is never opened, so `chmod 000` alone left it unprotected. `run` now tries to open each synced file the plan would replace or delete, holds any it cannot, and plans again. The permission tests ran as uid 1000, none skipped.
 
 ## 4. Reporting and docs
 

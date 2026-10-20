@@ -78,6 +78,8 @@ Blocked by: 4
   - `klenba admin restore-backup` lists the new backup and its size;
   - `--check` on it reports what it holds;
   - the backup's CPU time, from its trace, is recorded here, and is under half of 30 seconds when taken by `klenba admin backup`. Otherwise raise `limits.cpu_ms` in `wrangler.toml`.
+
+  2026-10-20: v0.1.4 (e3cae66) deployed at about 00:29 UTC. The 01:00 check logged `backed up as 20261020T010017Z (172885502 bytes)` at 01:02:29, after reading the owner's namespace in pages of 2,000 revisions up to seq 242,904. PostHog shows no `blockConcurrencyWhile` error and no failed backup after the deploy; the last were at 00:00:48, from 0.1.3. Still to do: the listing, `--check`, and the CPU time.
 - [ ] 5.3 (Owner, optional) A restore drill at full scale:
   1. Deploy `cloudtest`.
   2. Copy the new backup into `klenba-test` under `backups/`.

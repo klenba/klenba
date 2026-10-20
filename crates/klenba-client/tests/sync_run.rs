@@ -345,6 +345,137 @@ async fn a_synced_file_renamed_to_a_forbidden_name_is_kept() {
     assert_eq!(b.tree(), tree(&[("notes.txt", "notes")]));
 }
 
+/// Sets `path`'s mode, as `chmod` does.
+fn chmod(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Makes `path` unreadable to this process, or says the test cannot run: root reads and
+/// lists anything whatever its mode.
+fn make_unreadable(path: &std::path::Path) -> bool {
+    chmod(path, 0o000);
+    let readable = if path.is_dir() {
+        std::fs::read_dir(path).is_ok()
+    } else {
+        std::fs::File::open(path).is_ok()
+    };
+    if readable {
+        chmod(path, 0o755);
+        eprintln!("skipped: running as root, which reads {}", path.display());
+    }
+    !readable
+}
+
+/// A synced file this computer cannot read is not overwritten by another computer's edit,
+/// and takes that edit, with no conflicted copy, once it can be read again.
+#[tokio::test]
+async fn a_held_file_waits_for_another_computers_edit() {
+    let (_server, a, b) = two_computers().await;
+    a.write("secret.txt", "secret");
+    a.synced().await;
+    b.synced().await;
+    if !make_unreadable(&a.path("secret.txt")) {
+        return;
+    }
+
+    b.write("secret.txt", "secret, edited there");
+    b.synced().await;
+    let report = a.sync().await.unwrap();
+    assert!(skipped(&report, "secret.txt"), "{:?}", report.skipped);
+    assert_eq!(report.downloaded, 0);
+    chmod(&a.path("secret.txt"), 0o644);
+    assert_eq!(a.read("secret.txt"), "secret");
+
+    let report = a.synced().await;
+    assert_eq!(report.downloaded, 1);
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    assert_eq!(a.read("secret.txt"), "secret, edited there");
+}
+
+/// A held file edited here too is merged as any file edited on both computers: both
+/// versions are kept.
+#[tokio::test]
+async fn a_held_file_edited_on_both_computers_keeps_both() {
+    let (_server, a, b) = two_computers().await;
+    a.write("secret.txt", "secret");
+    a.synced().await;
+    b.synced().await;
+    a.write("secret.txt", "secret, edited here while held");
+    if !make_unreadable(&a.path("secret.txt")) {
+        return;
+    }
+
+    b.write("secret.txt", "secret, edited there");
+    b.synced().await;
+    a.sync().await.unwrap();
+    chmod(&a.path("secret.txt"), 0o644);
+    let report = a.synced().await;
+    assert_eq!(report.conflicts.len(), 1, "{:?}", report.conflicts);
+    let copy = &report.conflicts[0];
+    let mut versions = vec![a.read("secret.txt"), a.read(copy)];
+    versions.sort();
+    assert_eq!(
+        versions,
+        ["secret, edited here while held", "secret, edited there"]
+    );
+}
+
+/// A folder deleted on another computer stays here while it holds a file this computer
+/// cannot read, and goes once the file can be read again, unchanged.
+#[tokio::test]
+async fn a_folder_deleted_elsewhere_stays_around_a_held_file() {
+    let (_server, a, b) = two_computers().await;
+    a.write("docs/secret.txt", "secret");
+    a.write("other.txt", "other");
+    a.synced().await;
+    b.synced().await;
+    if !make_unreadable(&a.path("docs/secret.txt")) {
+        return;
+    }
+
+    b.remove("docs");
+    b.synced().await;
+    let report = a.sync().await.unwrap();
+    assert_eq!(report.deleted_here, 0);
+    chmod(&a.path("docs/secret.txt"), 0o644);
+    assert_eq!(a.read("docs/secret.txt"), "secret");
+
+    a.synced().await;
+    assert_eq!(a.tree(), tree(&[("other.txt", "other")]));
+}
+
+/// A folder that cannot be listed holds what was synced in it, and the rest of the folder
+/// syncs.
+#[tokio::test]
+async fn a_folder_that_cannot_be_listed_holds_its_files() {
+    let (_server, a, b) = two_computers().await;
+    a.write("private/one.txt", "one");
+    a.write("private/two.txt", "two");
+    a.synced().await;
+    b.synced().await;
+    if !make_unreadable(&a.path("private")) {
+        return;
+    }
+
+    a.write("notes.txt", "notes");
+    let report = a.sync().await.unwrap();
+    chmod(&a.path("private"), 0o755);
+    assert!(skipped(&report, "private"), "{:?}", report.skipped);
+    assert_eq!((report.uploaded, report.deleted_there), (1, 0));
+
+    b.synced().await;
+    assert_eq!(
+        b.tree(),
+        tree(&[
+            ("notes.txt", "notes"),
+            ("private/", ""),
+            ("private/one.txt", "one"),
+            ("private/two.txt", "two"),
+        ])
+    );
+}
+
 #[tokio::test]
 async fn unchanged_files_are_not_read() {
     let (_server, a, _b) = two_computers().await;
