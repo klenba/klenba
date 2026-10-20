@@ -235,7 +235,7 @@ pub fn held(
     unread: &[EntryId],
     synced: &SyncedTree,
     local: &LocalTree,
-) -> HashSet<EntryId> {
+) -> Held {
     let mut by_path: HashMap<Vec<String>, Vec<EntryId>> = HashMap::new();
     let mut by_inode: HashMap<u64, Vec<EntryId>> = HashMap::new();
     for (id, s) in synced {
@@ -254,12 +254,16 @@ pub fn held(
         .filter(|id| synced.contains_key(id))
         .copied()
         .collect();
-    for item in skipped {
-        if let Some(path) = &item.components {
-            held.extend(by_path.get(&normalized(path)).into_iter().flatten());
-        }
-        if let Some(inode) = item.inode {
-            held.extend(by_inode.get(&inode).into_iter().flatten());
+    let mut items = HashSet::new();
+    for (i, item) in skipped.iter().enumerate() {
+        let at_path = item
+            .components
+            .as_ref()
+            .and_then(|p| by_path.get(&normalized(p)));
+        let with_inode = item.inode.and_then(|inode| by_inode.get(&inode));
+        for ids in at_path.into_iter().chain(with_inode) {
+            held.extend(ids);
+            items.insert(i);
         }
     }
     loop {
@@ -271,10 +275,22 @@ pub fn held(
             .map(|(id, _)| *id)
             .collect();
         if below.is_empty() {
-            return held;
+            return Held {
+                entries: held,
+                items,
+            };
         }
         held.extend(below);
     }
+}
+
+/// What [`held`] found.
+#[derive(Debug, Default)]
+pub struct Held {
+    /// The synced entries held.
+    pub entries: HashSet<EntryId>,
+    /// The skipped items, by their index, that hold an entry.
+    pub items: HashSet<usize>,
 }
 
 // ---- The plan -------------------------------------------------------------------------------

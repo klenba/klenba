@@ -21,6 +21,14 @@ impl NotSynced {
         }
     }
 
+    /// The same item, held as last synced (sync-safety, *Skipped items are never deleted*):
+    /// its reason says the server keeps it.
+    pub fn kept(mut self) -> NotSynced {
+        self.why
+            .push_str("; the server keeps its last synced version");
+        self
+    }
+
     /// The item's own line: `<path>: <why>`.
     pub fn line(&self) -> String {
         format!("{}: {}", self.path, self.why)

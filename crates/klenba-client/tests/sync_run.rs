@@ -345,6 +345,39 @@ async fn a_synced_file_renamed_to_a_forbidden_name_is_kept() {
     assert_eq!(b.tree(), tree(&[("notes.txt", "notes")]));
 }
 
+/// A skipped item that holds a synced entry says the server keeps it, in a line of its own
+/// apart from items of the same kind that were never synced.
+#[tokio::test]
+async fn a_held_item_says_the_server_keeps_it() {
+    let (_server, a, _b) = two_computers().await;
+    a.write("notes.txt", "notes");
+    a.write("other.txt", "other");
+    a.synced().await;
+    a.remove("notes.txt");
+    std::os::unix::fs::symlink("other.txt", a.path("notes.txt")).unwrap();
+    std::os::unix::fs::symlink("other.txt", a.path("new-link")).unwrap();
+
+    let report = a.sync().await.unwrap();
+    let link = "not synced, symbolic links are not synced";
+    let kept = format!("{link}; the server keeps its last synced version");
+    let lines: Vec<String> = report
+        .lines(false)
+        .into_iter()
+        .filter(|l| l.contains(link))
+        .collect();
+    assert_eq!(
+        lines,
+        [format!("new-link: {link}"), format!("notes.txt: {kept}")],
+        "{lines:?}"
+    );
+    let every: Vec<String> = report
+        .lines(true)
+        .into_iter()
+        .filter(|l| l.contains(link))
+        .collect();
+    assert_eq!(every.len(), 2, "{every:?}");
+}
+
 /// Sets `path`'s mode, as `chmod` does.
 fn chmod(path: &std::path::Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;

@@ -1884,14 +1884,22 @@ fn a_skipped_item_holds_the_synced_entry_at_its_path() {
         .file(id(2), id(1), "a.txt", 1)
         .file(id(3), ROOT, "b.txt", 2);
     w.local.remove(&id(3));
-    let skipped = [skipped_at("b.txt", Some(999))];
-    assert_eq!(held(&skipped, &[], &w.synced, &w.local), set(&[id(3)]));
+    let skipped = [
+        skipped_at("new-link", Some(998)),
+        skipped_at("b.txt", Some(999)),
+    ];
+    let found = held(&skipped, &[], &w.synced, &w.local);
+    assert_eq!(found.entries, set(&[id(3)]));
+    assert_eq!(found.items, HashSet::from([1]), "only b.txt holds an entry");
     // In another normalization form, as macOS may spell it.
     let mut w = World::default();
     w.file(id(4), ROOT, "caf\u{e9}.txt", 1);
     w.local.remove(&id(4));
     let skipped = [skipped_at("cafe\u{301}.txt", None)];
-    assert_eq!(held(&skipped, &[], &w.synced, &w.local), set(&[id(4)]));
+    assert_eq!(
+        held(&skipped, &[], &w.synced, &w.local).entries,
+        set(&[id(4)])
+    );
 }
 
 #[test]
@@ -1900,7 +1908,10 @@ fn a_synced_file_renamed_to_a_forbidden_name_is_held_by_its_inode() {
     w.file(id(1), ROOT, "notes.txt", 1);
     w.local.remove(&id(1));
     let skipped = [skipped_at("notes:v2.txt", Some(inode_of(&w, id(1))))];
-    assert_eq!(held(&skipped, &[], &w.synced, &w.local), set(&[id(1)]));
+    assert_eq!(
+        held(&skipped, &[], &w.synced, &w.local).entries,
+        set(&[id(1)])
+    );
 }
 
 #[test]
@@ -1910,7 +1921,7 @@ fn an_entry_found_elsewhere_on_disk_is_not_held() {
     w.file(id(1), ROOT, "notes.txt", 1);
     w.rename(true, id(1), ROOT, "moved.txt");
     let skipped = [skipped_at("notes.txt", Some(inode_of(&w, id(1))))];
-    assert!(held(&skipped, &[], &w.synced, &w.local).is_empty());
+    assert!(held(&skipped, &[], &w.synced, &w.local).entries.is_empty());
 }
 
 #[test]
@@ -1925,7 +1936,7 @@ fn everything_below_a_held_folder_is_held_but_what_moved_out() {
     w.put(true, node(id(5), ROOT, "out.txt", Some(content(3))));
     let skipped = [skipped_at("Projects", Some(999))];
     assert_eq!(
-        held(&skipped, &[], &w.synced, &w.local),
+        held(&skipped, &[], &w.synced, &w.local).entries,
         set(&[id(1), id(2), id(3), id(4)])
     );
 }
@@ -1935,7 +1946,7 @@ fn a_synced_file_that_cannot_be_read_is_held_and_a_new_one_is_not() {
     let mut w = World::default();
     w.file(id(1), ROOT, "secret.txt", 1);
     assert_eq!(
-        held(&[], &[id(1), id(2)], &w.synced, &w.local),
+        held(&[], &[id(1), id(2)], &w.synced, &w.local).entries,
         set(&[id(1)])
     );
 }

@@ -236,10 +236,19 @@ since that would delete everything everywhere. Reconnect the drive or put the fo
   never synced either way.
 - **Skipped** with a warning, and the command exits with an error so scripts notice: names
   that could not exist on every computer (with `: * ? " < > | \`, ending in a space or a
-  dot, or reserved on Windows such as `CON`), symbolic links, and special files.
-  `klenba sync` gives one line per reason, with how many and an example, such as
+  dot, or reserved on Windows such as `CON`), symbolic links, special files, files klenba
+  isn't allowed to read, and folders it isn't allowed to list. Everything else syncs as
+  usual. `klenba sync` gives one line per reason, with how many and an example, such as
   `not synced, symbolic links are not synced: 3572 items, such as Code/app/.bin/tsc`;
   `klenba sync --skipped` lists every one.
+- **Kept as last synced**, when something skipped was synced before: a file replaced by
+  a symbolic link, renamed to a name another computer can't use, or no longer readable,
+  or anything in a folder that can't be listed. klenba never takes that for a deletion.
+  The server and your other computers keep the version last synced, and changes from
+  other computers wait rather than replace it here. Its line ends with
+  `the server keeps its last synced version`. Once it can be synced again, the next sync
+  takes it up as if it had been unchanged meanwhile: a change on both sides keeps both
+  versions, as usual.
 - A file that changes while it is being read, such as one still downloading in your
   browser, waits for the next sync.
 
