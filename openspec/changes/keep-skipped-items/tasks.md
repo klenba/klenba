@@ -11,6 +11,8 @@
 - [x] 2.1 Give `Skipped` the item's path components and inode (design D1), and check names after `symlink_metadata`, so a forbidden name keeps its inode. Verify `scan.rs` unit tests: a link, a FIFO and `notes:v2.txt` each carry their path and inode, and the invalid Unicode name carries none.
 
   The test uses a Unix socket rather than a FIFO for the special file: both are skipped as `Special`, and the standard library creates a socket without another dependency.
+
+  Changed after CI run 816: `Skipped` carries the fingerprint, not only the inode, and only a skipped name is matched by it, needing the same size and modification time for a file. In CI a new link reused a just-deleted file's inode and was taken for it. `a_link_with_a_deleted_entrys_inode_holds_nothing` covers it.
 - [x] 2.2 Make a subfolder that cannot be listed a skipped item, `Unreadable`, leaving nothing below it in `items`, while the sync folder's own failure stays an error. Verify a `scan.rs` unit test with a `0000` folder beside a readable file: the folder is skipped, the file scanned, and the root still refused when unreadable. As root the test returns early, saying why.
 - [x] 2.3 Have `scan_and_read` pass the planner its skipped items, and the files whose contents could not be read separately from busy files (D2). Verify the existing `sync_run` tests and `a_file_still_being_written_waits_for_a_later_run` pass unchanged.
 

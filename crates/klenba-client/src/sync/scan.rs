@@ -62,9 +62,9 @@ pub struct Skipped {
     /// Its path components below the folder root, as spelled on disk; `None` when a name
     /// is not valid Unicode, so no synced entry can be there.
     pub components: Option<Vec<String>>,
-    /// Its inode, when the scan could look at it: a synced file renamed to a forbidden
-    /// name is recognized by it.
-    pub inode: Option<u64>,
+    /// What it looked like, when the scan could look at it: a synced item renamed to a name
+    /// that fails the rules is recognized by it.
+    pub fingerprint: Option<Fingerprint>,
     pub reason: SkipReason,
 }
 
@@ -137,7 +137,7 @@ fn walk(entries: Vec<std::fs::DirEntry>, prefix: &mut Vec<String>, scan: &mut Sc
             scan.skipped.push(Skipped {
                 path,
                 components: None,
-                inode: None,
+                fingerprint: None,
                 reason: SkipReason::InvalidName("the name is not valid Unicode".into()),
             });
             continue;
@@ -154,30 +154,30 @@ fn walk(entries: Vec<std::fs::DirEntry>, prefix: &mut Vec<String>, scan: &mut Sc
 /// The item at `path`: found, skipped, or a folder found and walked.
 fn visit(entry: &std::fs::DirEntry, path: &mut Vec<String>, scan: &mut Scan) {
     // Looked at before the name is checked, so that a synced item renamed to a name that
-    // fails the rules is still known by its inode.
+    // fails the rules is still known by its inode, size and modification time.
     let meta = match std::fs::symlink_metadata(entry.path()) {
         Ok(meta) => meta,
         Err(e) => return scan.skip(path, None, SkipReason::Unreadable(e.to_string())),
     };
-    let inode = Some(meta.ino());
+    let found = Some(fingerprint(&meta));
     if let Err(problem) = naming::validate(path.last().expect("a name was pushed")) {
-        return scan.skip(path, inode, SkipReason::InvalidName(problem.to_string()));
+        return scan.skip(path, found, SkipReason::InvalidName(problem.to_string()));
     }
     let file_type = meta.file_type();
     let kind = if file_type.is_symlink() {
-        return scan.skip(path, inode, SkipReason::Symlink);
+        return scan.skip(path, found, SkipReason::Symlink);
     } else if file_type.is_dir() {
         EntryKind::Dir
     } else if file_type.is_file() {
         EntryKind::File
     } else {
-        return scan.skip(path, inode, SkipReason::Special);
+        return scan.skip(path, found, SkipReason::Special);
     };
     // A folder that cannot be listed is skipped whole: nothing below it is known.
     let entries = match kind {
         EntryKind::Dir => match list(&entry.path()) {
             Ok(entries) => Some(entries),
-            Err(e) => return scan.skip(path, inode, SkipReason::Unreadable(e.to_string())),
+            Err(e) => return scan.skip(path, found, SkipReason::Unreadable(e.to_string())),
         },
         _ => None,
     };
@@ -193,11 +193,11 @@ fn visit(entry: &std::fs::DirEntry, path: &mut Vec<String>, scan: &mut Scan) {
 }
 
 impl Scan {
-    fn skip(&mut self, path: &[String], inode: Option<u64>, reason: SkipReason) {
+    fn skip(&mut self, path: &[String], fingerprint: Option<Fingerprint>, reason: SkipReason) {
         self.skipped.push(Skipped {
             path: path.join("/"),
             components: Some(path.to_vec()),
-            inode,
+            fingerprint,
             reason,
         });
     }
@@ -352,12 +352,16 @@ mod tests {
             let skipped = find(path);
             let components: Vec<String> = path.split('/').map(str::to_owned).collect();
             assert_eq!(skipped.components, Some(components), "{path}");
-            assert_eq!(skipped.inode, Some(inode(path)), "{path}");
+            assert_eq!(
+                skipped.fingerprint.map(|f| f.inode),
+                Some(inode(path)),
+                "{path}"
+            );
         }
         assert_eq!(find("socket").reason, SkipReason::Special);
         if has_not_unicode {
             let skipped = find("bad\u{fffd}");
-            assert_eq!((&skipped.components, skipped.inode), (&None, None));
+            assert_eq!((&skipped.components, skipped.fingerprint), (&None, None));
         }
     }
 
@@ -393,7 +397,7 @@ mod tests {
             matches!(&private.reason, SkipReason::Unreadable(e) if e.contains("ermission denied")),
             "{private:?}"
         );
-        assert!(private.inode.is_some());
+        assert!(private.fingerprint.is_some());
         let refused = refused.unwrap_err();
         assert!(refused.to_string().contains("cannot read"), "{refused}");
     }

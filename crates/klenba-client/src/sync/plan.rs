@@ -25,7 +25,7 @@ use crate::error::Error;
 use super::model::{
     Content, Fingerprint, Node, RemoteNode, RemoteTree, SyncedNode, SyncedTree, path_of,
 };
-use super::scan::{LocalItem, Skipped, WORK_DIR};
+use super::scan::{LocalItem, SkipReason, Skipped, WORK_DIR};
 
 // ---- Matching -------------------------------------------------------------------------------
 
@@ -223,8 +223,10 @@ pub fn match_local(
 /// The synced entries a sync leaves as they were last synced, on both sides, because the
 /// scan skipped them (sync-safety, *Skipped items are never deleted*):
 /// - the entry at a skipped item's path;
-/// - the entry with a skipped item's inode: a synced file renamed to a name that fails the
-///   rules;
+/// - the entry a skipped name was, renamed to a name that fails the rules: the same inode,
+///   and for a file the same size and modification time, as for an unchanged file moved.
+///   A link or a special file is never a synced item renamed, though it may reuse the
+///   inode of one deleted;
 /// - a synced file whose contents could not be read (`unread`);
 /// - everything below a held folder.
 ///
@@ -260,10 +262,24 @@ pub fn held(
             .components
             .as_ref()
             .and_then(|p| by_path.get(&normalized(p)));
-        let with_inode = item.inode.and_then(|inode| by_inode.get(&inode));
-        for ids in at_path.into_iter().chain(with_inode) {
-            held.extend(ids);
-            items.insert(i);
+        let renamed: Vec<EntryId> = match (&item.reason, item.fingerprint) {
+            (SkipReason::InvalidName(_), Some(found)) => by_inode
+                .get(&found.inode)
+                .into_iter()
+                .flatten()
+                .filter(|id| {
+                    let s = &synced[*id];
+                    s.node.is_dir() || s.fingerprint == Some(found)
+                })
+                .copied()
+                .collect(),
+            _ => Vec::new(),
+        };
+        for ids in at_path.into_iter().chain([&renamed]) {
+            if !ids.is_empty() {
+                held.extend(ids);
+                items.insert(i);
+            }
         }
     }
     loop {

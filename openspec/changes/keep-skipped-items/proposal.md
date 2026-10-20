@@ -26,7 +26,7 @@ Two related cases behave differently today, and neither is right:
 
   This applies to every skip reason: symbolic links, sockets, devices and FIFOs, a name that fails the naming rules, an item that cannot be inspected, and a file whose contents cannot be read.
 - **A skipped folder holds everything synced below it,** since nothing below it is read.
-- **A synced item renamed to a forbidden name is held too.** It is recognized by its inode, as a rename is, rather than looking like a deletion of the old name.
+- **A synced item renamed to a forbidden name is held too.** It is recognized as a rename is (the same inode, unchanged), rather than looking like a deletion of the old name.
 - **A subfolder that cannot be listed is skipped, not fatal.** It is reported, and everything synced below it is held, while the rest of the folder syncs. The sync folder itself that cannot be read is still refused, as now.
 - **The report says when a held item's synced version stays on the server,** so the user knows why it neither syncs nor disappears.
 - Busy files, which change while they are read, keep their current behaviour.
@@ -46,7 +46,7 @@ None.
 
 - `crates/klenba-client/src/sync/scan.rs`:
   - a subfolder that cannot be listed becomes a skipped item;
-  - skipped items carry the inode where the scan has one.
+  - skipped items carry their fingerprint where the scan has one.
 - `crates/klenba-client/src/sync/plan.rs`: a held set, standing at its synced state locally and remotely, and recording nothing, built from the existing busy and unreadable mechanisms.
 - `crates/klenba-client/src/sync/run.rs`: passes the skipped items to the planner. Today only their report lines reach the planner.
 - `crates/klenba-client/src/sync/skipped.rs`: the report line for a held item.

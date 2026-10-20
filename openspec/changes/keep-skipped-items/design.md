@@ -27,10 +27,10 @@ How a cycle reads the folder today (`run.rs` `scan_and_read`, `scan.rs`, `plan.r
 
 ### D1. The scan gives the planner its skipped items, with what identifies them
 
-`Skipped` gains the item's path components when they are valid names (`Option<Vec<String>>`, `None` for a name that is not valid Unicode). It also gains the item's inode where `symlink_metadata` succeeded.
+`Skipped` gains the item's path components when they are valid names (`Option<Vec<String>>`, `None` for a name that is not valid Unicode). It also gains the item's fingerprint (inode, size, modification time) where `symlink_metadata` succeeded.
 
-- The invalid-name check moves after `symlink_metadata`, so a name that fails the naming rules still records its inode.
-- A subfolder that `read_dir` cannot list becomes `Skipped { reason: Unreadable(..) }`, with its path and inode. Its folder item is *not* pushed to `items`, since nothing below it is known.
+- The invalid-name check moves after `symlink_metadata`, so a name that fails the naming rules still records its fingerprint.
+- A subfolder that `read_dir` cannot list becomes `Skipped { reason: Unreadable(..) }`, with its path and fingerprint. Its folder item is *not* pushed to `items`, since nothing below it is known.
 - The sync folder's own `read_dir` failure stays an error (sync-safety, *Missing folders are never synced*).
 
 *Alternative:* match skipped items by their report text. Rejected: the text is lossy for invalid Unicode, and carries no inode.
@@ -40,7 +40,7 @@ How a cycle reads the folder today (`run.rs` `scan_and_read`, `scan.rs`, `plan.r
 `plan::held(skipped, synced) -> HashSet<EntryId>`, a pure function:
 
 1. Hold each synced entry whose synced path equals a skipped item's path, compared in normalized form as `match_local` does.
-2. Also hold each synced entry whose inode equals a skipped item's inode, *if* no scanned item claimed that entry. This catches a rename to a forbidden name. A symbolic link or FIFO put in place of a file has its own inode, so it is caught by its path instead.
+2. Also hold a synced entry that a skipped *name* was, renamed to a name that fails the rules: the same inode, and for a file the same size and modification time, the evidence `match_local` takes for an unchanged file moved. Only if no scanned item claimed that entry. A symbolic link or special file is never matched this way: renaming never turns a file into a link, and a link can reuse the inode of a file just deleted (seen in CI, run 816). A link put in place of a synced file is caught by its path instead.
 3. Close the set downwards: hold every synced entry below a held folder.
 
 Entries the scan found, but whose contents `read_content` could not read, join the held set too. `scan_and_read` reports them separately from busy files. Today both arrive as `content: None` and look the same.
@@ -73,7 +73,7 @@ With both sides equal to the base, the merge plans no step for a held entry. So 
 - **An item held forever.** A file replaced for good by a link keeps its old version on the server, and other computers keep it. → Intended: the report says so on every run, and deleting it on another computer, or here once the link is gone, clears it.
 - **An ancestor stood at synced, left behind by a deletion elsewhere.** The folder is shown as still there to this computer's plan until the held item clears. → Stays within this computer: its row is unchanged and nothing is committed.
 - **Tests run as root in CI.** Root reads `0400` files and lists `0000` folders, so permission-based tests cannot fail there. → They detect it (the file turns out readable) and return early, saying so. Symbolic links, FIFOs and forbidden names cover the same planner paths, and they run everywhere.
-- **The inode match in D2 step 2 mistakes an item.** A new file with a forbidden name could reuse a deleted synced file's inode. → It only holds the entry, which a later run releases. No data is lost either way.
+- **A skipped name mistaken for a renamed entry.** A new file with a forbidden name would need a deleted synced file's inode, size and modification time to the nanosecond. → It would only hold the entry, which a later run releases. No data is lost either way.
 
 ## Migration Plan
 

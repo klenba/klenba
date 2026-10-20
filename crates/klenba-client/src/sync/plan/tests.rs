@@ -1859,18 +1859,37 @@ fn random_histories_converge_without_losing_versions() {
 
 // ---- Held entries ---------------------------------------------------------------------------
 
-/// What the scan skipped at `path`, with `inode` if it could look at it.
-fn skipped_at(path: &str, inode: Option<u64>) -> Skipped {
+/// What the scan skipped at `path`, for `reason`, as it found it.
+fn skipped(path: &str, fingerprint: Option<Fingerprint>, reason: SkipReason) -> Skipped {
     Skipped {
         path: path.into(),
         components: Some(path.split('/').map(str::to_owned).collect()),
-        inode,
-        reason: crate::sync::scan::SkipReason::Symlink,
+        fingerprint,
+        reason,
     }
 }
 
-fn inode_of(w: &World, i: EntryId) -> u64 {
-    w.synced[&i].fingerprint.unwrap().inode
+/// A symbolic link the scan skipped at `path`.
+fn link_at(path: &str) -> Skipped {
+    let link = Fingerprint {
+        size: 0,
+        mtime_ns: 5,
+        inode: 999,
+    };
+    skipped(path, Some(link), SkipReason::Symlink)
+}
+
+/// An item the scan skipped at `path` for its name, found with `fingerprint`.
+fn named(path: &str, fingerprint: Option<Fingerprint>) -> Skipped {
+    skipped(
+        path,
+        fingerprint,
+        SkipReason::InvalidName("no colons".into()),
+    )
+}
+
+fn fingerprint_of(w: &World, i: EntryId) -> Fingerprint {
+    w.synced[&i].fingerprint.unwrap()
 }
 
 fn set(ids: &[EntryId]) -> HashSet<EntryId> {
@@ -1884,10 +1903,7 @@ fn a_skipped_item_holds_the_synced_entry_at_its_path() {
         .file(id(2), id(1), "a.txt", 1)
         .file(id(3), ROOT, "b.txt", 2);
     w.local.remove(&id(3));
-    let skipped = [
-        skipped_at("new-link", Some(998)),
-        skipped_at("b.txt", Some(999)),
-    ];
+    let skipped = [link_at("new-link"), link_at("b.txt")];
     let found = held(&skipped, &[], &w.synced, &w.local);
     assert_eq!(found.entries, set(&[id(3)]));
     assert_eq!(found.items, HashSet::from([1]), "only b.txt holds an entry");
@@ -1895,7 +1911,7 @@ fn a_skipped_item_holds_the_synced_entry_at_its_path() {
     let mut w = World::default();
     w.file(id(4), ROOT, "caf\u{e9}.txt", 1);
     w.local.remove(&id(4));
-    let skipped = [skipped_at("cafe\u{301}.txt", None)];
+    let skipped = [link_at("cafe\u{301}.txt")];
     assert_eq!(
         held(&skipped, &[], &w.synced, &w.local).entries,
         set(&[id(4)])
@@ -1903,24 +1919,56 @@ fn a_skipped_item_holds_the_synced_entry_at_its_path() {
 }
 
 #[test]
-fn a_synced_file_renamed_to_a_forbidden_name_is_held_by_its_inode() {
+fn a_synced_item_renamed_to_a_forbidden_name_is_held_as_found_unchanged() {
+    let mut w = World::default();
+    w.file(id(1), ROOT, "notes.txt", 1).dir(id(2), ROOT, "docs");
+    w.local.remove(&id(1));
+    w.local.remove(&id(2));
+    let notes = fingerprint_of(&w, id(1));
+    let skipped = [
+        named("notes:v2.txt", Some(notes)),
+        // A folder's own time changes as its contents do: its inode is enough.
+        named(
+            "docs?",
+            Some(Fingerprint {
+                mtime_ns: 99,
+                ..fingerprint_of(&w, id(2))
+            }),
+        ),
+    ];
+    assert_eq!(
+        held(&skipped, &[], &w.synced, &w.local).entries,
+        set(&[id(1), id(2)])
+    );
+    // Its inode alone, as a new file reusing it would have, holds nothing.
+    let edited = Fingerprint {
+        mtime_ns: notes.mtime_ns + 1,
+        ..notes
+    };
+    let skipped = [named("notes:v2.txt", Some(edited))];
+    assert!(held(&skipped, &[], &w.synced, &w.local).entries.is_empty());
+}
+
+#[test]
+fn a_link_with_a_deleted_entrys_inode_holds_nothing() {
     let mut w = World::default();
     w.file(id(1), ROOT, "notes.txt", 1);
     w.local.remove(&id(1));
-    let skipped = [skipped_at("notes:v2.txt", Some(inode_of(&w, id(1))))];
-    assert_eq!(
-        held(&skipped, &[], &w.synced, &w.local).entries,
-        set(&[id(1)])
+    let reused = skipped(
+        "new-link",
+        Some(fingerprint_of(&w, id(1))),
+        SkipReason::Symlink,
     );
+    assert!(held(&[reused], &[], &w.synced, &w.local).entries.is_empty());
 }
 
 #[test]
 fn an_entry_found_elsewhere_on_disk_is_not_held() {
-    // Moved, then a link put at its old path, with the inode the entry was recorded with.
+    // Moved, then a link put at its old path.
     let mut w = World::default();
     w.file(id(1), ROOT, "notes.txt", 1);
     w.rename(true, id(1), ROOT, "moved.txt");
-    let skipped = [skipped_at("notes.txt", Some(inode_of(&w, id(1))))];
+    let skipped = [link_at("notes.txt")];
     assert!(held(&skipped, &[], &w.synced, &w.local).entries.is_empty());
 }
 
@@ -1934,7 +1982,7 @@ fn everything_below_a_held_folder_is_held_but_what_moved_out() {
         .file(id(5), id(1), "out.txt", 3);
     w.delete(true, id(1));
     w.put(true, node(id(5), ROOT, "out.txt", Some(content(3))));
-    let skipped = [skipped_at("Projects", Some(999))];
+    let skipped = [link_at("Projects")];
     assert_eq!(
         held(&skipped, &[], &w.synced, &w.local).entries,
         set(&[id(1), id(2), id(3), id(4)])

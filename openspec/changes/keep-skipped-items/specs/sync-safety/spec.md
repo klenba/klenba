@@ -6,7 +6,7 @@ A skipped item (sync-folder, *What is skipped*) at the path of an entry last syn
 - the server's changes to it, and its deletion by another computer, SHALL NOT be applied to it on this computer;
 - once it is no longer skipped, the next run SHALL merge it as if it had been unchanged here since the last sync.
 
-A synced item renamed to a name that fails the naming rules SHALL be held the same way at its old name, recognized by its inode, and SHALL NOT sync as a deletion. A held item SHALL count toward no deletion, so it never triggers the mass-deletion confirmation. The report SHALL say, for each held item, that the server keeps its last synced version. Busy files are not held. They keep *Busy files wait*.
+A synced item renamed to a name that fails the naming rules SHALL be held the same way at its old name, recognized as an unchanged rename is (the same inode, and for a file the same size and modification time), and SHALL NOT sync as a deletion. A held item SHALL count toward no deletion, so it never triggers the mass-deletion confirmation. The report SHALL say, for each held item, that the server keeps its last synced version. Busy files are not held. They keep *Busy files wait*.
 
 #### Scenario: A synced file replaced by a symbolic link
 - **WHEN** a synced file `notes.txt` is replaced by a symbolic link and the computer syncs
