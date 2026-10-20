@@ -73,13 +73,15 @@ Blocked by: 4
   - CI's caches saved before the tests run. The runner deletes an entry unused for 7 days, and every cold run on the home runner passed its 20-minute limit before reaching the save at the end.
 
   The macOS lock test also retries taking the lock now, not only checking it.
-- [ ] 5.2 (Owner) Release with a version tag. After the next hourly check:
+- [x] 5.2 (Owner) Release with a version tag. After the next hourly check:
   - PostHog shows `backed up as …` and no `blockConcurrencyWhile` error;
   - `klenba admin restore-backup` lists the new backup and its size;
   - `--check` on it reports what it holds;
   - the backup's CPU time, from its trace, is recorded here, and is under half of 30 seconds when taken by `klenba admin backup`. Otherwise raise `limits.cpu_ms` in `wrangler.toml`.
 
   2026-10-20: v0.1.4 (e3cae66) deployed at about 00:29 UTC. The 01:00 check logged `backed up as 20261020T010017Z (172885502 bytes)` at 01:02:29, after reading the owner's namespace in pages of 2,000 revisions up to seq 242,904. PostHog shows no `blockConcurrencyWhile` error and no failed backup after the deploy; the last were at 00:00:48, from 0.1.3. Still to do: the listing, `--check`, and the CPU time.
+
+  Done later on 2026-10-20, on 0.1.5: `klenba admin restore-backup` lists `20261020T010017Z  taken 2026-10-20 11:30  164.9 MiB` (172,885,502 bytes), and `--check` reports 1 user, 1 invite, 2 devices and 1 namespace at sequence 242904, 19.6 GiB, 242736 entries, 242904 revisions and 125197 chunks, with an import refused because the Worker already holds accounts. The trace's `scheduled` span (trace 5B0ADB6555845EDB6D53EE7021762077) records `cpu_time_ms` 4741 over a wall time of 131 s. `klenba admin backup` runs the same `backup::take`, so its CPU is about 4.7 s, under half of 30 s: `limits.cpu_ms` stays at its default.
 - [ ] 5.3 (Owner, optional) A restore drill at full scale:
   1. Deploy `cloudtest`.
   2. Copy the new backup into `klenba-test` under `backups/`.
