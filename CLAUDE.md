@@ -79,6 +79,7 @@ Change the doc with the code.
 
 - Commits are plain prose, with no co-author or AI attribution lines.
 - The workspace has 500+ native tests; run the affected crate's tests before the whole suite.
+- Before every push that changes code, run all of CI's checks above locally (format, clippy, `cargo test --workspace`, both wasm32 checks), plus `cargo test -p klenba-worker -- --ignored` when the Worker changed. Push only when every one passes. CI confirms; it is not where tests are first run. A push that changes only docs or `openspec/` needs the doc tests that cover it.
 
 ## Agent skills
 
