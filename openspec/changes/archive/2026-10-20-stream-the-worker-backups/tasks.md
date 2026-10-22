@@ -82,9 +82,18 @@ Blocked by: 4
   2026-10-20: v0.1.4 (e3cae66) deployed at about 00:29 UTC. The 01:00 check logged `backed up as 20261020T010017Z (172885502 bytes)` at 01:02:29, after reading the owner's namespace in pages of 2,000 revisions up to seq 242,904. PostHog shows no `blockConcurrencyWhile` error and no failed backup after the deploy; the last were at 00:00:48, from 0.1.3. Still to do: the listing, `--check`, and the CPU time.
 
   Done later on 2026-10-20, on 0.1.5: `klenba admin restore-backup` lists `20261020T010017Z  taken 2026-10-20 11:30  164.9 MiB` (172,885,502 bytes), and `--check` reports 1 user, 1 invite, 2 devices and 1 namespace at sequence 242904, 19.6 GiB, 242736 entries, 242904 revisions and 125197 chunks, with an import refused because the Worker already holds accounts. The trace's `scheduled` span (trace 5B0ADB6555845EDB6D53EE7021762077) records `cpu_time_ms` 4741 over a wall time of 131 s. `klenba admin backup` runs the same `backup::take`, so its CPU is about 4.7 s, under half of 30 s: `limits.cpu_ms` stays at its default.
-- [ ] 5.3 (Owner, optional) A restore drill at full scale:
+- [x] 5.3 (Owner, optional) A restore drill at full scale:
   1. Deploy `cloudtest`.
   2. Copy the new backup into `klenba-test` under `backups/`.
   3. Run `klenba admin restore-backup <name> --server <cloudtest>`.
   4. Record that its report agrees with the backup's.
   5. Delete `cloudtest`.
+
+  Done 2026-10-23, after the change was archived:
+  - `20261020T010017Z` was copied into a new `klenba-test` with `wrangler r2 object get`/`put --remote`, and `cmp` found it byte for byte the same.
+  - `cloudtest` was deployed at c6d3cd1 (the same Worker code as 54319fd) on `klenba-cloudtest.wellstocked.workers.dev`, with no route; `api.klenba.app` kept answering as 54319fd.
+  - With a throwaway admin token and the real backup key set, `--check` reported the same counts as on the live Worker, and that the server was empty.
+  - The restore took about 50 s. It reported 1 user, 1 invite and 2 devices, and the namespace's sequence value 242904, 19.6 GiB, 242736 entries, 242904 revisions and 125197 chunks, each "as in the backup".
+  - Then the Worker was deleted, and `klenba-test` emptied (the backup, and one the 09:30 hourly check took of the empty server) and deleted, along with the local copy.
+
+  `wrangler` 4.145.0 has no `r2 object list`, so the bucket was emptied in the dashboard.
