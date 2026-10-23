@@ -56,7 +56,8 @@
 
 ## 4. Integration
 
-- [ ] 4.1 Run CI's checks locally (the pre-push hook), push, and verify that every CI job passes on the pushed commit.
+- [x] 4.1 Run CI's checks locally (the pre-push hook), push, and verify that every CI job passes on the pushed commit.
+  - Run 830 on cc6841a passed every job. On macOS, the program tests and the four `daemon_run.rs` update tests all ran and passed, after a rerun: the first attempt failed before any test, when the Mac runner's DNS lookup timed out for 13 minutes. It took three fixes to get there: the advisory update (run 827), moving the stand-in aside rather than deleting it (run 828), and 60 s for the update-during-a-sync test (run 829).
 - [ ] 4.2 (Owner) Release a version with this change. Then, on this computer:
   1. `sudo pacman -Syu`, then `klenba start`. This is the last time, because the 0.1.5 daemon cannot switch by itself.
   2. With the **next** release after it, `sudo pacman -Syu` only, without `klenba start`.
