@@ -103,7 +103,9 @@ async fn a_program_that_does_not_run_is_reported_once() {
 async fn a_missing_program_is_not_a_change() {
     let bin = Bin::new();
     let mut program = bin.program();
-    std::fs::remove_file(bin.path()).unwrap();
+    // Moved aside rather than deleted: a running program keeps its inode in use, so a new
+    // file never gets it, as one might after a deletion on some file systems.
+    std::fs::rename(bin.path(), bin.dir.path().join("klenba.old")).unwrap();
     assert_eq!(program.check().await, Checked::Unchanged);
     bin.install(&format!("echo '{NEWER}'"), 0o755);
     assert_eq!(program.check().await, Checked::Updated(NEWER.into()));
