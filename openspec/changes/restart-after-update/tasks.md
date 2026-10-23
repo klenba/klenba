@@ -65,3 +65,5 @@
   4. `journalctl --user -u klenba -n 20` should show `klenba was updated to klenba <new version> (<commit>); switching to it`.
 
   Paste both outputs.
+
+  Step 1 done 2026-10-23: 0.1.6 (5a68e3b) released, `sudo pacman -Syu` then `klenba start` at 23:07. The unit runs `/usr/bin/klenba daemon`, the path pacman replaces. `klenba status` shows the background sync idle, with no line about a different klenba. Steps 2 to 4 wait for 0.1.7.
