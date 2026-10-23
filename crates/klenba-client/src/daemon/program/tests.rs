@@ -39,8 +39,10 @@ impl Bin {
         std::fs::read_to_string(self.dir.path().join("runs")).map_or(0, |r| r.lines().count())
     }
 
+    /// With the daemon's own timeout. Half a second was too short on CI's Mac, where a
+    /// stand-in took longer than that to answer `--version` (run 834).
     fn program(&self) -> Program {
-        Program::with(self.path(), OURS.into(), Duration::from_millis(500))
+        Program::with(self.path(), OURS.into(), TIMEOUT)
     }
 }
 
