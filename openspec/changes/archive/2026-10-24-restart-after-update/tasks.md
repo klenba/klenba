@@ -58,7 +58,7 @@
 
 - [x] 4.1 Run CI's checks locally (the pre-push hook), push, and verify that every CI job passes on the pushed commit.
   - Run 830 on cc6841a passed every job. On macOS, the program tests and the four `daemon_run.rs` update tests all ran and passed, after a rerun: the first attempt failed before any test, when the Mac runner's DNS lookup timed out for 13 minutes. It took three fixes to get there: the advisory update (run 827), moving the stand-in aside rather than deleting it (run 828), and 60 s for the update-during-a-sync test (run 829).
-- [ ] 4.2 (Owner) Release a version with this change. Then, on this computer:
+- [x] 4.2 (Owner) Release a version with this change. Then, on this computer:
   1. `sudo pacman -Syu`, then `klenba start`. This is the last time, because the 0.1.5 daemon cannot switch by itself.
   2. With the **next** release after it, `sudo pacman -Syu` only, without `klenba start`.
   3. Within 10 seconds, `klenba status` should show no line saying the background sync runs a different klenba.
@@ -67,3 +67,5 @@
   Paste both outputs.
 
   Step 1 done 2026-10-23: 0.1.6 (5a68e3b) released, `sudo pacman -Syu` then `klenba start` at 23:07. The unit runs `/usr/bin/klenba daemon`, the path pacman replaces. `klenba status` shows the background sync idle, with no line about a different klenba. Steps 2 to 4 wait for 0.1.7.
+
+  Steps 2 to 4 done 2026-10-24: 0.1.7 (f25401e), a release with no other change, installed with `sudo pacman -Syu` only. At 00:00:55 the daemon logged `klenba was updated to klenba 0.1.7 (f25401e); switching to it`, then `klenba daemon started`, from the same process (PID 1579396, started 23:07:47, `NRestarts=0`). `klenba status` showed `this klenba f25401e, server f25401e`, with no line about a different klenba, and the sync was idle within a minute.

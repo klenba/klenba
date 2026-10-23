@@ -44,6 +44,7 @@
 - [x] 4.1 Run CI's checks locally (the pre-push hook), push, and verify that every CI job passes on the pushed commit, macOS included.
 
   Done 2026-10-23. Run 835 on 4bc6b0a passed every job that runs without a tag. It took three more commits after 956d287: `ctutils` 0.4.5 for RUSTSEC-2026-0385, published today, which failed `check` in runs 831–833 (67bbbe8); the program tests' timeout raised to the daemon's 5 s, after a flake on the Mac in run 834 (2b6222d); and cargo-deny added to the pre-push hook (4bc6b0a). `image` failed once, on a new runner without the Docker socket, and passed when re-run once that runner was fixed. On macOS, the five new tests ran and passed.
-- [ ] 4.2 (Owner) Release 0.1.6, which carries this change and restart-after-update. Then follow restart-after-update's task 4.2.
+- [x] 4.2 (Owner) Release 0.1.6, which carries this change and restart-after-update. Then follow restart-after-update's task 4.2.
 
   Released 2026-10-23 as v0.1.6 (5a68e3b): run 837 passed every job, and the live Worker reports 5a68e3b. Installed here, with `klenba start` run once. What is left is restart-after-update's 4.2, steps 2 to 4, at 0.1.7.
+  Those were done 2026-10-24 at 0.1.7 (see restart-after-update's task 4.2).
