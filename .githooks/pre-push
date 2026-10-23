@@ -4,10 +4,11 @@
 #
 #   git config core.hooksPath .githooks
 #
+# - Anything changed: the supply chain (cargo-deny, the version CI runs).
 # - Code changed: format, clippy, the workspace's tests, and both wasm32 checks.
 # - The Worker, or a crate it is built from, changed: its Miniflare tests too.
 # - Only docs changed: the workspace's tests, which check the docs.
-# - Only OpenSpec or other Markdown changed: nothing.
+# - Only OpenSpec or other Markdown changed: nothing more.
 # - Only tags, or deletions: nothing.
 #
 # The checks run on the working tree, so it must be what is pushed: HEAD, with no
@@ -45,6 +46,15 @@ run() {
     echo "pre-push: $*" >&2
     "$@"
 }
+
+# CI checks the supply chain on every push, whatever it changes: an advisory published
+# since the last push fails it with no change here.
+deny=$(sed -n 's/^ *CARGO_DENY_VERSION: "\(.*\)"$/\1/p' .forgejo/workflows/ci.yml)
+if [ "$(cargo deny --version 2>/dev/null)" != "cargo-deny $deny" ]; then
+    echo "pre-push: needs cargo-deny $deny, the version CI runs: cargo install --locked cargo-deny@$deny" >&2
+    exit 1
+fi
+run cargo deny check
 
 code=$(printf '%s\n' "$changed" | grep -Ev '^(docs/|openspec/)|\.md$' || true)
 if [ -z "$code" ]; then
