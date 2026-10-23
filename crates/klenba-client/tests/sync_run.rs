@@ -626,6 +626,7 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
         slots: klenba_client::sync::transfer::slots(),
         stop_after: None,
         actions: 0,
+        after_action: None,
         meter: std::sync::Arc::new(klenba_client::sync::meter::Meter::off()),
     };
     let applied = applier.apply(&stale).await.unwrap();
@@ -633,6 +634,7 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
         applied.raced, 1,
         "the server refuses the update made from a stale view"
     );
+    drop(applier);
     state.close().await;
 
     let report = b.synced().await;
@@ -644,30 +646,39 @@ async fn a_change_racing_a_commit_is_merged_by_the_same_rules() {
     assert_eq!(a.tree(), b.tree());
 }
 
-/// A file that changes between being read and being uploaded, keeping its size: the
-/// chunk read back no longer has the planned ID, so nothing of it is committed, and the
-/// next sync sends what it holds now.
-#[tokio::test]
-async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
+/// Syncs `c` one step at a time, as `klenba sync` does: pulls, scans, reads what changed,
+/// and plans. Then runs `between`, and applies the plan, so that a test can change the
+/// folder at that point.
+async fn sync_by_hand(c: &Computer, between: impl FnOnce()) -> klenba_client::sync::apply::Applied {
+    sync_by_hand_with(c, between, None).await
+}
+
+/// As `sync_by_hand`, with `after_action` called after each of the run's actions.
+async fn sync_by_hand_with<'c>(
+    c: &'c Computer,
+    between: impl FnOnce(),
+    after_action: Option<Box<dyn FnMut(usize) + Send + Sync + 'c>>,
+) -> klenba_client::sync::apply::Applied {
     use klenba_client::sync::apply::Applier;
     use klenba_client::sync::plan::{PlanInput, match_local, plan};
+    use klenba_client::sync::pull::pull;
     use klenba_client::sync::scan::{disk_path, read_content, scan};
     use klenba_client::sync::state::{State, state_path};
     use klenba_core::EntryId;
 
-    let (_server, a, b) = two_computers().await;
-    a.synced().await;
-    a.write("notes.txt", "first version");
-
-    let (session, keys) = a.namespace_keys().await;
+    let (session, keys) = c.namespace_keys().await;
     let keys = std::sync::Arc::new(keys);
-    let state = State::open(&state_path(&a.paths)).await.unwrap();
+    let namespace = session.config.namespace_id;
+    let state = State::open(&state_path(&c.paths)).await.unwrap();
+    pull(&session.client, namespace, &keys, &state)
+        .await
+        .unwrap();
     let synced = state.synced().await.unwrap();
     let remote = state.remote().await.unwrap();
-    let found = scan(&a.folder).unwrap();
+    let found = scan(&c.folder).unwrap();
     let mut matched = match_local(&found.items, &synced, &mut EntryId::random);
     for (id, path) in &matched.needs_content {
-        let (content, fingerprint) = read_content(&disk_path(&a.folder, path), &keys)
+        let (content, fingerprint) = read_content(&disk_path(&c.folder, path), &keys)
             .unwrap()
             .unwrap();
         let view = matched.local.get_mut(id).unwrap();
@@ -686,21 +697,36 @@ async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
         &mut EntryId::random,
     )
     .unwrap();
-    // Same length, other bytes.
-    a.write("notes.txt", "other version");
+    between();
     let mut applier = Applier {
-        root: &a.folder,
+        root: &c.folder,
         client: &session.client,
-        namespace: session.config.namespace_id,
+        namespace,
         keys: &keys,
         state: &state,
         synced,
         slots: klenba_client::sync::transfer::slots(),
         stop_after: None,
         actions: 0,
+        after_action,
         meter: std::sync::Arc::new(klenba_client::sync::meter::Meter::off()),
     };
     let applied = applier.apply(&planned).await.unwrap();
+    drop(applier);
+    state.close().await;
+    applied
+}
+
+/// A file that changes between being read and being uploaded, keeping its size: the
+/// chunk read back no longer has the planned ID, so nothing of it is committed, and the
+/// next sync sends what it holds now.
+#[tokio::test]
+async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
+    let (_server, a, b) = two_computers().await;
+    a.synced().await;
+    a.write("notes.txt", "first version");
+    // Same length, other bytes.
+    let applied = sync_by_hand(&a, || a.write("notes.txt", "other version")).await;
     assert_eq!(applied.uploaded, 0);
     assert!(
         applied
@@ -710,11 +736,97 @@ async fn a_file_changed_before_its_upload_waits_for_the_next_sync() {
         "{:?}",
         applied.skipped
     );
-    state.close().await;
 
     a.synced().await;
     b.synced().await;
     assert_eq!(b.read("notes.txt"), "other version");
+}
+
+/// A new file found while still empty, as a program creates it, and written just after:
+/// the empty file may go up, and the text with the next sync.
+#[tokio::test]
+async fn a_file_written_just_after_it_was_found_is_synced_next_time() {
+    let (_server, a, b) = two_computers().await;
+    a.synced().await;
+    a.write("new.txt", "");
+    sync_by_hand(&a, || a.write("new.txt", "written after the scan")).await;
+
+    a.synced().await;
+    b.synced().await;
+    assert_eq!(b.read("new.txt"), "written after the scan");
+}
+
+/// A synced file edited after the scan found it unchanged: the run has nothing to do for
+/// it, and the next one uploads the edit.
+#[tokio::test]
+async fn a_file_edited_after_the_scan_is_synced_next_time() {
+    let (_server, a, b) = two_computers().await;
+    a.write("notes.txt", "first version");
+    a.synced().await;
+    b.synced().await;
+    sync_by_hand(&a, || a.write("notes.txt", "edited after the scan")).await;
+
+    a.synced().await;
+    b.synced().await;
+    assert_eq!(b.read("notes.txt"), "edited after the scan");
+}
+
+/// A new file whose content the server already has, edited before its commit: the upload
+/// has no chunk to read from it, and the next sync uploads the edit.
+#[tokio::test]
+async fn a_copy_edited_before_its_commit_is_synced_next_time() {
+    let (_server, a, b) = two_computers().await;
+    a.write("notes.txt", "the same text");
+    a.synced().await;
+    a.write("copy.txt", "the same text");
+    sync_by_hand(&a, || a.write("copy.txt", "the copy, edited")).await;
+
+    a.synced().await;
+    b.synced().await;
+    assert_eq!(b.read("copy.txt"), "the copy, edited");
+}
+
+/// A new file edited right after its commit, before the run records it: the next sync
+/// uploads the edit.
+#[tokio::test]
+async fn a_file_edited_after_its_upload_is_synced_next_time() {
+    let (_server, a, b) = two_computers().await;
+    a.synced().await;
+    a.write("up.txt", "uploaded first");
+    // The commit is the run's only action.
+    let edit = Box::new(|n: usize| {
+        if n == 1 {
+            a.write("up.txt", "edited after the upload");
+        }
+    });
+    let applied = sync_by_hand_with(&a, || {}, Some(edit)).await;
+    assert_eq!(applied.uploaded, 1);
+
+    a.synced().await;
+    b.synced().await;
+    assert_eq!(b.read("up.txt"), "edited after the upload");
+}
+
+/// A file edited right after a sync downloads it, before the run records it: the edit is
+/// not taken for the downloaded content, and the next sync uploads it.
+#[tokio::test]
+async fn a_file_edited_just_after_its_download_is_synced_next_time() {
+    let (_server, a, b) = two_computers().await;
+    b.synced().await;
+    a.write("down.txt", "from the laptop");
+    a.synced().await;
+    // The download's rename is the run's only action.
+    let edit = Box::new(|n: usize| {
+        if n == 1 {
+            b.write("down.txt", "edited just after the download");
+        }
+    });
+    let applied = sync_by_hand_with(&b, || {}, Some(edit)).await;
+    assert_eq!(applied.downloaded, 1);
+
+    b.synced().await;
+    a.synced().await;
+    assert_eq!(a.read("down.txt"), "edited just after the download");
 }
 
 #[tokio::test]

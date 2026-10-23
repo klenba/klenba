@@ -317,6 +317,7 @@ async fn run(
             slots: super::transfer::slots(),
             stop_after: None,
             actions: 0,
+            after_action: None,
             meter: meter.clone(),
         };
         let stuck = applier.recover().await?;
@@ -408,6 +409,7 @@ async fn run(
             slots: super::transfer::slots(),
             stop_after: options.stop_after,
             actions: 0,
+            after_action: None,
             meter: meter.clone(),
         };
         let applied = applier.apply(&plan).await?;

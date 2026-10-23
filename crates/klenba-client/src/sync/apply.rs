@@ -23,7 +23,7 @@ use tokio::sync::Semaphore;
 use tokio::task::{JoinError, JoinSet};
 
 use super::meter::Meter;
-use super::model::{Content, Fingerprint, SyncedTree};
+use super::model::{Content, Fingerprint, Node, SyncedTree};
 use super::plan::{
     DiskStep, Plan, Progress, Record, Recovered, STASH_PREFIX, ServerStep, StashDisk, StepKind,
     recover_stashes, recovery_records, stash_slot,
@@ -114,14 +114,21 @@ pub struct Applier<'a> {
     /// For tests: stop right after this many actions took effect, before recording the last.
     pub stop_after: Option<usize>,
     pub actions: usize,
+    /// For tests: called with each action's number right after it took effect, before it
+    /// is recorded, as `stop_after` would stop there.
+    pub after_action: Option<Box<dyn FnMut(usize) + Send + Sync + 'a>>,
     /// What a person at a terminal sees of the run's progress.
     pub meter: Arc<Meter>,
 }
 
 impl Applier<'_> {
-    /// Counts an action that just took effect, and stops the run there if asked to.
+    /// Counts an action that just took effect, tells the test hook, and stops the run there
+    /// if asked to.
     fn tick(&mut self) -> Result<()> {
         self.actions += 1;
+        if let Some(after) = self.after_action.as_mut() {
+            after(self.actions);
+        }
         if self.stop_after == Some(self.actions) {
             return Err(Error::new(
                 ErrorKind::Aborted,
@@ -149,11 +156,28 @@ impl Applier<'_> {
         remember(&mut self.synced, records);
     }
 
-    /// Records progress for `id` as the disk shows it now.
+    /// The fingerprint to record for `id`, whose item is `node` at `at`. A file's is the one
+    /// it was read or written as, so that an edit since is a change to the next run; a
+    /// folder's, which only finds it by its inode, is the disk's now.
+    fn recorded(
+        &self,
+        progress: &Progress<'_>,
+        id: EntryId,
+        node: &Node,
+        at: &Path,
+    ) -> Option<Fingerprint> {
+        if node.is_dir() {
+            stat(at)
+        } else {
+            progress.fingerprint(id)
+        }
+    }
+
+    /// Records progress for `id`, with its item at its place in the folder.
     async fn record(&mut self, progress: &Progress<'_>, id: EntryId) -> Result<()> {
         let fingerprint = progress
             .on_disk(id)
-            .and_then(|(_, path)| stat(&self.abs(&path)));
+            .and_then(|(node, path)| self.recorded(progress, id, &node, &self.abs(&path)));
         let records = progress.record(id, &self.synced, fingerprint);
         self.write(records).await
     }
@@ -294,7 +318,9 @@ impl Applier<'_> {
                 }
                 // Recorded ahead of the rename, which keeps the inode.
                 progress.disk_done(step);
-                let fingerprint = stat(&at);
+                let fingerprint = progress
+                    .on_disk(*id)
+                    .and_then(|(node, _)| self.recorded(progress, *id, &node, &at));
                 let records = progress.record(*id, &self.synced, fingerprint);
                 self.write(records).await?;
                 match move_no_replace(&at, &dest) {
@@ -332,13 +358,14 @@ impl Applier<'_> {
                     }
                     Some(_) => {
                         let tmp = ahead.take(index).await?;
-                        self.about_to_place(progress, *id, &tmp).await?;
+                        let placed = self.about_to_place(progress, *id, &tmp).await?;
                         if let Err(e) = move_no_replace(&tmp, &dest) {
                             let _ = fs::remove_file(&tmp);
                             out.skipped
                                 .push(NotSynced::new(shown(to), format!("not downloaded ({e})")));
                             return Ok(());
                         }
+                        progress.placed(*id, placed);
                         out.downloaded += 1;
                         self.meter.downloaded();
                     }
@@ -361,7 +388,7 @@ impl Applier<'_> {
                     return Ok(());
                 }
                 let tmp = ahead.take(index).await?;
-                self.about_to_place(progress, *id, &tmp).await?;
+                let placed = self.about_to_place(progress, *id, &tmp).await?;
                 if stat(&dest) != Some(*scanned) {
                     let _ = fs::remove_file(&tmp);
                     out.skipped.push(NotSynced::new(
@@ -371,6 +398,7 @@ impl Applier<'_> {
                     return Ok(());
                 }
                 fs::rename(&tmp, &dest).map_err(|e| io_error(&dest, e))?;
+                progress.placed(*id, placed);
                 self.tick()?;
                 out.downloaded += 1;
                 self.meter.downloaded();
@@ -404,18 +432,18 @@ impl Applier<'_> {
         Ok(())
     }
 
-    /// Records the inode a create or download is about to put in place.
+    /// Records the inode a create or download is about to put in place. Returns the
+    /// fingerprint of the file at `tmp`, which the rename keeps.
     async fn about_to_place(
         &mut self,
         progress: &Progress<'_>,
         id: EntryId,
         tmp: &Path,
-    ) -> Result<()> {
-        let inode = fs::symlink_metadata(tmp)
-            .map_err(|e| io_error(tmp, e))?
-            .ino();
-        let hint = progress.about_to_place(id, &self.synced, inode);
-        self.write(hint.into_iter().collect()).await
+    ) -> Result<Fingerprint> {
+        let placed = fingerprint(&fs::symlink_metadata(tmp).map_err(|e| io_error(tmp, e))?);
+        let hint = progress.about_to_place(id, &self.synced, placed.inode);
+        self.write(hint.into_iter().collect()).await?;
+        Ok(placed)
     }
 
     /// The server steps, in batches, each preceded by the chunks its content needs.

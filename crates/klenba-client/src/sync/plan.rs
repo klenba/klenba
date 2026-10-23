@@ -1200,6 +1200,10 @@ pub enum Record {
 pub struct Progress<'a> {
     plan: &'a Plan,
     disk: HashMap<EntryId, OnDisk>,
+    /// Each file's fingerprint as the run read or wrote it: the scan's, or a placed
+    /// download's, taken before its rename. Never the disk's at a later moment, which
+    /// could stand for an edit made since.
+    fingerprints: HashMap<EntryId, Fingerprint>,
     server: HashMap<EntryId, (Node, u64)>,
 }
 
@@ -1212,12 +1216,27 @@ impl<'a> Progress<'a> {
                 .iter()
                 .map(|(id, v)| (*id, OnDisk::At(v.node.clone())))
                 .collect(),
+            fingerprints: plan
+                .local
+                .iter()
+                .map(|(id, v)| (*id, v.fingerprint))
+                .collect(),
             server: plan
                 .remote
                 .iter()
                 .map(|(id, r)| (*id, (r.node.clone(), r.rev)))
                 .collect(),
         }
+    }
+
+    /// Notes the fingerprint of the file a create or download put in place for `id`.
+    pub fn placed(&mut self, id: EntryId, fingerprint: Fingerprint) {
+        self.fingerprints.insert(id, fingerprint);
+    }
+
+    /// The fingerprint of the file `id` was read or written as, if the run knows one.
+    pub fn fingerprint(&self, id: EntryId) -> Option<Fingerprint> {
+        self.fingerprints.get(&id).copied()
     }
 
     /// Notes that a disk step is done.
@@ -1275,8 +1294,9 @@ impl<'a> Progress<'a> {
         Some((node.clone(), path))
     }
 
-    /// What to record for `id` now. `fingerprint` is what the disk shows for it now, if it
-    /// is there.
+    /// What to record for `id` now. `fingerprint` is its item's, if it is there: for a file,
+    /// the one it was read or written as (`Progress::fingerprint`), and for a folder, the
+    /// disk's now.
     pub fn record(
         &self,
         id: EntryId,
@@ -1682,8 +1702,9 @@ fn agreed(
             content.exec = base_content.exec;
         }
     }
-    // The fingerprint stands for the data the row records: the disk's own if the disk has
-    // that data, else the one recorded with it. Either way the item is known by its inode.
+    // The fingerprint stands for the data the row records: the one the disk's data was read
+    // or written with, if the row records that data, else the one recorded with it. Either
+    // way the item is known by its inode.
     let current = fingerprint;
     let fingerprint = if node.is_dir() || same_data(&d.content, &node.content) {
         current
