@@ -81,7 +81,9 @@ Recording the file means each replacement is checked once, not every 2 seconds. 
 
 ### D4. Linux only
 
-The check is compiled and run only on Linux. On macOS the daemon runs the app bundle's copy, which never changes (D2 would never fire), and its `current_exe()` names the bundle, not the installed program. Leaving macOS out by name keeps that from turning into a surprise later. The spec says so, and `docs/client.md` keeps telling macOS users to run `klenba start` after an update.
+By default, the daemon watches its own program only on Linux. On macOS it runs the app bundle's copy, which never changes (D2 would never fire), and its `current_exe()` names the bundle, not the installed program. Leaving macOS out by name keeps that from turning into a surprise later.
+
+The check itself uses only Unix calls, so it compiles everywhere the client does. A program given in `DaemonOptions::program` is watched on any platform, which lets `daemon_run.rs` run the same tests on CI's macOS runner. The spec says so, and `docs/client.md` keeps telling macOS users to run `klenba start` after an update.
 
 ## Risks / Trade-offs
 

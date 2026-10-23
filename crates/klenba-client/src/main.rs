@@ -7,12 +7,9 @@ use klenba_client::config::{self, KeyStorage, Paths};
 use klenba_client::keystore::{KeyFileStore, KeyStore, KeychainStore};
 use klenba_client::prompt::TerminalPrompt;
 
-/// The package version and the commit this klenba was built from: `0.1.0 (8c57aad)`.
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KLENBA_COMMIT"), ")");
-
 /// klenba: end-to-end encrypted file sync.
 #[derive(Parser)]
-#[command(name = "klenba", version = VERSION)]
+#[command(name = "klenba", version = klenba_client::VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -310,7 +307,20 @@ async fn run(command: Command) -> klenba_client::Result<()> {
             };
             // Signed out ends with success too: the status says why, and the service does
             // not restart it.
-            daemon::run(&paths, configured_store(&paths)?, options, shutdown).await?;
+            let exit = daemon::run(&paths, configured_store(&paths)?, options, shutdown).await?;
+            if let daemon::Exit::Updated { program } = exit {
+                // The new version in this process's place, with the same arguments and
+                // environment. If that fails, so does this command, and the service
+                // starts its program again (`Restart=on-failure`).
+                use std::os::unix::process::CommandExt;
+                let error = std::process::Command::new(&program)
+                    .args(std::env::args_os().skip(1))
+                    .exec();
+                return Err(klenba_client::Error::other(format!(
+                    "cannot run the updated klenba at {}: {error}",
+                    program.display()
+                )));
+            }
         }
         Command::History { path, all } => {
             let cwd = std::env::current_dir().map_err(|e| {

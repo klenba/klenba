@@ -4,6 +4,9 @@
 //! desktop keyring; the `klenba` binary only parses arguments and picks the real
 //! terminal and keychain.
 
+/// The package version and the commit this klenba was built from: `0.1.0 (8c57aad)`.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KLENBA_COMMIT"), ")");
+
 pub mod account;
 pub mod admin;
 pub mod api;

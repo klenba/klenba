@@ -12,13 +12,14 @@ pub mod localnet;
 pub mod log;
 pub mod machine;
 pub mod network;
+pub mod program;
 pub mod service;
 pub mod wait;
 pub mod watch;
 
 use std::collections::HashSet;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -27,6 +28,7 @@ use zeroize::Zeroizing;
 
 use self::log::Log;
 use self::machine::{Failure, Machine, Mode, Timing};
+use self::program::{Checked, Program};
 use self::wait::{WaitTiming, wait_for_changes};
 use self::watch::{Event, Watcher};
 use crate::config::{self, Paths};
@@ -54,6 +56,11 @@ pub struct DaemonOptions {
     pub network: network::Shared,
     /// How often the addresses are read while offline.
     pub network_check: Duration,
+    /// The program watched for updates. `None` is the one running, on Linux; elsewhere
+    /// the service runs a copy that updates never replace, so nothing is watched.
+    pub program: Option<PathBuf>,
+    /// How often the program is looked at.
+    pub update_check: Duration,
 }
 
 impl Default for DaemonOptions {
@@ -65,17 +72,21 @@ impl Default for DaemonOptions {
             log: Log::Stderr,
             network: network::Shared(Arc::new(network::System)),
             network_check: Duration::from_secs(2),
+            program: None,
+            update_check: Duration::from_secs(2),
         }
     }
 }
 
 /// Why the daemon ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Exit {
     /// Asked to stop.
     Shutdown,
     /// This computer was signed out; the status says so.
     SignedOut,
+    /// A new version of klenba was installed at `program`: run it in this one's place.
+    Updated { program: PathBuf },
 }
 
 /// Nobody is there to answer; whatever the run says goes to the log.
@@ -240,6 +251,25 @@ fn ensure_watcher(
     }
 }
 
+/// Looks at the program again: the path to switch to, once another version is there.
+async fn updated(program: &mut Program, log: &Log) -> Option<PathBuf> {
+    match program.check().await {
+        Checked::Unchanged => None,
+        Checked::Updated(version) => {
+            log.line(&format!("klenba was updated to {version}; switching to it"));
+            Some(program.path().to_owned())
+        }
+        Checked::DoesNotRun(reason) => {
+            log.line(&format!(
+                "{} was replaced by a program that does not run ({reason}); still running klenba {}",
+                program.path().display(),
+                crate::VERSION
+            ));
+            None
+        }
+    }
+}
+
 async fn next_event(watcher: &mut Option<Watcher>) -> Option<Event> {
     match watcher {
         Some(w) => w.next().await,
@@ -305,6 +335,15 @@ pub async fn run(
 
     let mut addresses = network::Watch::default();
     let mut checked = Instant::now();
+    let running_program = cfg!(target_os = "linux")
+        .then(std::env::current_exe)
+        .and_then(std::result::Result::ok);
+    let mut program = options
+        .program
+        .clone()
+        .or(running_program)
+        .map(Program::new);
+    let mut looked = Instant::now();
     loop {
         // While offline, a change of addresses may be the network coming back.
         if !machine.offline() {
@@ -323,6 +362,9 @@ pub async fn run(
         if machine.offline() {
             wake = wake.min(checked + options.network_check);
         }
+        if program.is_some() {
+            wake = wake.min(looked + options.update_check);
+        }
         tokio::select! {
             () = &mut shutdown => {
                 log.line("klenba daemon stopping");
@@ -331,6 +373,16 @@ pub async fn run(
             event = next_event(&mut watcher) => on_watch(event, &mut machine, &mut watcher, &mut limited, &mut shown, log),
             Some(()) = remote.recv() => machine.remote(Instant::now()),
             () = tokio::time::sleep_until(wake.into()) => machine.tick(Instant::now(), SystemTime::now()),
+        }
+        // Only between cycles, so that one under way finishes first; the new program
+        // runs a cycle as it starts.
+        if let Some(watched) = &mut program
+            && looked.elapsed() >= options.update_check
+        {
+            looked = Instant::now();
+            if let Some(program) = updated(watched, log).await {
+                return Ok(Exit::Updated { program });
+            }
         }
         if !machine.start(Instant::now()) {
             continue;

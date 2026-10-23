@@ -398,11 +398,13 @@ The background service runs the klenba program from where it was when you ran
 `klenba start`. If you move it, or your package manager installs it somewhere else, run
 `klenba start` again.
 
-On Linux, an update in place reaches the background service when it next starts, at
-your next login. To switch it over now, run `klenba start` again: it restarts the
-service on the new version.
+On Linux, an update in place reaches the background sync by itself. Within a few seconds
+of the update, or once a sync under way finishes, it switches to the new version, and its
+log says so (`journalctl --user -u klenba`). If the new program does not run, it keeps
+running the version it has, and logs why. A background sync from a klenba older than
+0.1.6 cannot do this: after updating from one, run `klenba start` once.
 
-On macOS it runs its own copy, so run `klenba start` again after every update too. macOS
+On macOS it runs its own copy, so run `klenba start` again after every update. macOS
 may then ask for local network access again.
 
 `klenba status` tells you when the background sync runs a different klenba from the one

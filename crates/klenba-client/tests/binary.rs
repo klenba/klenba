@@ -627,6 +627,150 @@ async fn the_daemon_through_the_binary() {
     drop(server);
 }
 
+/// An update installed under a running daemon: it runs the new program in its own place.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_switches_to_an_update() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = TestServer::start().await;
+    let code = server.invite("dana").await;
+    let url = server.url.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+
+    tokio::task::spawn_blocking(move || {
+        let (laptop, desktop) = (root.join("laptop"), root.join("desktop"));
+        let (laptop_files, desktop_files) = (root.join("laptop-files"), root.join("desktop-files"));
+        let signup = klenba(
+            &laptop,
+            &[
+                "signup",
+                &url,
+                &code,
+                "--key-file",
+                "--device-name",
+                "laptop",
+            ],
+            person(STRONG, None),
+        );
+        assert!(signup.status.success(), "{}", signup.stderr);
+        let login = klenba(
+            &desktop,
+            &[
+                "login",
+                &url,
+                "dana",
+                "--key-file",
+                "--device-name",
+                "desktop",
+            ],
+            person(STRONG, None),
+        );
+        assert!(login.status.success(), "{}", login.stderr);
+        for (home, folder) in [(&laptop, &laptop_files), (&desktop, &desktop_files)] {
+            assert!(
+                klenba(home, &["folder", folder.to_str().unwrap()], nothing)
+                    .status
+                    .success()
+            );
+        }
+
+        // klenba installed in a directory of its own, and its daemon started from there.
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let installed = bin.join("klenba");
+        std::fs::copy(env!("CARGO_BIN_EXE_klenba"), &installed).unwrap();
+        let log = std::fs::File::create(root.join("daemon.log")).unwrap();
+        let mut daemon = loop {
+            let spawned = Command::new(&installed)
+                .arg("daemon")
+                .env("KLENBA_HOME", &desktop)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(log.try_clone().unwrap())
+                .spawn();
+            match spawned {
+                // Another test's child may hold the copy open for a moment.
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                other => break other.unwrap(),
+            }
+        };
+        let daemon_log = || std::fs::read_to_string(root.join("daemon.log")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !klenba(&desktop, &["status"], nothing)
+            .stdout
+            .contains("Background sync: idle")
+        {
+            assert!(Instant::now() < deadline, "never idle:\n{}", daemon_log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        // An update: another version, which notes its process and runs the real klenba.
+        let switched = root.join("switched");
+        let new = bin.join("klenba.new");
+        std::fs::write(
+            &new,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = --version ]; then echo 'klenba 9.9.9 (fffffff)'; exit 0; fi\n\
+                 echo $$ > '{}'\n\
+                 exec '{}' \"$@\"\n",
+                switched.display(),
+                env!("CARGO_BIN_EXE_klenba")
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&new, &installed).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !switched.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "never switched:\n{}",
+                daemon_log()
+            );
+            assert!(
+                daemon.try_wait().unwrap().is_none(),
+                "it ended:\n{}",
+                daemon_log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let pid: u32 = std::fs::read_to_string(&switched)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(pid, daemon.id(), "the same process");
+        assert!(
+            daemon_log().contains("klenba was updated to klenba 9.9.9 (fffffff); switching to it"),
+            "{}",
+            daemon_log()
+        );
+
+        // Still the background sync: a change from the laptop arrives.
+        std::fs::create_dir_all(&laptop_files).unwrap();
+        std::fs::write(laptop_files.join("after.txt"), "after the update").unwrap();
+        assert!(klenba(&laptop, &["sync"], nothing).status.success());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !desktop_files.join("after.txt").exists() {
+            assert!(Instant::now() < deadline, "never synced:\n{}", daemon_log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(daemon.try_wait().unwrap().is_none(), "{}", daemon_log());
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+    })
+    .await
+    .unwrap();
+    drop(server);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_and_restore_through_the_binary() {
     let server = TestServer::start().await;
