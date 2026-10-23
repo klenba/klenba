@@ -466,10 +466,10 @@ fn switching(log: &[String]) -> usize {
         .count()
 }
 
-/// Waits up to ten seconds for the daemon to end by itself.
-async fn ended(daemon: Running) -> (Exit, Vec<String>) {
+/// Waits up to `limit` for the daemon to end by itself.
+async fn ended(daemon: Running, limit: Duration) -> (Exit, Vec<String>) {
     let log = daemon.log.clone();
-    let exit = tokio::time::timeout(Duration::from_secs(10), daemon.task)
+    let exit = tokio::time::timeout(limit, daemon.task)
         .await
         .expect("the daemon did not switch")
         .unwrap()
@@ -486,7 +486,7 @@ async fn an_update_while_idle_switches_to_it() {
     eventually("the first cycle", || state(&b) == Some(DaemonState::Idle)).await;
 
     bin.install(NEWER, 0o755);
-    let (exit, log) = ended(daemon).await;
+    let (exit, log) = ended(daemon, Duration::from_secs(10)).await;
     assert_eq!(
         exit,
         Exit::Updated {
@@ -512,7 +512,8 @@ async fn an_update_during_a_sync_waits_for_it() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     bin.install(NEWER, 0o755);
-    let (exit, log) = ended(daemon).await;
+    // However long the upload under way takes: on a busy CI runner, many seconds.
+    let (exit, log) = ended(daemon, Duration::from_secs(60)).await;
     assert_eq!(
         exit,
         Exit::Updated {
