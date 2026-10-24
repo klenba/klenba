@@ -77,7 +77,7 @@ keeps printing help.
 - [Large histories make the browser slow] → each selection replays the history for its path (as
   `klenba history` does). Measured with 100,000 revisions in 1,000 files: about 90 ms to list the
   folder and 200 ms for a file in a release build (about 1 s in debug). So the detail of a moved
-  selection is worked out when the keys stop, not on every key; a cache is not needed yet.
+  selection is worked out when the keys stop, not on every key. That was measured on few files; with 243,000 revisions in as many files a folder or file takes 0.2 to 0.9 s the first time, so what is worked out is kept until the history is fetched again, and a folder or file visited again is instant. The first visit is still that slow; an index over the history would fix it, and would change code `klenba history` shares.
 
 ## Open Questions
 

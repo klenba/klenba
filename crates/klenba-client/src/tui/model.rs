@@ -1,6 +1,8 @@
 //! What the screen shows and how keys change it: pure, so tests press keys and look at the
 //! state, with no terminal.
 
+use std::collections::HashMap;
+
 use klenba_core::metadata::EntryKind;
 
 use crate::history::browse::{Item, items};
@@ -111,6 +113,36 @@ pub enum Command {
     Quit,
 }
 
+/// What was worked out about the history, kept until the history changes: every folder
+/// and file visited replays the whole history, which takes a second or so on a large one,
+/// and going back to one should not.
+#[derive(Debug, Clone, Default)]
+struct Known {
+    items: HashMap<Vec<String>, Vec<Item>>,
+    details: HashMap<Vec<String>, Option<Entries>>,
+}
+
+impl Known {
+    fn items(&mut self, data: &Snapshot, folder: &[String]) -> Vec<Item> {
+        self.items
+            .entry(folder.to_vec())
+            .or_insert_with(|| items(&data.history, folder))
+            .clone()
+    }
+
+    fn detail(&mut self, data: &Snapshot, path: &[String]) -> Option<Entries> {
+        self.details
+            .entry(path.to_vec())
+            .or_insert_with(|| entries(&data.history, path, &data.names, &format_time).ok())
+            .clone()
+    }
+
+    fn forget(&mut self) {
+        self.items.clear();
+        self.details.clear();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct State {
     pub tab: Tab,
@@ -132,6 +164,7 @@ pub struct State {
     pub busy: bool,
     /// The first load of the history is still going: there is nothing to look at yet.
     pub loading: bool,
+    known: Known,
     pub quit: bool,
 }
 
@@ -151,6 +184,7 @@ impl State {
             message: None,
             busy: false,
             loading: false,
+            known: Known::default(),
             quit: false,
         };
         state.enter(data, Vec::new());
@@ -178,7 +212,7 @@ impl State {
 
     /// Looks at a folder, from its top.
     fn enter(&mut self, data: &Snapshot, folder: Vec<String>) {
-        self.items = items(&data.history, &folder);
+        self.items = self.known.items(data, &folder);
         self.folder = folder;
         self.selected = 0;
         self.focus = Focus::Items;
@@ -189,9 +223,7 @@ impl State {
     pub fn show_selected(&mut self, data: &Snapshot) {
         self.row = 0;
         self.stale = false;
-        self.detail = self
-            .path()
-            .and_then(|path| entries(&data.history, &path, &data.names, &format_time).ok());
+        self.detail = self.path().and_then(|path| self.known.detail(data, &path));
     }
 
     /// The selection moved: its detail is worked out when the keys stop.
@@ -212,7 +244,9 @@ impl State {
     pub fn reload(&mut self, data: &Snapshot) {
         let name = self.items.get(self.selected).map(|i| i.name.clone());
         let folder = self.folder.clone();
-        self.items = items(&data.history, &folder);
+        // The history changed, so what was worked out about it did too.
+        self.known.forget();
+        self.items = self.known.items(data, &folder);
         self.selected = name
             .and_then(|n| self.items.iter().position(|i| i.name == n))
             .unwrap_or(0);
@@ -632,6 +666,26 @@ mod tests {
         state.panel = Some(Panel::Working { lines: Vec::new() });
         assert!(press(&mut state, &data, &[Key::Char('q')]).is_empty());
         assert_eq!(press(&mut state, &data, &[Key::Interrupt]), [Command::Quit]);
+    }
+
+    #[test]
+    fn a_folder_visited_again_is_not_worked_out_again_until_the_history_changes() {
+        let data = photos();
+        let mut state = State::new(&data);
+        press(&mut state, &data, &[Key::Enter]);
+        let inside = state.items.clone();
+        let detail = state.detail.clone();
+        assert_eq!(inside.len(), 1);
+
+        // Given other data, a folder that was visited still answers as it did; that is
+        // how this shows it was not worked out again.
+        let other = Snapshot::default();
+        press(&mut state, &other, &[Key::Left, Key::Enter]);
+        assert_eq!(state.items, inside);
+        assert_eq!(state.detail, detail);
+
+        state.reload(&other);
+        assert!(state.items.is_empty(), "a reload forgets what it knew");
     }
 
     #[test]
