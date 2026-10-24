@@ -104,3 +104,29 @@ second, and an entry on the way to a folder was never searched for what is below
 are fixed and the generated-history test now covers them. 20,000 generated histories
 (882,000 revisions) agree with replaying on every lookup: run it with `cargo test
 --release -p klenba-client --lib -- --ignored thorough`; the normal run uses 500.
+
+## Memory
+
+The numbers above left out the whole process. Measured on the owner's account (243,000
+revisions) with the real `klenba tui`, resident memory:
+
+| | First version | Now |
+|---|---|---|
+| After loading | 563 MB | 205 MB |
+| After 1 refresh | 1.0 GB | 324 MB |
+| After 2 refreshes | 1.36 GB | 352 MB |
+| After 5 refreshes | (3.9 GB seen by the owner) | 408 MB |
+
+Two causes, both found by measuring and not guessed at:
+- `State::history()` read every row of the database before turning them into revisions.
+  It reads a page of 5,000 at a time now. The rows took several times the memory of the
+  revisions, and the allocator kept it.
+- Each refresh ran on a different thread of the runtime's pool, and a thread's freed memory
+  is kept for that thread. With one arena (`MALLOC_ARENA_MAX=1`) the growth levelled off,
+  which showed the cause. The screen's jobs now run, one after another, on one thread of
+  their own, so each refresh reuses what the last gave back.
+
+It still creeps a little with each refresh (about 30 MB) and peaks while the old history and
+the new one are both held, so a refresh briefly needs about twice the steady size. Dropping the
+old history first would avoid that, at the cost of an empty screen if the refresh then
+failed; it is not done.

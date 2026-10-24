@@ -16,6 +16,9 @@ use sqlx::sqlite::{
 };
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
+/// Revisions read from the database at a time when loading the history.
+const HISTORY_PAGE: i64 = 5_000;
+
 use super::model::{Content, Fingerprint, Node, RemoteNode, RemoteTree, SyncedNode, SyncedTree};
 use super::plan::{Record, Release, StashRecord};
 use crate::config::Paths;
@@ -415,14 +418,30 @@ impl State {
 
     /// Every revision this computer has fetched, in the order they were saved.
     pub async fn history(&self) -> Result<Vec<Revision>> {
-        let rows = sqlx::query(
-            "SELECT seq, entry_id, rev, parent_id, kind, body, name, mtime_ns, size, exec, \
-             chunks, saved_at, device_id FROM history ORDER BY seq",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_error)?;
-        rows.iter().map(revision_of).collect()
+        let mut revisions = Vec::new();
+        let mut after = -1i64;
+        loop {
+            // A page at a time: every row of a large history held at once takes several
+            // times the memory of the revisions they become, and the allocator keeps it.
+            let rows = sqlx::query(
+                "SELECT seq, entry_id, rev, parent_id, kind, body, name, mtime_ns, size, exec, \
+                 chunks, saved_at, device_id FROM history WHERE seq > ? ORDER BY seq LIMIT ?",
+            )
+            .bind(after)
+            .bind(HISTORY_PAGE)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_error)?;
+            for row in &rows {
+                revisions.push(revision_of(row)?);
+            }
+            match rows.last() {
+                Some(last) if rows.len() as i64 == HISTORY_PAGE => {
+                    after = last.try_get::<i64, _>("seq").map_err(db_error)?;
+                }
+                _ => return Ok(revisions),
+            }
+        }
     }
 }
 
@@ -586,6 +605,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_history_of_several_pages_comes_back_whole_and_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(&dir.path().join("state.db")).await.unwrap();
+        // More than two pages, with a gap in the sequence values and the page size exactly
+        // reached once.
+        let count = 2 * HISTORY_PAGE as u64 + 7;
+        let revisions: Vec<Revision> = (0..count)
+            .map(|n| Revision {
+                seq: 3 * n + 1,
+                id: EntryId::from_bytes([(n % 250) as u8 + 1; 16]),
+                rev: n,
+                parent: EntryId::ROOT,
+                kind: EntryKind::File,
+                saved_at: n as i64,
+                device: None,
+                body: Body::Deleted,
+            })
+            .collect();
+        state.add_history(&revisions, 3 * count).await.unwrap();
+        assert_eq!(state.history().await.unwrap(), revisions);
+
+        let exact: Vec<Revision> = revisions[..HISTORY_PAGE as usize].to_vec();
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(&dir.path().join("state.db")).await.unwrap();
+        state.add_history(&exact, 1).await.unwrap();
+        assert_eq!(state.history().await.unwrap(), exact);
+    }
     #[tokio::test]
     async fn create_reopen_and_update() {
         let dir = tempfile::tempdir().unwrap();

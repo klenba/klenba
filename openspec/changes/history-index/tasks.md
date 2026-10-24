@@ -17,6 +17,7 @@
 - [x] 3.2 `Snapshot` carries the index, built in `run::snapshot`; a constructor for tests; the TUI's `Known` and `State` use the indexed lookups
 - [x] 3.3 The existing TUI and history tests pass unchanged; `klenba history` and `klenba restore` output is unchanged (their tests pass)
 - [x] 3.4 Time the screen on the 240,500-revision history: first visit to a folder and to a file, and opening; record the numbers in the design
+- [x] 3.5 Memory, found by the owner running it on their account (1.46 GB after two refreshes, 3.9 GB after a few): read the history from the database a page at a time, not every row at once, and run the screen's jobs on one thread; measured on the real account in a real terminal
 
 ## 4. Finish
 

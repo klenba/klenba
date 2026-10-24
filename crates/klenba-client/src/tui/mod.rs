@@ -55,12 +55,7 @@ pub async fn run(paths: &Paths, store: Arc<dyn KeyStore>) -> Result<()> {
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
     )?;
     let (tx, rx) = channel();
-    let jobs = Jobs {
-        handle: tokio::runtime::Handle::current(),
-        paths: paths.clone(),
-        store,
-        tx,
-    };
+    let jobs = Jobs::new(tokio::runtime::Handle::current(), paths.clone(), store, tx);
     jobs.refresh();
     let abandoned = tokio::task::block_in_place(|| {
         let (mut terminal, _given_back) = term::take();
@@ -80,28 +75,45 @@ pub struct Jobs {
     paths: Paths,
     store: Arc<dyn KeyStore>,
     tx: Sender<Msg>,
+    work: Sender<Work>,
 }
 
+/// Something for the jobs thread to do.
+type Work = Box<dyn FnOnce() + Send>;
+
 impl Jobs {
+    /// Starts the one thread that runs every job, one after another.
     pub fn new(
         handle: tokio::runtime::Handle,
         paths: Paths,
         store: Arc<dyn KeyStore>,
         tx: Sender<Msg>,
     ) -> Jobs {
+        let (work, queue) = channel::<Work>();
+        // One thread for all of them, not a thread from the runtime's pool for each: the
+        // allocator keeps what a thread frees for that thread, so a refresh on another
+        // thread than the last could not reuse the memory the last one gave back, and each
+        // refresh of a large history added hundreds of megabytes.
+        std::thread::Builder::new()
+            .name("klenba-tui-jobs".into())
+            .spawn(move || {
+                for job in queue {
+                    job();
+                }
+            })
+            .expect("a thread can be started");
         Jobs {
             handle,
             paths,
             store,
             tx,
+            work,
         }
     }
 
-    fn spawn<T: Send + 'static>(
+    fn spawn(
         &self,
-        job: impl FnOnce(tokio::runtime::Handle, Paths, Arc<dyn KeyStore>, Sender<Msg>) -> T
-        + Send
-        + 'static,
+        job: impl FnOnce(tokio::runtime::Handle, Paths, Arc<dyn KeyStore>, Sender<Msg>) + Send + 'static,
     ) {
         let (handle, paths, store, tx) = (
             self.handle.clone(),
@@ -109,8 +121,9 @@ impl Jobs {
             self.store.clone(),
             self.tx.clone(),
         );
-        self.handle
-            .spawn_blocking(move || job(handle, paths, store, tx));
+        let _ = self
+            .work
+            .send(Box::new(move || job(handle, paths, store, tx)));
     }
 
     pub fn refresh(&self) {
