@@ -21,4 +21,4 @@
 
 ## 4. Finish
 
-- [ ] 4.1 Run all of CI's checks locally (`.githooks/pre-push`), then try it on the owner's account and report the felt speed
+- [x] 4.1 Run all of CI's checks locally (`.githooks/pre-push`), then try it on the owner's account and report the felt speed
