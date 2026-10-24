@@ -67,6 +67,10 @@ impl Prompt for TuiPrompt {
     fn interactive(&self) -> bool {
         true
     }
+
+    fn shows_progress(&self) -> bool {
+        false
+    }
 }
 
 /// A [`Prompt`] that keeps what is said, for the views that show the lines a command
@@ -101,6 +105,10 @@ impl Prompt for Capture {
     fn interactive(&self) -> bool {
         true
     }
+
+    fn shows_progress(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +140,18 @@ mod tests {
             _ => panic!("not a question"),
         }
         assert_eq!(job.join().unwrap().unwrap_err().kind, ErrorKind::Aborted);
+    }
+
+    #[test]
+    fn the_screen_asks_questions_but_draws_its_own_progress() {
+        let (tx, _rx) = channel();
+        let prompt = TuiPrompt::new(tx.clone());
+        assert!(prompt.interactive(), "a restore asks instead of refusing");
+        assert!(
+            !prompt.shows_progress(),
+            "a progress line would write over the screen"
+        );
+        assert!(!Capture::new(tx).shows_progress());
     }
 
     #[test]

@@ -243,7 +243,7 @@ impl Syncer {
         prompt: &mut (dyn Prompt + Send),
     ) -> Result<Report> {
         let device = &self.session.config.device_name;
-        let meter = Arc::new(Meter::new(prompt.interactive()));
+        let meter = Arc::new(Meter::new(prompt.shows_progress()));
         let ran = run(
             &self.session,
             &self.keys,

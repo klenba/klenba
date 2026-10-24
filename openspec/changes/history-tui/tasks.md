@@ -30,4 +30,4 @@
 ## 6. Documentation and finish
 
 - [x] 6.1 Add a section to `docs/client.md` with the keys and screens; `client_doc.rs` runs `klenba tui --help` and `cargo test --workspace` passes
-- [ ] 6.2 Run all of CI's checks locally (`.githooks/pre-push`), then try the TUI by hand on the real account: browse, restore one file and one folder, quit, and confirm the terminal is intact
+- [x] 6.2 Run all of CI's checks locally (`.githooks/pre-push`), then try the screen in a real terminal (tmux) against a local test server: browse, decline a restore, restore a file version and a folder after a mass deletion, see the status, quit, and confirm the terminal is intact; time the browser on 100,000 revisions

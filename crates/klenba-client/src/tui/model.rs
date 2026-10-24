@@ -122,6 +122,9 @@ pub struct State {
     /// What `klenba history` lists for the selected item.
     pub detail: Option<Entries>,
     pub row: usize,
+    /// The selection moved and its detail is not worked out yet: that replays the history,
+    /// so it waits until the keys stop coming ([`State::settle`]).
+    pub stale: bool,
     pub panel: Option<Panel>,
     pub status: StatusView,
     pub message: Option<String>,
@@ -140,6 +143,7 @@ impl State {
             selected: 0,
             detail: None,
             row: 0,
+            stale: false,
             panel: None,
             status: StatusView::default(),
             message: None,
@@ -170,9 +174,24 @@ impl State {
     /// Recomputes the detail of the selected item.
     pub fn show_selected(&mut self, data: &Snapshot) {
         self.row = 0;
+        self.stale = false;
         self.detail = self
             .path()
             .and_then(|path| entries(&data.history, &path, &data.names, &format_time).ok());
+    }
+
+    /// The selection moved: its detail is worked out when the keys stop.
+    fn moved(&mut self) {
+        self.detail = None;
+        self.row = 0;
+        self.stale = true;
+    }
+
+    /// Works out the detail of a selection that moved, once the keys have stopped.
+    pub fn settle(&mut self, data: &Snapshot) {
+        if self.stale {
+            self.show_selected(data);
+        }
     }
 
     /// New data arrived: stay where we are if it is still there, else at the top.
@@ -221,13 +240,13 @@ impl State {
             (Focus::Items, Key::Up | Key::Char('k')) => {
                 if self.selected > 0 {
                     self.selected -= 1;
-                    self.show_selected(data);
+                    self.moved();
                 }
             }
             (Focus::Items, Key::Down | Key::Char('j')) => {
                 if self.selected + 1 < self.items.len() {
                     self.selected += 1;
-                    self.show_selected(data);
+                    self.moved();
                 }
             }
             (Focus::Items, Key::Enter | Key::Right | Key::Char('l')) => {
@@ -236,11 +255,15 @@ impl State {
                         let path = self.path().expect("an item is selected");
                         self.enter(data, path);
                     }
-                    Some(_) => self.focus = Focus::Detail,
+                    Some(_) => {
+                        self.settle(data);
+                        self.focus = Focus::Detail;
+                    }
                     None => {}
                 }
             }
             (Focus::Items, Key::Tab) => {
+                self.settle(data);
                 if self.detail.is_some() {
                     self.focus = Focus::Detail;
                 }
@@ -587,6 +610,30 @@ mod tests {
             press(&mut state, &data, &[Key::Char('r')]),
             [Command::Refresh]
         );
+    }
+
+    #[test]
+    fn moving_through_the_list_waits_to_work_out_each_detail() {
+        let data = data(vec![
+            file(1, 1, EntryId::ROOT, "a.txt", 1),
+            file(2, 2, EntryId::ROOT, "b.txt", 1),
+            file(3, 3, EntryId::ROOT, "c.txt", 1),
+        ]);
+        let mut state = State::new(&data);
+        assert!(state.detail.is_some());
+        press(&mut state, &data, &[Key::Down, Key::Down]);
+        assert!(
+            state.detail.is_none() && state.stale,
+            "not while keys keep coming"
+        );
+        state.settle(&data);
+        let detail = state.detail.as_ref().unwrap();
+        assert!(detail.header.contains("c.txt"), "{detail:?}");
+        assert!(!state.stale);
+        // Choosing a file does not wait for the pause.
+        press(&mut state, &data, &[Key::Up, Key::Enter]);
+        assert_eq!(state.focus, Focus::Detail);
+        assert!(state.detail.as_ref().unwrap().header.contains("b.txt"));
     }
 
     #[test]

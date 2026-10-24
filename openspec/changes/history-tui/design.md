@@ -74,8 +74,10 @@ keeps printing help.
 - [`docs/client.md` documents `klenba tui`, and a TUI wants a terminal] → `client_doc.rs` only
   runs `--help` for each documented command, and a separate test covers
   the refusal when not at a terminal.
-- [Large histories (100k+ revisions) make the browser slow] → each selection replays the history for its
-  path (as `klenba history` does); measure with the full-size restore drill data in 6.2, and add a cache or a pause before computing only if it is slow.
+- [Large histories make the browser slow] → each selection replays the history for its path (as
+  `klenba history` does). Measured with 100,000 revisions in 1,000 files: about 90 ms to list the
+  folder and 200 ms for a file in a release build (about 1 s in debug). So the detail of a moved
+  selection is worked out when the keys stop, not on every key; a cache is not needed yet.
 
 ## Open Questions
 

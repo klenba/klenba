@@ -217,6 +217,9 @@ fn events(
                 None => {}
             }
         }
+        if !state.busy {
+            state.settle(&data);
+        }
         if state.quit {
             return Ok(state.busy);
         }

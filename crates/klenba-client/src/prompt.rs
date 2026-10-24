@@ -18,6 +18,11 @@ pub trait Prompt {
     fn say(&mut self, text: &str);
     /// Whether a person is at a terminal (rather than a script feeding input).
     fn interactive(&self) -> bool;
+    /// Whether to write a sync's progress line to standard error: for a person watching
+    /// the terminal, not for a screen that draws on it itself.
+    fn shows_progress(&self) -> bool {
+        self.interactive()
+    }
 }
 
 fn aborted() -> Error {
