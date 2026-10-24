@@ -314,6 +314,45 @@ Nothing is uploaded again: the old content is still on the server. klenba never 
 versions, so history goes back to the start. A server from before history existed says it
 needs updating.
 
+## Looking through your history
+
+`klenba history` and `klenba restore` need a path, a version number or a time. To look
+around instead, open the history in your terminal:
+
+```sh
+klenba tui
+```
+
+It shows your klenba folder as it has been over time: the files and folders in it, and
+the ones that were deleted, marked `(deleted)`. Choose a file to see its versions, or a
+folder to see what changed in it and when. They are the lists `klenba history` prints, so
+the version numbers are the same. It needs a terminal, so a script uses `klenba history`
+and `klenba restore`.
+
+| Key | What it does |
+|---|---|
+| up, down | Choose a file or folder, or a line of its versions or changes |
+| enter, right | Open a folder; choose a file's versions |
+| tab | Move between the list and the versions or changes of what is chosen |
+| left, backspace | Go back up |
+| enter, on a version or a change | Restore it |
+| `r` | Fetch the history again, to see what other computers saved since |
+| `1`, `2` | Switch between the history and the status |
+| `q`, ctrl-c | Leave |
+
+To put something back, choose its version, or the change you want to undo in a folder,
+and press enter. It shows what the restore will do, the same words `klenba restore` shows,
+and does nothing until you press `y`; `n` or escape leaves everything as it was. It is the
+same restore as the command: it syncs first and after, never deletes or moves anything,
+and keeps what it replaces in the history. If a path changed on the server in the
+meantime, it is listed as not restored, and you can restore it again. If you leave with
+ctrl-c while a restore is running, the next sync finishes it.
+
+The status shows what `klenba status` and `klenba devices` show: your account, this
+computer, the storage used, the background sync, and your computers with when each was
+last seen. It only shows; to revoke a computer, use `klenba devices revoke`. When the
+server can't be reached it says so and keeps the last status it had.
+
 ## Running in the background
 
 `klenba sync` syncs once. To keep your folder in sync all the time, let klenba run in the

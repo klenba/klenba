@@ -56,10 +56,11 @@ dependency tree and less control over the layout. Both new crates pass `cargo de
 the change lands; the version is whatever `cargo deny` accepts when the task runs.
 
 **D6. Terminal safety.** Raw mode and the alternate screen are entered in a guard whose
-`Drop` restores them, and a panic hook restores them before the message prints. Ctrl-C
-quits as the quit key does. During a restore the screen shows progress and keys other than
-interrupt are ignored; an interrupt before the commit changes nothing, after it the next
-sync finishes the run, as for `klenba restore`.
+`Drop` restores them, and `ratatui::init` installs a panic hook that restores them before the
+message prints. Raw mode turns Ctrl-C into a key, so it is handled by the screen: it quits, or,
+while a job runs, leaves the job where it is (the process exits at once, as Ctrl-C does for
+`klenba restore`: before the commit nothing has changed, after it the next sync finishes the run).
+Other keys are ignored while a job runs, so nothing can be asked twice.
 
 **D7. A command, not the default.** `klenba tui` is explicit. `klenba` with no arguments
 keeps printing help.
@@ -70,11 +71,11 @@ keeps printing help.
   `describe`'s lines verbatim; a test compares them.
 - [The restore blocks the UI loop] → it runs on its own task and talks to the loop over a
   channel; the loop keeps drawing.
-- [`docs/client.md` commands are run by `client_doc.rs`, and a TUI wants a terminal] → the
-  doc shows `klenba tui` in a block the test is told to skip, and a separate test covers
+- [`docs/client.md` documents `klenba tui`, and a TUI wants a terminal] → `client_doc.rs` only
+  runs `--help` for each documented command, and a separate test covers
   the refusal when not at a terminal.
-- [Large histories (100k+ revisions) make the browser slow] → listing is computed per folder
-  on entry and cached; measure with the full-size restore drill data before calling it done.
+- [Large histories (100k+ revisions) make the browser slow] → each selection replays the history for its
+  path (as `klenba history` does); measure with the full-size restore drill data in 6.2, and add a cache or a pause before computing only if it is slow.
 
 ## Open Questions
 

@@ -94,6 +94,9 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Look through your folder's history in the terminal, and put things back: the
+    /// screen for `klenba history` and `klenba restore`.
+    Tui,
     /// Put a file or folder back as it was: an earlier version, a deleted file, or a
     /// folder at a point in time. Never deletes or moves anything; asks first.
     Restore {
@@ -338,6 +341,9 @@ async fn run(command: Command) -> klenba_client::Result<()> {
             for line in lines {
                 println!("{line}");
             }
+        }
+        Command::Tui => {
+            klenba_client::tui::run(&paths, configured_store(&paths)?, &mut prompt).await?;
         }
         Command::Restore {
             path,

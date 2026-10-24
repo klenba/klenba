@@ -50,7 +50,7 @@ From a selected file version, the interface SHALL offer to restore the file to t
 
 #### Scenario: What is shown is what is done
 - **WHEN** a restore is confirmed
-- **THEN** the paths it changes are those the confirmation named, and a restore whose plan would differ from the one shown (the folder changed in between) is shown again before it is carried out
+- **THEN** the paths it changes are those the confirmation named, and a path that changed on the server in the meantime is listed as not restored, with why, rather than overwritten
 
 #### Scenario: Nothing to restore
 - **WHEN** the selected version is already what the file holds

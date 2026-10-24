@@ -1,0 +1,602 @@
+//! What the screen shows and how keys change it: pure, so tests press keys and look at the
+//! state, with no terminal.
+
+use klenba_core::metadata::EntryKind;
+
+use crate::history::browse::{Item, items};
+use crate::history::plan::Target;
+use crate::history::run::Snapshot;
+use crate::history::show::{Entries, entries};
+use crate::time::format_time;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Esc,
+    Tab,
+    Backspace,
+    Char(char),
+    /// Ctrl-C: raw mode turns it into a key rather than a signal.
+    Interrupt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    History,
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Items,
+    Detail,
+}
+
+/// What was typed into a password prompt: wiped when dropped, and never printed.
+#[derive(Clone, Default)]
+pub struct Typed(zeroize::Zeroizing<String>);
+
+impl Typed {
+    pub fn push(&mut self, c: char) {
+        self.0.push(c);
+    }
+
+    pub fn pop(&mut self) {
+        self.0.pop();
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.chars().count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn take(&mut self) -> String {
+        std::mem::take(&mut *self.0)
+    }
+}
+
+impl std::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Typed({} characters)", self.len())
+    }
+}
+
+/// Something drawn over the screen that takes the keys until it is dealt with.
+#[derive(Debug, Clone)]
+pub enum Panel {
+    /// A restore, waiting for yes or no, with what it will do.
+    Confirm { lines: Vec<String> },
+    /// A line of text asked for, with what was said before it.
+    Input {
+        lines: Vec<String>,
+        label: String,
+        text: String,
+    },
+    /// Something that must not be shown as typed: a password.
+    Secret { label: String, text: Typed },
+    /// A job is running: what it has said so far.
+    Working { lines: Vec<String> },
+    /// A job has finished.
+    Done { lines: Vec<String> },
+}
+
+/// What the status view last learned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusView {
+    pub loaded: bool,
+    pub lines: Vec<String>,
+    /// The lines are from before the last failed refresh.
+    pub old: bool,
+    pub error: Option<String>,
+}
+
+/// What a key asks the outside world to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Refresh,
+    LoadStatus,
+    Restore {
+        path: Vec<String>,
+        target: Target,
+    },
+    /// The answer to the question a job is waiting on: none stops it.
+    Reply(Option<String>),
+    Quit,
+}
+
+#[derive(Debug, Clone)]
+pub struct State {
+    pub tab: Tab,
+    pub focus: Focus,
+    /// The folder being looked at, as names below the synced folder.
+    pub folder: Vec<String>,
+    pub items: Vec<Item>,
+    pub selected: usize,
+    /// What `klenba history` lists for the selected item.
+    pub detail: Option<Entries>,
+    pub row: usize,
+    pub panel: Option<Panel>,
+    pub status: StatusView,
+    pub message: Option<String>,
+    /// A job is running: only its panel takes keys.
+    pub busy: bool,
+    pub quit: bool,
+}
+
+impl State {
+    pub fn new(data: &Snapshot) -> State {
+        let mut state = State {
+            tab: Tab::History,
+            focus: Focus::Items,
+            folder: Vec::new(),
+            items: Vec::new(),
+            selected: 0,
+            detail: None,
+            row: 0,
+            panel: None,
+            status: StatusView::default(),
+            message: None,
+            busy: false,
+            quit: false,
+        };
+        state.enter(data, Vec::new());
+        state
+    }
+
+    /// The path of the selected item.
+    pub fn path(&self) -> Option<Vec<String>> {
+        let item = self.items.get(self.selected)?;
+        let mut path = self.folder.clone();
+        path.push(item.name.clone());
+        Some(path)
+    }
+
+    /// Looks at a folder, from its top.
+    fn enter(&mut self, data: &Snapshot, folder: Vec<String>) {
+        self.items = items(&data.history, &folder);
+        self.folder = folder;
+        self.selected = 0;
+        self.focus = Focus::Items;
+        self.show_selected(data);
+    }
+
+    /// Recomputes the detail of the selected item.
+    pub fn show_selected(&mut self, data: &Snapshot) {
+        self.row = 0;
+        self.detail = self
+            .path()
+            .and_then(|path| entries(&data.history, &path, &data.names, &format_time).ok());
+    }
+
+    /// New data arrived: stay where we are if it is still there, else at the top.
+    pub fn reload(&mut self, data: &Snapshot) {
+        let name = self.items.get(self.selected).map(|i| i.name.clone());
+        let folder = self.folder.clone();
+        self.items = items(&data.history, &folder);
+        self.selected = name
+            .and_then(|n| self.items.iter().position(|i| i.name == n))
+            .unwrap_or(0);
+        self.show_selected(data);
+    }
+
+    pub fn update(&mut self, data: &Snapshot, key: Key) -> Option<Command> {
+        if self.panel.is_some() {
+            return self.panel_key(key);
+        }
+        if self.busy {
+            return None;
+        }
+        self.message = None;
+        match key {
+            Key::Char('q') | Key::Interrupt => {
+                self.quit = true;
+                Some(Command::Quit)
+            }
+            Key::Char('1') => {
+                self.tab = Tab::History;
+                None
+            }
+            Key::Char('2') => {
+                self.tab = Tab::Status;
+                (!self.status.loaded).then_some(Command::LoadStatus)
+            }
+            Key::Char('r') => Some(match self.tab {
+                Tab::History => Command::Refresh,
+                Tab::Status => Command::LoadStatus,
+            }),
+            _ if self.tab == Tab::Status => None,
+            _ => self.history_key(data, key),
+        }
+    }
+
+    fn history_key(&mut self, data: &Snapshot, key: Key) -> Option<Command> {
+        match (self.focus, key) {
+            (Focus::Items, Key::Up | Key::Char('k')) => {
+                if self.selected > 0 {
+                    self.selected -= 1;
+                    self.show_selected(data);
+                }
+            }
+            (Focus::Items, Key::Down | Key::Char('j')) => {
+                if self.selected + 1 < self.items.len() {
+                    self.selected += 1;
+                    self.show_selected(data);
+                }
+            }
+            (Focus::Items, Key::Enter | Key::Right | Key::Char('l')) => {
+                match self.items.get(self.selected) {
+                    Some(item) if item.kind == EntryKind::Dir => {
+                        let path = self.path().expect("an item is selected");
+                        self.enter(data, path);
+                    }
+                    Some(_) => self.focus = Focus::Detail,
+                    None => {}
+                }
+            }
+            (Focus::Items, Key::Tab) => {
+                if self.detail.is_some() {
+                    self.focus = Focus::Detail;
+                }
+            }
+            (Focus::Items, Key::Left | Key::Backspace | Key::Char('h')) => {
+                if !self.folder.is_empty() {
+                    let mut up = self.folder.clone();
+                    let name = up.pop().expect("not at the top");
+                    self.enter(data, up);
+                    if let Some(at) = self.items.iter().position(|i| i.name == name) {
+                        self.selected = at;
+                        self.show_selected(data);
+                    }
+                }
+            }
+            (Focus::Detail, Key::Up | Key::Char('k')) => self.row = self.row.saturating_sub(1),
+            (Focus::Detail, Key::Down | Key::Char('j')) => {
+                let rows = self.detail.as_ref().map_or(0, |d| d.rows.len());
+                if self.row + 1 < rows {
+                    self.row += 1;
+                }
+            }
+            (Focus::Detail, Key::Esc | Key::Left | Key::Tab | Key::Char('h')) => {
+                self.focus = Focus::Items;
+            }
+            (Focus::Detail, Key::Enter | Key::Char('R')) => {
+                let target = self
+                    .detail
+                    .as_ref()
+                    .and_then(|d| d.rows.get(self.row))
+                    .and_then(|r| r.target);
+                match (self.path(), target) {
+                    (Some(path), Some(target)) => {
+                        self.busy = true;
+                        self.panel = Some(Panel::Working { lines: Vec::new() });
+                        return Some(Command::Restore { path, target });
+                    }
+                    _ => self.message = Some("Nothing to restore from this line.".into()),
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn panel_key(&mut self, key: Key) -> Option<Command> {
+        // What was said so far stays on the screen while the job goes on.
+        let working = |lines: &mut Vec<String>| Panel::Working {
+            lines: std::mem::take(lines),
+        };
+        match self.panel.as_mut()? {
+            Panel::Confirm { lines } => match key {
+                Key::Char('y' | 'Y') => {
+                    self.panel = Some(working(lines));
+                    Some(Command::Reply(Some("y".into())))
+                }
+                Key::Char('n' | 'N') | Key::Esc | Key::Interrupt => {
+                    self.panel = Some(working(lines));
+                    Some(Command::Reply(Some("n".into())))
+                }
+                _ => None,
+            },
+            Panel::Input { lines, text, .. } => match key {
+                Key::Enter => {
+                    let text = std::mem::take(text);
+                    self.panel = Some(working(lines));
+                    Some(Command::Reply(Some(text)))
+                }
+                Key::Esc | Key::Interrupt => {
+                    self.panel = Some(working(lines));
+                    Some(Command::Reply(None))
+                }
+                Key::Backspace => {
+                    text.pop();
+                    None
+                }
+                Key::Char(c) => {
+                    text.push(c);
+                    None
+                }
+                _ => None,
+            },
+            Panel::Secret { text, .. } => match key {
+                Key::Enter => {
+                    let text = text.take();
+                    self.panel = Some(Panel::Working { lines: Vec::new() });
+                    Some(Command::Reply(Some(text)))
+                }
+                Key::Esc | Key::Interrupt => {
+                    self.panel = Some(Panel::Working { lines: Vec::new() });
+                    Some(Command::Reply(None))
+                }
+                Key::Backspace => {
+                    text.pop();
+                    None
+                }
+                Key::Char(c) => {
+                    text.push(c);
+                    None
+                }
+                _ => None,
+            },
+            // A running job takes no keys except an interrupt, which leaves it where it
+            // is, as Ctrl-C does `klenba restore`: the next sync finishes what it started.
+            Panel::Working { .. } => (key == Key::Interrupt).then(|| {
+                self.quit = true;
+                Command::Quit
+            }),
+            Panel::Done { .. } => {
+                self.panel = None;
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use klenba_core::EntryId;
+
+    use super::*;
+    use crate::history::model::Revision;
+    use crate::history::tree::tests::{deleted, dir, file, id};
+
+    fn names() -> std::collections::HashMap<klenba_protocol::DeviceId, String> {
+        std::collections::HashMap::new()
+    }
+
+    fn data(history: Vec<Revision>) -> Snapshot {
+        Snapshot {
+            history,
+            names: names(),
+        }
+    }
+
+    fn photos() -> Snapshot {
+        data(vec![
+            dir(1, 1, EntryId::ROOT, "Photos"),
+            file(2, 2, id(1), "a.jpg", 10),
+            file(3, 2, id(1), "a.jpg", 11),
+            deleted(4, 2, id(1)),
+            file(5, 3, EntryId::ROOT, "notes.txt", 1),
+        ])
+    }
+
+    fn press(state: &mut State, data: &Snapshot, keys: &[Key]) -> Vec<Command> {
+        keys.iter().filter_map(|k| state.update(data, *k)).collect()
+    }
+
+    #[test]
+    fn it_opens_at_the_whole_folder_with_folders_first() {
+        let data = photos();
+        let state = State::new(&data);
+        assert!(state.folder.is_empty());
+        let shown: Vec<_> = state.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(shown, ["Photos", "notes.txt"]);
+        assert_eq!(state.path(), Some(vec!["Photos".to_owned()]));
+        assert!(state.detail.is_some(), "the folder's changes are shown");
+    }
+
+    #[test]
+    fn entering_a_folder_and_going_back_keeps_the_place() {
+        let data = photos();
+        let mut state = State::new(&data);
+        press(&mut state, &data, &[Key::Enter]);
+        assert_eq!(state.folder, ["Photos"]);
+        assert_eq!(state.items.len(), 1);
+        assert!(state.items[0].deleted, "a.jpg was deleted");
+        press(&mut state, &data, &[Key::Left]);
+        assert!(state.folder.is_empty());
+        assert_eq!(state.path(), Some(vec!["Photos".to_owned()]));
+    }
+
+    #[test]
+    fn a_deleted_file_shows_its_versions() {
+        let data = photos();
+        let mut state = State::new(&data);
+        press(&mut state, &data, &[Key::Enter]);
+        let detail = state.detail.as_ref().unwrap();
+        assert!(detail.header.starts_with("Versions of Photos/a.jpg"));
+        // Newest first: the deletion, then versions 2 and 1.
+        let targets: Vec<_> = detail.rows.iter().map(|r| r.target).collect();
+        assert_eq!(
+            targets,
+            [None, Some(Target::Version(2)), Some(Target::Version(1))]
+        );
+    }
+
+    #[test]
+    fn a_file_is_chosen_with_enter_and_a_folder_with_tab() {
+        let data = photos();
+        let mut state = State::new(&data);
+        press(&mut state, &data, &[Key::Down, Key::Enter]);
+        assert_eq!(state.focus, Focus::Detail, "notes.txt is a file");
+        press(&mut state, &data, &[Key::Esc]);
+        assert_eq!(state.focus, Focus::Items);
+        press(&mut state, &data, &[Key::Up, Key::Tab]);
+        assert_eq!(state.focus, Focus::Detail, "the folder's own changes");
+        assert!(state.folder.is_empty());
+    }
+
+    #[test]
+    fn restoring_a_version_asks_for_that_version() {
+        let data = photos();
+        let mut state = State::new(&data);
+        let got = press(
+            &mut state,
+            &data,
+            &[Key::Enter, Key::Tab, Key::Down, Key::Enter],
+        );
+        assert_eq!(
+            got,
+            [Command::Restore {
+                path: vec!["Photos".into(), "a.jpg".into()],
+                target: Target::Version(2)
+            }]
+        );
+        assert!(state.busy);
+        assert!(matches!(state.panel, Some(Panel::Working { .. })));
+    }
+
+    #[test]
+    fn restoring_a_folder_change_asks_for_just_before_it() {
+        let data = photos();
+        let mut state = State::new(&data);
+        let minute = state.detail.as_ref().unwrap().rows[0].target;
+        assert!(matches!(minute, Some(Target::Before(_))));
+        let got = press(&mut state, &data, &[Key::Tab, Key::Enter]);
+        assert_eq!(
+            got,
+            [Command::Restore {
+                path: vec!["Photos".into()],
+                target: minute.unwrap()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_deletion_line_cannot_be_restored_from() {
+        let data = photos();
+        let mut state = State::new(&data);
+        let got = press(&mut state, &data, &[Key::Enter, Key::Tab, Key::Enter]);
+        assert!(got.is_empty());
+        assert!(!state.busy);
+        assert!(state.panel.is_none());
+        assert!(state.message.is_some());
+    }
+
+    #[test]
+    fn the_confirmation_takes_y_or_n_and_nothing_else() {
+        let data = photos();
+        for (key, answer) in [
+            (Key::Char('y'), "y"),
+            (Key::Char('n'), "n"),
+            (Key::Esc, "n"),
+            (Key::Interrupt, "n"),
+        ] {
+            let mut state = State::new(&data);
+            state.busy = true;
+            state.panel = Some(Panel::Confirm {
+                lines: vec!["Restoring a.jpg to version 1:".into()],
+            });
+            assert!(press(&mut state, &data, &[Key::Enter, Key::Char('x')]).is_empty());
+            assert!(matches!(state.panel, Some(Panel::Confirm { .. })));
+            assert_eq!(
+                press(&mut state, &data, &[key]),
+                [Command::Reply(Some(answer.into()))]
+            );
+            match &state.panel {
+                Some(Panel::Working { lines }) => {
+                    assert_eq!(lines, &["Restoring a.jpg to version 1:"], "still shown")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_running_job_takes_only_an_interrupt() {
+        let data = photos();
+        let mut state = State::new(&data);
+        state.busy = true;
+        state.panel = Some(Panel::Working { lines: vec![] });
+        assert!(press(&mut state, &data, &[Key::Char('q'), Key::Char('r')]).is_empty());
+        assert!(!state.quit);
+        assert_eq!(press(&mut state, &data, &[Key::Interrupt]), [Command::Quit]);
+        assert!(state.quit);
+    }
+
+    #[test]
+    fn a_password_is_asked_without_showing_it() {
+        let data = photos();
+        let mut state = State::new(&data);
+        state.busy = true;
+        state.panel = Some(Panel::Secret {
+            label: "Password: ".into(),
+            text: Typed::default(),
+        });
+        let got = press(
+            &mut state,
+            &data,
+            &[
+                Key::Char('h'),
+                Key::Char('i'),
+                Key::Backspace,
+                Key::Char('o'),
+                Key::Enter,
+            ],
+        );
+        assert_eq!(got, [Command::Reply(Some("ho".into()))]);
+        assert!(!format!("{:?}", state.panel).contains("ho"));
+    }
+
+    #[test]
+    fn q_leaves_and_the_status_loads_once() {
+        let data = photos();
+        let mut state = State::new(&data);
+        assert_eq!(
+            press(&mut state, &data, &[Key::Char('2')]),
+            [Command::LoadStatus]
+        );
+        state.status.loaded = true;
+        assert!(press(&mut state, &data, &[Key::Char('1'), Key::Char('2')]).is_empty());
+        assert_eq!(
+            press(&mut state, &data, &[Key::Char('r')]),
+            [Command::LoadStatus],
+            "refresh on the status tab refreshes the status"
+        );
+        assert_eq!(press(&mut state, &data, &[Key::Char('q')]), [Command::Quit]);
+    }
+
+    #[test]
+    fn a_refresh_brings_in_what_was_saved_since() {
+        let mut data = photos();
+        let mut state = State::new(&data);
+        assert_eq!(state.items.len(), 2);
+        let mut grown = data.history.clone();
+        grown.push(file(6, 4, EntryId::ROOT, "new.txt", 1));
+        assert_eq!(state.items.len(), 2, "not before the refresh");
+        data = self::data(grown);
+        state.reload(&data);
+        assert_eq!(state.items.len(), 3);
+        assert_eq!(
+            press(&mut state, &data, &[Key::Char('r')]),
+            [Command::Refresh]
+        );
+    }
+
+    #[test]
+    fn a_refresh_stays_on_the_same_name() {
+        let data = photos();
+        let mut state = State::new(&data);
+        press(&mut state, &data, &[Key::Down]);
+        let mut grown = data.history.clone();
+        grown.push(file(6, 4, EntryId::ROOT, "aaa.txt", 1));
+        state.reload(&self::data(grown));
+        assert_eq!(state.items[state.selected].name, "notes.txt");
+    }
+}

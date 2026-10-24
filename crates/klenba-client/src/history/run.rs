@@ -56,6 +56,44 @@ pub async fn history(
     result
 }
 
+/// The account's history and the names of its computers, as `klenba history` has them.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub history: Vec<Revision>,
+    pub names: HashMap<DeviceId, String>,
+}
+
+/// The history and the names of the computers, brought up to date in one turn with the
+/// sync: what `klenba history` reads, kept for looking at more than one path.
+pub async fn snapshot(
+    paths: &Paths,
+    store: Arc<dyn KeyStore>,
+    prompt: &mut (dyn Prompt + Send),
+) -> Result<Snapshot> {
+    let syncer = Syncer::open(paths, store).await?;
+    let result = async {
+        let _turn = syncer.turn(prompt).await?;
+        let history = refresh(&syncer).await?;
+        let names = device_names(&syncer).await?;
+        Ok(Snapshot { history, names })
+    }
+    .await;
+    syncer.close().await;
+    result
+}
+
+async fn device_names(syncer: &Syncer) -> Result<HashMap<DeviceId, String>> {
+    Ok(syncer
+        .session()
+        .client
+        .devices()
+        .await?
+        .devices
+        .into_iter()
+        .map(|d| (d.device_id, d.name))
+        .collect())
+}
+
 /// What `klenba history [path]` prints. `arg` is on the command line, absolute or relative
 /// to `cwd`; without it, the whole folder.
 pub async fn show(
@@ -74,15 +112,7 @@ pub async fn show(
         };
         let _turn = syncer.turn(prompt).await?;
         let history = refresh(&syncer).await?;
-        let names: HashMap<DeviceId, String> = syncer
-            .session()
-            .client
-            .devices()
-            .await?
-            .devices
-            .into_iter()
-            .map(|d| (d.device_id, d.name))
-            .collect();
+        let names = device_names(&syncer).await?;
         listing(&history, &path, &names, &format_time, all)
     }
     .await;
@@ -180,10 +210,15 @@ pub async fn restore(
     yes: bool,
     prompt: &mut (dyn Prompt + Send),
 ) -> Result<Restore> {
-    let syncer = Syncer::open(paths, store).await?;
+    let syncer = Syncer::open(paths, store).await.map_err(nothing_restored)?;
     let result = restore_with(&syncer, path, target, yes, prompt).await;
     syncer.close().await;
     result
+}
+
+/// An error before anything was committed says so.
+fn nothing_restored(e: Error) -> Error {
+    Error::new(e.kind, format!("{e}; nothing was restored"))
 }
 
 async fn restore_with(
@@ -193,7 +228,7 @@ async fn restore_with(
     yes: bool,
     prompt: &mut (dyn Prompt + Send),
 ) -> Result<Restore> {
-    let turn = syncer.turn(prompt).await?;
+    let turn = syncer.turn(prompt).await.map_err(nothing_restored)?;
     // Local changes not yet on the server are saved as versions first, and the plan sees
     // them. A sync that stops here stops the restore, before anything changes.
     syncer
@@ -208,7 +243,7 @@ async fn restore_with(
                 ),
             )
         })?;
-    let history = refresh(syncer).await?;
+    let history = refresh(syncer).await.map_err(nothing_restored)?;
     let now_ns = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as i64);

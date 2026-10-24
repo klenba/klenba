@@ -8,6 +8,7 @@
 //! The server stores every revision but cannot read names, so every question by path is
 //! answered here, from the decrypted copy.
 
+pub mod browse;
 pub mod fetch;
 pub mod model;
 pub mod plan;

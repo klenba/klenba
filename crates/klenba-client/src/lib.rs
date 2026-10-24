@@ -19,5 +19,6 @@ pub mod password;
 pub mod prompt;
 pub mod sync;
 pub mod time;
+pub mod tui;
 
 pub use error::{Error, ErrorKind, Result};

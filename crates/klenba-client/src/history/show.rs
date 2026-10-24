@@ -8,7 +8,7 @@ use klenba_core::metadata::EntryKind;
 use klenba_protocol::DeviceId;
 
 use super::model::{Body, Revision};
-use super::plan::shown;
+use super::plan::{Target, shown};
 use super::timeline::{Counts, timeline};
 use super::versions::{NoteKind, file_history, kind_at};
 use crate::account::format_size;
@@ -90,13 +90,27 @@ fn who(device: Option<DeviceId>, names: &HashMap<DeviceId, String>) -> String {
     }
 }
 
-/// Lines of columns, newest first, cut to the default length unless `all`.
-fn table(
-    header: String,
-    mut rows: Vec<(u64, Vec<String>)>,
-    all: bool,
-    path: &[String],
-) -> Vec<String> {
+/// One line of `klenba history <path>`: its columns, and what a restore from it would put
+/// back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub seq: u64,
+    pub cells: Vec<String>,
+    /// Where a restore from this line goes: none for a rename or a deletion.
+    pub target: Option<Target>,
+}
+
+/// What `klenba history <path>` lists, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entries {
+    pub header: String,
+    pub rows: Vec<Row>,
+}
+
+/// Lines of columns, cut to the default length unless `all`.
+fn table(entries: Entries, all: bool, path: &[String]) -> Vec<String> {
+    let Entries { header, rows } = entries;
+    let mut rows: Vec<(u64, Vec<String>)> = rows.into_iter().map(|r| (r.seq, r.cells)).collect();
     rows.sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
     let hidden = if all {
         0
@@ -155,23 +169,25 @@ fn counted(counts: &Counts, one: &str, many: &str) -> String {
     .join(", ")
 }
 
-/// What `klenba history <path>` prints: a file's versions, or a folder's changes.
-pub fn listing(
+/// What `klenba history <path>` lists: a file's versions, or a folder's changes, newest
+/// first, each with where a restore from it would go.
+pub fn entries(
     history: &[Revision],
     path: &[String],
     names: &HashMap<DeviceId, String>,
     time: &dyn Fn(i64) -> String,
-    all: bool,
-) -> Result<Vec<String>> {
-    match kind_at(history, path) {
-        None => Err(Error::usage(format!(
-            "nothing has ever been at {}",
-            shown(path)
-        ))),
+) -> Result<Entries> {
+    let mut rows = Vec::new();
+    let header = match kind_at(history, path) {
+        None => {
+            return Err(Error::usage(format!(
+                "nothing has ever been at {}",
+                shown(path)
+            )));
+        }
         Some(EntryKind::File) => {
             let found = file_history(history, path).expect("a file was there");
             let last = found.versions.len();
-            let mut rows = Vec::new();
             for v in &found.versions {
                 let r = &v.revision;
                 let what = match &r.body {
@@ -187,49 +203,72 @@ pub fn listing(
                 } else {
                     ""
                 };
-                rows.push((
-                    r.seq,
-                    vec![
+                rows.push(Row {
+                    seq: r.seq,
+                    cells: vec![
                         format!("v{}", v.number),
                         time(r.saved_at),
                         who(r.device, names),
                         format!("{what}{mark}"),
                     ],
-                ));
+                    target: Some(Target::Version(v.number)),
+                });
             }
             for n in &found.notes {
                 let what = match &n.what {
                     NoteKind::Moved(to) => format!("renamed or moved to {}", to.join("/")),
                     NoteKind::Deleted => "deleted".into(),
                 };
-                rows.push((
-                    n.seq,
-                    vec![String::new(), time(n.saved_at), who(n.device, names), what],
-                ));
+                rows.push(Row {
+                    seq: n.seq,
+                    cells: vec![String::new(), time(n.saved_at), who(n.device, names), what],
+                    target: None,
+                });
             }
-            let header = format!("Versions of {}, newest first:", shown(path));
-            Ok(table(header, rows, all, path))
+            format!("Versions of {}, newest first:", shown(path))
         }
         Some(EntryKind::Dir) => {
             let moments = timeline(history, path);
             if moments.is_empty() {
-                return Ok(vec![format!("Nothing has changed in {} yet.", shown(path))]);
+                return Ok(Entries {
+                    header: format!("Nothing has changed in {} yet.", shown(path)),
+                    rows,
+                });
             }
-            let rows = moments
-                .iter()
-                .map(|m| {
-                    let what = if m.files.is_empty() {
-                        counted(&m.folders, "folder", "folders")
-                    } else {
-                        counted(&m.files, "file", "files")
-                    };
-                    (m.last_seq, vec![time(m.minute), who(m.device, names), what])
-                })
-                .collect();
-            let header = format!("Changes in {}, newest first:", shown(path));
-            Ok(table(header, rows, all, path))
+            for m in &moments {
+                let what = if m.files.is_empty() {
+                    counted(&m.folders, "folder", "folders")
+                } else {
+                    counted(&m.files, "file", "files")
+                };
+                rows.push(Row {
+                    seq: m.last_seq,
+                    cells: vec![time(m.minute), who(m.device, names), what],
+                    target: Some(Target::Before(m.minute)),
+                });
+            }
+            format!("Changes in {}, newest first:", shown(path))
         }
-    }
+    };
+    rows.sort_by_key(|r| std::cmp::Reverse(r.seq));
+    Ok(Entries { header, rows })
+}
+
+/// The lines `klenba history <path> --all` prints for `entries`: the header, then one
+/// line per row, in the same order as the rows.
+pub fn lines(entries: &Entries, path: &[String]) -> Vec<String> {
+    table(entries.clone(), true, path)
+}
+
+/// What `klenba history <path>` prints: a file's versions, or a folder's changes.
+pub fn listing(
+    history: &[Revision],
+    path: &[String],
+    names: &HashMap<DeviceId, String>,
+    time: &dyn Fn(i64) -> String,
+    all: bool,
+) -> Result<Vec<String>> {
+    Ok(table(entries(history, path, names, time)?, all, path))
 }
 
 #[cfg(test)]
