@@ -343,7 +343,7 @@ async fn run(command: Command) -> klenba_client::Result<()> {
             }
         }
         Command::Tui => {
-            klenba_client::tui::run(&paths, configured_store(&paths)?, &mut prompt).await?;
+            klenba_client::tui::run(&paths, configured_store(&paths)?).await?;
         }
         Command::Restore {
             path,

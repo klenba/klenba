@@ -4,7 +4,7 @@ A full-screen terminal interface for looking through an account's folder history
 ## ADDED Requirements
 
 ### Requirement: Starting
-`klenba tui` SHALL open a full-screen interface for the signed-in account's synced folder. It SHALL refuse to start, saying why and changing nothing, when standard input or output is not a terminal, when this computer is not signed in, or when the history cannot be fetched. It SHALL give the terminal back as it found it when it exits, however it exits, including after an error or an interrupt.
+`klenba tui` SHALL open a full-screen interface for the signed-in account's synced folder. It SHALL refuse to start, saying why and changing nothing, when standard input or output is not a terminal, or when this computer is not signed in. It SHALL show the interface at once, with a loading message until the history has been fetched, so that a large history never looks like a hang; leaving SHALL work while it loads, and a history that cannot be fetched SHALL be said on the screen. It SHALL give the terminal back as it found it when it exits, however it exits, including after an error or an interrupt.
 
 #### Scenario: Not at a terminal
 - **WHEN** a script runs `klenba tui` with its output piped
@@ -13,6 +13,18 @@ A full-screen terminal interface for looking through an account's folder history
 #### Scenario: Not signed in
 - **WHEN** a user runs `klenba tui` on a computer that is not signed in
 - **THEN** the command fails with the not-signed-in exit code, as `klenba history` does
+
+#### Scenario: A large history loads
+- **WHEN** a user runs `klenba tui` and the history takes seconds to fetch
+- **THEN** the interface is drawn at once with a loading message, and the browser replaces it when the history has arrived
+
+#### Scenario: Leaving while it loads
+- **WHEN** a user presses `q` or Ctrl-C before the history has arrived
+- **THEN** the interface closes and the terminal is as before
+
+#### Scenario: The history cannot be fetched
+- **WHEN** the server cannot be reached while the history loads
+- **THEN** the interface says so on the screen, and `r` tries again
 
 #### Scenario: Leaving
 - **WHEN** a user presses the quit key

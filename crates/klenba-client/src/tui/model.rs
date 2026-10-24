@@ -130,6 +130,8 @@ pub struct State {
     pub message: Option<String>,
     /// A job is running: only its panel takes keys.
     pub busy: bool,
+    /// The first load of the history is still going: there is nothing to look at yet.
+    pub loading: bool,
     pub quit: bool,
 }
 
@@ -148,9 +150,21 @@ impl State {
             status: StatusView::default(),
             message: None,
             busy: false,
+            loading: false,
             quit: false,
         };
         state.enter(data, Vec::new());
+        state
+    }
+
+    /// The screen before the history has arrived: a loading panel over nothing.
+    pub fn loading() -> State {
+        let mut state = State::new(&Snapshot::default());
+        state.loading = true;
+        state.busy = true;
+        state.panel = Some(Panel::Working {
+            lines: vec!["Loading your history...".into()],
+        });
         state
     }
 
@@ -368,10 +382,14 @@ impl State {
             },
             // A running job takes no keys except an interrupt, which leaves it where it
             // is, as Ctrl-C does `klenba restore`: the next sync finishes what it started.
-            Panel::Working { .. } => (key == Key::Interrupt).then(|| {
-                self.quit = true;
-                Command::Quit
-            }),
+            // While the history first loads there is nothing to lose, so `q` leaves too.
+            Panel::Working { .. } => {
+                let leaves = key == Key::Interrupt || (self.loading && key == Key::Char('q'));
+                leaves.then(|| {
+                    self.quit = true;
+                    Command::Quit
+                })
+            }
             Panel::Done { .. } => {
                 self.panel = None;
                 None
@@ -593,6 +611,27 @@ mod tests {
             "refresh on the status tab refreshes the status"
         );
         assert_eq!(press(&mut state, &data, &[Key::Char('q')]), [Command::Quit]);
+    }
+
+    #[test]
+    fn while_the_history_loads_q_and_ctrl_c_leave() {
+        for key in [Key::Char('q'), Key::Interrupt] {
+            let data = Snapshot::default();
+            let mut state = State::loading();
+            assert!(state.busy && state.loading);
+            assert!(press(&mut state, &data, &[Key::Char('j'), Key::Enter]).is_empty());
+            assert_eq!(press(&mut state, &data, &[key]), [Command::Quit]);
+        }
+    }
+
+    #[test]
+    fn q_does_not_leave_a_restore_that_is_running() {
+        let data = photos();
+        let mut state = State::new(&data);
+        state.busy = true;
+        state.panel = Some(Panel::Working { lines: Vec::new() });
+        assert!(press(&mut state, &data, &[Key::Char('q')]).is_empty());
+        assert_eq!(press(&mut state, &data, &[Key::Interrupt]), [Command::Quit]);
     }
 
     #[test]

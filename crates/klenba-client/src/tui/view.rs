@@ -248,6 +248,13 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_says_it_is_loading_before_any_history_has_arrived() {
+        let state = State::loading();
+        let screen = screen(&state, 100, 20);
+        assert!(shows(&screen, "Loading your history"), "{screen:#?}");
+        assert!(shows(&screen, "klenba"), "the header is there: {screen:#?}");
+    }
+    #[test]
     fn deleted_entries_are_marked() {
         let data = data();
         let mut state = State::new(&data);

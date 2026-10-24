@@ -287,3 +287,41 @@ fn paths_the_server_refused_are_listed_with_why() {
     assert!(!lines.contains(&"Restored.".to_owned()));
     assert!(!state.busy);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_load_fills_the_screen_that_was_opened_empty() {
+    let (_server, a) = one_computer().await;
+    a.write("one.txt", "1");
+    a.synced().await;
+    let mut data = Snapshot::default();
+    let mut state = State::loading();
+    assert!(state.items.is_empty() && state.busy);
+
+    let (jobs, rx) = jobs(&a);
+    jobs.refresh();
+    let msg = tokio::task::block_in_place(|| rx.recv_timeout(Duration::from_secs(60))).unwrap();
+    assert!(!news(&mut state, &mut data, &mut None, msg));
+    assert_eq!(state.items.len(), 1);
+    assert!(!state.busy && !state.loading && state.panel.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_first_load_is_said_on_the_screen() {
+    let (server, a) = one_computer().await;
+    drop(server);
+    let mut data = Snapshot::default();
+    let mut state = State::loading();
+
+    let (jobs, rx) = jobs(&a);
+    jobs.refresh();
+    let msg = tokio::task::block_in_place(|| rx.recv_timeout(Duration::from_secs(60))).unwrap();
+    news(&mut state, &mut data, &mut None, msg);
+    let Some(Panel::Done { lines }) = &state.panel else {
+        panic!("no message: {:?}", state.panel);
+    };
+    assert!(
+        lines[0].starts_with("Could not fetch the history"),
+        "{lines:?}"
+    );
+    assert!(!state.busy);
+}

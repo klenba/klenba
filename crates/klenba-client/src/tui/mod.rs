@@ -31,7 +31,6 @@ use crate::error::{Error, Result};
 use crate::history::plan::Target;
 use crate::history::run::{self, Snapshot};
 use crate::keystore::KeyStore;
-use crate::prompt::Prompt;
 
 /// How long the screen waits for a key before looking for news from a job.
 const TICK: Duration = Duration::from_millis(50);
@@ -47,18 +46,14 @@ pub fn check_start(paths: &Paths, at_terminal: bool) -> Result<AccountConfig> {
     config::require(paths)
 }
 
-/// Opens the screen. The history is fetched first, before the screen is taken over, so a
-/// question about the keychain is asked as usual, and a failure leaves the terminal alone.
-pub async fn run(
-    paths: &Paths,
-    store: Arc<dyn KeyStore>,
-    prompt: &mut (dyn Prompt + Send),
-) -> Result<()> {
+/// Opens the screen at once, with a loading panel, and fetches the history as a job: a
+/// large history takes seconds, and a blank terminal looks like a hang. A question about
+/// the keychain is asked on the screen, and a failure is shown there.
+pub async fn run(paths: &Paths, store: Arc<dyn KeyStore>) -> Result<()> {
     check_start(
         paths,
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
     )?;
-    let data = run::snapshot(paths, store.clone(), prompt).await?;
     let (tx, rx) = channel();
     let jobs = Jobs {
         handle: tokio::runtime::Handle::current(),
@@ -66,9 +61,10 @@ pub async fn run(
         store,
         tx,
     };
+    jobs.refresh();
     let abandoned = tokio::task::block_in_place(|| {
         let (mut terminal, _given_back) = term::take();
-        events(&mut terminal, data, &jobs, &rx)
+        events(&mut terminal, Snapshot::default(), &jobs, &rx)
     })?;
     if abandoned {
         // A job was left running by ctrl-c. It would hold the process open until it
@@ -184,7 +180,7 @@ fn events(
     rx: &Receiver<Msg>,
 ) -> Result<bool> {
     let io = |e: std::io::Error| Error::other(format!("the terminal failed: {e}"));
-    let mut state = State::new(&data);
+    let mut state = State::loading();
     // Where a job's question is answered.
     let mut waiting: Option<Sender<Option<String>>> = None;
     loop {
@@ -276,6 +272,7 @@ pub fn news(
         }
         Msg::Loaded(Ok(fresh)) => {
             *data = fresh;
+            state.loading = false;
             state.reload(data);
             if matches!(state.panel, Some(Panel::Working { .. })) {
                 state.panel = None;
@@ -284,6 +281,7 @@ pub fn news(
         }
         Msg::Loaded(Err(e)) => {
             state.busy = false;
+            state.loading = false;
             state.panel = Some(Panel::Done {
                 lines: vec![format!("Could not fetch the history: {e}")],
             });

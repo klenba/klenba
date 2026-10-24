@@ -44,7 +44,7 @@ name as the sync matches names (normalized), most recent first or by name. Versi
 timeline views reuse `file_history` and `timeline`, so they agree with the commands by
 construction.
 
-**D4. Data is fetched once, then local.** Opening runs `history::run::history` (sync turn,
+**D4. Data is fetched once, then local.** Opening draws the screen at once with a loading panel, and runs `history::run::snapshot` (sync turn,
 fetch) once. Browsing reads that `Vec<Revision>` and the device names; nothing touches the
 server until refresh or restore. Status and devices fetch on opening that view and on
 refresh, through the same calls as `klenba status` and `klenba devices`, split from their

@@ -329,6 +329,9 @@ folder to see what changed in it and when. They are the lists `klenba history` p
 the version numbers are the same. It needs a terminal, so a script uses `klenba history`
 and `klenba restore`.
 
+The screen appears at once and says it is loading while your history is fetched, which
+can take several seconds the first time on a large folder. `q` leaves while it loads.
+
 | Key | What it does |
 |---|---|
 | up, down | Choose a file or folder, or a line of its versions or changes |
