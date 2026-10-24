@@ -14,6 +14,7 @@ use klenba_core::naming::name_tag;
 use klenba_protocol::{ChunkRef, DeviceId, Op, OpResult};
 
 use super::fetch::fetch;
+use super::index::HistoryIndex;
 use super::model::Revision;
 use super::plan::{Plan, Step, Summary, Target, plan, shown};
 use super::show::{below_folder, listing};
@@ -56,11 +57,25 @@ pub async fn history(
     result
 }
 
-/// The account's history and the names of its computers, as `klenba history` has them.
+/// The account's history and the names of its computers, as `klenba history` has them,
+/// with the index that lets a folder or file be looked at without replaying all of it.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub history: Vec<Revision>,
     pub names: HashMap<DeviceId, String>,
+    pub index: HistoryIndex,
+}
+
+impl Snapshot {
+    /// Builds the index, which takes a moment on a large history.
+    pub fn new(history: Vec<Revision>, names: HashMap<DeviceId, String>) -> Snapshot {
+        let index = HistoryIndex::build(&history);
+        Snapshot {
+            history,
+            names,
+            index,
+        }
+    }
 }
 
 /// The history and the names of the computers, brought up to date in one turn with the
@@ -75,7 +90,7 @@ pub async fn snapshot(
         let _turn = syncer.turn(prompt).await?;
         let history = refresh(&syncer).await?;
         let names = device_names(&syncer).await?;
-        Ok(Snapshot { history, names })
+        Ok(Snapshot::new(history, names))
     }
     .await;
     syncer.close().await;

@@ -208,10 +208,10 @@ mod tests {
     use crate::tui::model::{Key, StatusView, Typed};
 
     fn snapshot(history: Vec<Revision>) -> Snapshot {
-        Snapshot {
+        Snapshot::new(
             history,
-            names: HashMap::from([(DeviceId::from_bytes([1; 16]), "omarchy".to_owned())]),
-        }
+            HashMap::from([(DeviceId::from_bytes([1; 16]), "omarchy".to_owned())]),
+        )
     }
 
     fn on(mut r: Revision) -> Revision {

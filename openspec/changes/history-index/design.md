@@ -83,3 +83,24 @@ and its tests stay.
 ## Open Questions
 
 - Whether memory is acceptable: decided by the measurement in task 1.4, not before.
+
+## Results
+
+Measured on 240,502 revisions (500 folders of 480 files), release build:
+
+| | Replaying | Index |
+|---|---|---|
+| Build | | 140 ms, about 87 MB more memory |
+| List a folder of 480 files | 236 ms | 1.9 ms |
+| A file's versions | 704 ms | 0.03 ms |
+| A folder's changes | 449 ms | 0.5 ms |
+
+On the screen: loading builds the index (143 ms); opening takes 2 ms (it was 615 ms); entering a
+folder takes 1.9 ms (it was 888 ms); moving to a file or a folder takes at most 0.6 ms.
+
+The comparison with replaying found two mistakes in the first version of the index, both in
+the walk down a path (an entry that held a name at two levels of one path was left out of the
+second, and an entry on the way to a folder was never searched for what is below it). Both
+are fixed and the generated-history test now covers them. 20,000 generated histories
+(882,000 revisions) agree with replaying on every lookup: run it with `cargo test
+--release -p klenba-client --lib -- --ignored thorough`; the normal run uses 500.

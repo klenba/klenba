@@ -10,6 +10,7 @@
 
 pub mod browse;
 pub mod fetch;
+pub mod index;
 pub mod model;
 pub mod plan;
 pub mod run;

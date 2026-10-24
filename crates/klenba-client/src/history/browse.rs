@@ -45,15 +45,20 @@ pub fn items(history: &[Revision], path: &[String]) -> Vec<Item> {
     let folder_is_live = path.is_empty() || tree.find(path).is_some();
 
     let mut found: HashMap<String, Item> = HashMap::new();
-    // Which name in the folder each entry holds now.
+    // Which name in the folder each entry holds now, and how many entries hold each name.
     let mut holds: HashMap<EntryId, String> = HashMap::new();
+    let mut held: HashMap<String, usize> = HashMap::new();
     for r in history {
         let was = holds.remove(&r.id);
+        if let Some(old) = &was {
+            *held.get_mut(old).expect("a held name is counted") -= 1;
+        }
         if let Body::Live { name, .. } = &r.body
             && folders.contains(&r.parent)
         {
             let key = normalize(name);
             holds.insert(r.id, key.clone());
+            *held.entry(key.clone()).or_default() += 1;
             found.insert(
                 key,
                 Item {
@@ -67,8 +72,7 @@ pub fn items(history: &[Revision], path: &[String]) -> Vec<Item> {
         // Left its old name: deleted, renamed or moved away. Unless another entry has
         // taken that name since, the name is now empty.
         if let Some(old) = was
-            && holds.get(&r.id) != Some(&old)
-            && !holds.values().any(|held| *held == old)
+            && held[&old] == 0
             && let Some(item) = found.get_mut(&old)
         {
             item.deleted = true;

@@ -5,10 +5,10 @@ use std::collections::HashMap;
 
 use klenba_core::metadata::EntryKind;
 
-use crate::history::browse::{Item, items};
+use crate::history::browse::Item;
 use crate::history::plan::Target;
 use crate::history::run::Snapshot;
-use crate::history::show::{Entries, entries};
+use crate::history::show::Entries;
 use crate::time::format_time;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,14 +126,18 @@ impl Known {
     fn items(&mut self, data: &Snapshot, folder: &[String]) -> Vec<Item> {
         self.items
             .entry(folder.to_vec())
-            .or_insert_with(|| items(&data.history, folder))
+            .or_insert_with(|| data.index.items(&data.history, folder))
             .clone()
     }
 
     fn detail(&mut self, data: &Snapshot, path: &[String]) -> Option<Entries> {
         self.details
             .entry(path.to_vec())
-            .or_insert_with(|| entries(&data.history, path, &data.names, &format_time).ok())
+            .or_insert_with(|| {
+                data.index
+                    .entries(&data.history, path, &data.names, &format_time)
+                    .ok()
+            })
             .clone()
     }
 
@@ -445,10 +449,7 @@ mod tests {
     }
 
     fn data(history: Vec<Revision>) -> Snapshot {
-        Snapshot {
-            history,
-            names: names(),
-        }
+        Snapshot::new(history, names())
     }
 
     fn photos() -> Snapshot {
