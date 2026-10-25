@@ -18,3 +18,22 @@ An operator SHALL be able to delete a user, on the home server with `klenba-serv
 #### Scenario: Both servers
 - **WHEN** the same deletion runs on the home server and on the Worker
 - **THEN** both leave no row or chunk of the user's namespaces behind
+
+### Requirement: Scoped admin credentials
+A server with admin routes SHALL accept, besides the admin token, a provisioning token and a deletion token, each set as its own secret. The provisioning token SHALL allow creating invites, setting quotas and listing users with their usage and quota, and nothing else. The deletion token SHALL allow disabling and deleting users, and nothing else. The admin token SHALL keep allowing every admin route. A scoped token on a route outside its scope SHALL be refused as the admin routes refuse a wrong token. A token that is not set SHALL allow nothing.
+
+#### Scenario: Provisioning
+- **WHEN** the provisioning token creates an invite and sets a quota
+- **THEN** both succeed
+
+#### Scenario: Provisioning cannot delete
+- **WHEN** the provisioning token disables or deletes a user
+- **THEN** the request is refused and the user is unchanged
+
+#### Scenario: Deleting cannot provision
+- **WHEN** the deletion token creates an invite or sets a quota
+- **THEN** the request is refused and nothing changes
+
+#### Scenario: An unset token
+- **WHEN** no deletion token is set and a request presents an empty or made-up token for a deletion route
+- **THEN** the request is refused

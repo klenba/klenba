@@ -88,3 +88,17 @@ The provider's webhook secret and the credential the billing service uses agains
 #### Scenario: A failing call
 - **WHEN** the call to the API fails
 - **THEN** the log records the failure without the credential
+
+### Requirement: The public service cannot delete
+The part of the billing service that receives the provider's events and serves the pages SHALL hold no credential that can disable or delete a user. Deletion SHALL run only in a part with no public route, started by the clock.
+
+#### Scenario: A compromised webhook handler
+- **WHEN** the public part is made to call the API's disable or delete routes with the credential it holds
+- **THEN** the API refuses both
+
+### Requirement: A yearly plan lapses when its paid term ends
+A customer on a yearly plan who cancels SHALL keep the plan's quota until the end of the term they paid for. The lapse SHALL begin when that term ends without a renewal.
+
+#### Scenario: Cancelling a yearly plan in month 3
+- **WHEN** a yearly customer cancels in the third month
+- **THEN** their quota stays at the plan's size until the term ends, and the lapse begins then

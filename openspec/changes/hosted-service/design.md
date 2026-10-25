@@ -51,13 +51,13 @@ which the lapse policy depends on; Lemon Squeezy is being folded into Stripe; Po
 recovery is thin. The cost is a fee reported as 5% plus $0.50 per sale, which on $6 is
 about 13%, and a vendor whose subscriber list is not the owner's to move.
 
-**D2. Fixed monthly plans.** 100 GB at $6, 500 GB at $15, 1 TB at $27. A plan sets the
+**D2. Fixed plans, monthly or yearly.** Monthly: 100 GB at $6, 500 GB at $15, 1 TB at $27. Yearly is ten times monthly (two months free): $60, $150, $270, which cuts the fixed $0.50 fee from about 8% of a $6 payment to under 1% of $60. A plan sets the
 quota. Storage is the price floor (1 TB is $15.36 of R2), and the plans leave about $2 to
 $5 a month after the fee and typical use. No 2 TB plan: at R2's price it would lose money
 at any competitive price.
 
-**D3. A separate billing Worker.** It is the only holder of the provider's webhook secret
-and of an API credential, and it is the only public surface that can create users. It stays
+**D3. A separate billing Worker.** It holds the provider's webhook secret
+and a provisioning token (D8), and it is the only public surface that can create users. It stays
 apart from the API Worker so that a bug in it cannot change the API's routes, and the API
 Worker has no billing code. It keeps one small record per subscription (the provider's
 subscription ID, the username, the plan, the state and the lapse start) in its own
@@ -83,33 +83,36 @@ disabled, so the billing Worker's deletion is two calls: disable, then delete. B
 taken before a deletion still hold the data until they age out; the docs and the terms say
 so, and a task finds out how long they are kept.
 
-**D7. The deletion job.** A daily cron on the billing Worker. For each lapsed account past
+**D7. The deletion job.** A daily cron in its own Worker with no public route (D8). For each lapsed account past
 60 days it re-reads the provider's state, skips anything active, disables, deletes, and
 appends a row to a log that is kept after the account (username, time, usage, plan). A
 dry-run flag lists what it would do. A warning goes out at the lapse and again at 7 days
 before; the job refuses to delete an account that was not sent the second one.
 
-**D8. The checkout page is static.** It checks the username against the billing Worker,
+**D8. Two credentials, split by exposure.** The public webhook Worker holds a provisioning token (create invites, set quotas, list usage). The deletion job is a Worker with no public routes, run by a daily cron, and holds a deletion token (disable, delete). Neither can do the other's work, so a bug in the public Worker can give away accounts or quotas but cannot delete data. The admin token stays with the owner and is held by neither. The cost is a server change (two more secrets and a scope per admin route, with a rules test for each) and one more secret to keep.
+
+**D9. Email by Cloudflare Email Service.** The invite and the lapse warnings are sent from the Workers through the Email Service binding (Workers Paid plan: 3,000 messages a month included, then $0.35 per 1,000), so there is no further vendor or secret. Its documentation does not say it is out of beta, so a task proves delivery to real mailboxes before launch, and the post-checkout page shows the invite code as well. The deletion pass already refuses an account whose second warning is not recorded as sent, so a failing sender stops deletions, not just emails.
+
+**D10. Deleted data and backups.** The terms promise that a deleted account's data is gone from live storage at once and from backups within 14 days. The Worker keeps the newest 7 backups and takes one daily (`backup.rs`), so the rows leave backups in about 7 days; 14 leaves room for a failed prune. What lingers is ciphertext the operator cannot read. After any restore from a backup, the deletion log is applied again, so no deleted customer comes back.
+
+**D11. The billing Workers are crates in this workspace, deployed by hand.** `klenba-billing` (public) and `klenba-billing-cron` (deletion) sit under the pre-push hook, the wasm32 checks and `cargo deny`, and use the admin routes' types from `klenba-protocol`. Their secrets are Cloudflare secrets on each Worker. A client release tag does not deploy them: the owner deploys each with `npx wrangler deploy` from its crate, so a client release cannot change who is charged or deleted. Each `wrangler.toml` keeps `routes` explicit and has no `[env.*]` that inherits them.
+
+**D12. The checkout page is static.** It checks the username against the billing Worker,
 shows the terms (D6, lost key), and opens Paddle's hosted checkout with the username as
 custom data. The post-checkout page asks the billing Worker for the code by the checkout's
 ID and shows it once.
 
 ## Risks / Trade-offs
 
-- **The billing Worker holds an admin credential.** `KLENBA_ADMIN_TOKEN` can create users,
-  change any quota, disable and (after this change) delete any user. A bug or leak in a
-  public Worker is the most damaging failure in the system. Option: a second credential
-  that can only create invites, set quotas and disable and delete users it is told about,
-  with no user list. It costs a server change (a second token and a scope per route) and
-  a rules test, and it removes none of the deletion power. Not decided.
+- **The billing service holds credentials.** The provisioning token in the public Worker can create accounts and set quotas, so a leak gives away free storage (bounded by the quotas it sets, and visible in usage) but deletes nothing. The deletion token sits in a Worker with no public route, so reaching it takes a flaw in Cloudflare's cron path or the owner's deploy, not a request. The admin token is in neither.
 - **Deletion cannot be undone.** The dry run, the second warning, the active-subscription
   check and the disable-first rule are the safeguards; a wrong clock or a wrong state from
   the provider is still enough to delete a paying customer's data. The job's first month
   should run in dry-run only.
 - **The fixed fee on a cheap plan.** About 13% of $6 on monthly billing, about 6% on a
-  yearly $60. Yearly billing helps and costs conversion.
+  yearly $60. Yearly is offered; it costs a refund path for customers who leave early, and the lapse of a yearly customer starts when the paid term ends.
 - **Churn costs.** A customer who rewrites a million files a month costs about $18.50,
-  more than the 100 GB plan. A fair-use allowance would cap it and adds a limit customers
+  more than the 100 GB plan. No allowance at launch: a limit is a counter, an error and a number customers rely on, for a risk not yet sized. Instead each account's monthly file changes are watched (task 7.3), with a threshold to step in. A fair-use allowance would cap it and adds a limit customers
   must understand. Not added until real use shows it.
 - **Provider approval.** An end-to-end encrypted storage product may not be accepted, and
   terms for prices under $10 may differ. If refused, the choice reopens (D1).
@@ -121,12 +124,7 @@ ID and shows it once.
 1. Paddle: will it approve this product, on what terms below $10, and what do payouts to
    an Australian bank cost (a SWIFT payout is reported at about $15 each)? The owner
    asks Paddle; D1 stands until the answer.
-2. Does the billing Worker get `KLENBA_ADMIN_TOKEN` or the narrower credential above?
-3. Monthly only, or monthly and yearly (and at what yearly price)?
-4. Which email provider sends the invite and the warnings?
-5. Is a fair-use allowance on file changes needed before launch?
-6. How long are backups kept, and what do the terms promise about deleted data in them?
-7. Where does the billing Worker live? A crate in this workspace (like `klenba-worker`)
-   would put it under the pre-push hook's checks and the wasm32 build; a separate
-   repository would keep its secrets and releases apart from the API's. Leaning to the
-   workspace; not decided.
+
+Decided with the owner while writing this change: the credential split (D8), monthly and
+yearly plans (D2), email by Cloudflare (D9), no fair-use allowance at launch with monitoring
+in its place (task 7.3), the 14-day backup promise (D10) and the crate layout (D11).

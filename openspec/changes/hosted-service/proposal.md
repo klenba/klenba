@@ -30,8 +30,8 @@ the fixed fee per payment is large against a $6 plan.
   `over_quota` answer); they are warned by email; after 60 days the account's data is
   deleted. Deletion has a dry-run mode, logs every account it removes, and never touches an
   account whose subscription is active.
-- A new admin route to **delete a user and their data**, because none exists. This is the
-  only change to the server.
+- A new admin route to **delete a user and their data**, because none exists, and two **scoped admin tokens** (provisioning and deletion) so that the public billing Worker cannot delete. These are the
+  only changes to the server.
 - Nothing changes in the protocol's other routes, the format, the local state schema or the
   Worker's tables.
 
@@ -42,17 +42,17 @@ the fixed fee per payment is large against a $6 plan.
   read-only account and then a deletion.
 
 ### Modified Capabilities
-- `server-admin`: an operator can delete a user, with the data of the namespaces they own.
+- `server-admin`: an operator can delete a user, with the data of the namespaces they own; and a provisioning and a deletion token each allow only their own routes.
 
 ## Impact
 
-- New: the billing Worker (its own deployment and secrets: Paddle's webhook secret and an
-  admin credential), the static pages, and an email sender.
+- New: the billing Workers (a public one and a cron-only deletion one, each with its own secrets: Paddle's webhook secret and a provisioning token for the first, a deletion token for the second),
+  the static pages, and an email sender.
 - `klenba-rules`, `klenba-server`, `klenba-worker`: delete-user, with conformance cases run
   by both backends; `klenba admin` and `klenba-server admin` gain a command; docs/protocol.md
   and docs/server.md change with it.
 - Open and not decided here (design.md): Paddle's approval of the product, its terms below
-  $10 and its payout fees to an Australian bank; a narrower admin credential for the
-  billing Worker; monthly versus yearly prices; the email provider; a fair-use allowance.
+  $10 and its payout fees to an Australian bank; (the credential split is decided);
+  monthly versus yearly prices; the email provider; a fair-use allowance.
 - Non-goals: a GUI, a cheaper storage backend, a website beyond the checkout and status
   pages, any change to the protocol's other routes or the format.
