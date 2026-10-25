@@ -21,6 +21,7 @@ the fixed fee per payment is large against a $6 plan.
 - A **billing Worker**, deployed apart from the API, that receives Paddle's signed webhooks
   and calls the API's existing admin routes: it creates the invite when a subscription
   starts and sets the quota for the plan.
+- A **product site** (static, at `klenba.app`): what klenba is, the plans, how to install it, and its terms, privacy and refund pages. The merchant of record reviews it before approving the product, so it comes first.
 - A **checkout page** (static) where the customer picks a plan and a username, and a
   **post-checkout page** that shows the invite code; the code is also emailed.
 - Plans: 100 GB at $6, 500 GB at $15 and 1 TB at $27 a month. Premium pricing, tried with a
@@ -46,7 +47,7 @@ the fixed fee per payment is large against a $6 plan.
 
 ## Impact
 
-- New: the billing Workers (a public one and a cron-only deletion one, each with its own secrets: Paddle's webhook secret and a provisioning token for the first, a deletion token for the second),
+- New: `site/`, the product site, served at `klenba.app` and deployed by the owner. The billing Workers (a public one and a cron-only deletion one, each with its own secrets: Paddle's webhook secret and a provisioning token for the first, a deletion token for the second),
   the static pages, and an email sender.
 - `klenba-rules`, `klenba-server`, `klenba-worker`: delete-user, with conformance cases run
   by both backends; `klenba admin` and `klenba-server admin` gain a command; docs/protocol.md
@@ -54,5 +55,5 @@ the fixed fee per payment is large against a $6 plan.
 - Open and not decided here (design.md): Paddle's approval of the product, its terms below
   $10 and its payout fees to an Australian bank; (the credential split is decided);
   monthly versus yearly prices; the email provider; a fair-use allowance.
-- Non-goals: a GUI, a cheaper storage backend, a website beyond the checkout and status
+- Non-goals: a GUI, a cheaper storage backend, a website beyond the product site, the checkout and status
   pages, any change to the protocol's other routes or the format.

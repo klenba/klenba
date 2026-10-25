@@ -112,7 +112,7 @@ ID and shows it once.
 - **The fixed fee on a cheap plan.** About 13% of $6 on monthly billing, about 6% on a
   yearly $60. Yearly is offered; it costs a refund path for customers who leave early, and the lapse of a yearly customer starts when the paid term ends.
 - **Churn costs.** A customer who rewrites a million files a month costs about $18.50,
-  more than the 100 GB plan. No allowance at launch: a limit is a counter, an error and a number customers rely on, for a risk not yet sized. Instead each account's monthly file changes are watched (task 7.3), with a threshold to step in. A fair-use allowance would cap it and adds a limit customers
+  more than the 100 GB plan. No allowance at launch: a limit is a counter, an error and a number customers rely on, for a risk not yet sized. Instead each account's monthly file changes are watched (task 8.3), with a threshold to step in. A fair-use allowance would cap it and adds a limit customers
   must understand. Not added until real use shows it.
 - **Provider approval.** An end-to-end encrypted storage product may not be accepted, and
   terms for prices under $10 may differ. If refused, the choice reopens (D1).
@@ -127,4 +127,14 @@ ID and shows it once.
 
 Decided with the owner while writing this change: the credential split (D8), monthly and
 yearly plans (D2), email by Cloudflare (D9), no fair-use allowance at launch with monitoring
-in its place (task 7.3), the 14-day backup promise (D10) and the crate layout (D11).
+in its place (task 8.3), the 14-day backup promise (D10) and the crate layout (D11).
+
+**D13. A product site, first.** The merchant of record reviews the seller's site (what the
+product is, its pricing, terms, privacy and refund policies, contact) before it approves
+the product, so the site is the first task group. It is plain HTML and CSS in `site/`,
+served by a Cloudflare Worker with static assets at `klenba.app` and deployed by the
+owner, and needs no script until the checkout page. What it says about privacy is limited
+to the format's threat model: the operator sees storage used, counts, approximate sizes,
+tree shape and when devices sync, and cannot see contents, names or keys. The legal pages
+are drafts from the decisions in this change; they need a qualified reader before
+launch, and Australian consumer law gives customers guarantees the terms cannot exclude.

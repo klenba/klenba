@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install klenba</title>
+<meta name="description" content="Install the klenba command-line program on macOS and Linux.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="/">klenba</a>
+<nav aria-label="Main">
+<a href="/pricing">Pricing</a>
+<a href="/install" aria-current="page">Install</a>
+<a href="/privacy">Privacy</a>
+<a href="/contact">Contact</a>
+</nav>
+</header>
+<main>
+<h1>Install klenba</h1>
+<p class="lede">klenba runs on macOS (Apple silicon and Intel) and on Linux (x86_64 and aarch64). Each release is signed with klenba's release key.</p>
+
+<h2>macOS</h2>
+<p>With <a href="https://brew.sh">Homebrew</a>:</p>
+<pre><code>brew install klenba/klenba/klenba</code></pre>
+<p><code>brew upgrade</code> brings later releases.</p>
+
+<h2>Debian and Ubuntu</h2>
+<pre><code>sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSLo /etc/apt/keyrings/klenba.asc https://dl.klenba.app/klenba.asc
+echo "deb [signed-by=/etc/apt/keyrings/klenba.asc] https://dl.klenba.app/apt stable main" | sudo tee /etc/apt/sources.list.d/klenba.list
+sudo apt update
+sudo apt install klenba</code></pre>
+
+<h2>Fedora</h2>
+<pre><code>sudo curl -fsSLo /etc/yum.repos.d/klenba.repo https://dl.klenba.app/rpm/klenba.repo
+sudo dnf install klenba</code></pre>
+<p>dnf asks to import klenba's key the first time.</p>
+
+<h2>Arch and Omarchy</h2>
+<pre><code>curl -fsSL https://dl.klenba.app/klenba.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key 5CB29F0BB18843D8B76C41B04CA20C67FC79F12B
+printf '\n[klenba]\nServer = https://dl.klenba.app/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu klenba</code></pre>
+
+<h2>The release key</h2>
+<p>The key is at <a href="https://dl.klenba.app/klenba.asc">dl.klenba.app/klenba.asc</a>. Its fingerprint is:</p>
+<pre><code>5CB2 9F0B B188 43D8 B76C  41B0 4CA2 0C67 FC79 F12B</code></pre>
+
+<h2>Then</h2>
+<p>With a klenba subscription you receive an invite code. Sign up with it, and write down the 24 recovery words klenba shows you:</p>
+<pre><code>klenba signup https://api.klenba.app</code></pre>
+<p>klenba asks for the code, then for a password. Keep the recovery words on paper somewhere safe: they are the only way back in if you forget your password, and nobody can recover your account for you.</p>
+</main>
+<footer>
+<nav aria-label="Legal">
+<a href="/terms">Terms of service</a>
+<a href="/privacy">Privacy policy</a>
+<a href="/refunds">Refund policy</a>
+<a href="/contact">Contact</a>
+</nav>
+<p>klenba is operated by Yuri Tománek, Australia.</p>
+</footer>
+</body>
+</html>

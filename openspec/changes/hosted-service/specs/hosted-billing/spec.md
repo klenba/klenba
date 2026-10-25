@@ -102,3 +102,14 @@ A customer on a yearly plan who cancels SHALL keep the plan's quota until the en
 #### Scenario: Cancelling a yearly plan in month 3
 - **WHEN** a yearly customer cancels in the third month
 - **THEN** their quota stays at the plan's size until the term ends, and the lapse begins then
+
+### Requirement: A public site describes the service
+A site at the service's own domain SHALL describe what the service is and how it keeps files private, SHALL list the plans with their prices, SHALL give the installation commands, and SHALL carry the terms of service, the privacy policy and the refund policy and a way to contact the operator. What the site says about the operator's visibility into files SHALL match the format's threat model, and what it says about lapse and deletion SHALL match this specification.
+
+#### Scenario: Reading the site before buying
+- **WHEN** a visitor opens the site
+- **THEN** they can find the plans and prices, the install commands, the terms, the privacy policy, the refund policy and a contact address without signing in
+
+#### Scenario: What the operator can see
+- **WHEN** the site says what the operator can see of a customer's files
+- **THEN** it lists what the format's threat model lists and claims no more privacy than that

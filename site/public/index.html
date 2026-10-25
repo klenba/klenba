@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>klenba: encrypted file sync for the terminal</title>
+<meta name="description" content="klenba keeps a folder in sync between your computers. Files are encrypted before they leave your computer, so the server cannot read them.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="/">klenba</a>
+<nav aria-label="Main">
+<a href="/pricing">Pricing</a>
+<a href="/install">Install</a>
+<a href="/privacy">Privacy</a>
+<a href="/contact">Contact</a>
+</nav>
+</header>
+<main>
+<h1>Your files, encrypted before they leave your computer.</h1>
+<p class="lede">klenba keeps a folder in sync between your computers. The server stores your files but cannot read them, and neither can we.</p>
+<p><a class="button" href="/pricing">See the plans</a> &nbsp; <a href="/install">Install klenba</a></p>
+
+<h2>What it does</h2>
+<ul>
+<li><strong>Syncs a folder.</strong> Run <code>klenba start</code> once. A change in your folder reaches your other computers within seconds, and klenba starts again whenever you log in.</li>
+<li><strong>Keeps every version.</strong> The server keeps each version of every file, including files you deleted. <code>klenba history</code> lists them, <code>klenba restore</code> puts a file or a whole folder back as it was at a time you choose, and <code>klenba tui</code> lets you look through the history in your terminal.</li>
+<li><strong>Stays out of your way.</strong> When two computers change the same file, klenba keeps both. It waits instead of deleting a lot of files at once until you say so.</li>
+</ul>
+
+<h2>Private by design</h2>
+<p>File contents and file names are encrypted on your computer with XChaCha20-Poly1305 before they are uploaded. Your keys come from your password, stretched with Argon2id, and from a 24-word recovery key that only you hold. The server never has a key.</p>
+<p>That has a price, and we say it plainly: <strong>if you lose both your password and your recovery key, nobody can get your files back, including us.</strong> Read <a href="/privacy#sees">what the server can and cannot see</a> before you decide.</p>
+
+<h2>Who it is for</h2>
+<p>klenba is a command-line program for macOS (Apple silicon and Intel) and Linux (x86_64 and aarch64). There is no desktop app yet. If you want something to click on, klenba is not that yet.</p>
+
+<h2>Plans</h2>
+<p>Three storage plans, billed monthly or yearly: 100 GB, 500 GB and 1 TB. <a href="/pricing">Prices and terms</a>.</p>
+</main>
+<footer>
+<nav aria-label="Legal">
+<a href="/terms">Terms of service</a>
+<a href="/privacy">Privacy policy</a>
+<a href="/refunds">Refund policy</a>
+<a href="/contact">Contact</a>
+</nav>
+<p>klenba is operated by Yuri Tománek, Australia.</p>
+</footer>
+</body>
+</html>

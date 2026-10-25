@@ -1,0 +1,13 @@
+# The product site at klenba.app: static pages in public/, served by a Worker with static
+# assets. Deployed by the owner, from this directory, with the wrangler the API Worker pins:
+#   npx wrangler@4.145.0 deploy
+# Preview locally with `npx wrangler@4.145.0 dev`.
+name = "klenba-site"
+compatibility_date = "2025-09-01"
+workers_dev = false
+routes = [{ pattern = "klenba.app", custom_domain = true }]
+
+[assets]
+directory = "./public"
+html_handling = "auto-trailing-slash"
+not_found_handling = "404-page"
