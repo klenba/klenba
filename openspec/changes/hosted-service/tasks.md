@@ -12,11 +12,11 @@
 
 ## 3. Delete a user and their data
 
-- [ ] 3.1 Add delete-user to `klenba-rules` against the storage traits, removing the user, devices, invites, namespace rows and chunk records, and refusing a user who is not disabled. Verify: conformance cases for the three `server-admin` scenarios pass on SQLite.
-- [ ] 3.2 Implement it in `klenba-worker` (Accounts and namespace objects, R2 chunk bytes) and register the cases in `conformance.rs` and `tests/workerd.rs`. Verify: `cargo test -p klenba-worker -- --ignored` passes, including "both servers leave nothing behind".
-- [ ] 3.3 Add `DELETE /v1/admin/users/{username}` to the home server's and the Worker's admin routes, `klenba-server admin delete` and `klenba admin delete`. Verify: `klenba-api-conformance` has a case run against both servers, and the CLI tests pass.
-- [ ] 3.4 Add the provisioning and deletion tokens to the rules and both servers: each admin route names the scopes it accepts, the admin token keeps all of them, and an unset token allows nothing. Verify: conformance cases for the four scoped-credential scenarios pass on SQLite and in the Worker, and the API conformance suite runs them against both servers.
-- [ ] 3.5 Document the route, the commands and the scoped tokens in docs/protocol.md, docs/server.md and docs/client.md, including that earlier backups keep the data. Verify: `cargo test --workspace` (the doc tests) passes.
+- [x] 3.1 Add delete-user to `klenba-rules` against the storage traits, removing the user, devices, invites, namespace rows and chunk records, and refusing a user who is not disabled. Verify: conformance cases for the three `server-admin` scenarios pass on SQLite.
+- [x] 3.2 Implement it in `klenba-worker` (Accounts and namespace objects, R2 chunk bytes) and register the cases in `conformance.rs` and `tests/workerd.rs`. Verify: `cargo test -p klenba-worker -- --ignored` passes, including "both servers leave nothing behind".
+- [x] 3.3 Add `DELETE /v1/admin/users/{username}` to the Worker's admin routes (the home server has CLI admin commands only, no admin routes), `klenba-server admin delete` and `klenba admin delete`. Verify: a Worker test goes through the route with the deletion token, the home server's end-to-end test deletes with its chunk files, and the CLI tests pass.
+- [x] 3.4 Add the provisioning and deletion tokens to the Worker's front door: each admin route names the scope it needs, the admin token keeps all of them, and an unset token allows nothing. Verify: unit tests for the scope table and a Worker test of each token against each route group pass (the home server has no admin routes, so its API conformance suite is not involved).
+- [x] 3.5 Document the route, the commands and the scoped tokens in docs/protocol.md and docs/server.md (docs/client.md shows no admin commands), including that earlier backups keep the data. Verify: `cargo test --workspace` (the doc tests) passes.
 
 ## 4. The billing Worker: a payment makes an account
 

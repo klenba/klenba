@@ -115,6 +115,15 @@ pub enum AccountsCall {
         username: String,
         quota_bytes: Option<u64>,
     },
+    /// The namespaces of `username`, as hex, once they may be deleted: they exist and are
+    /// disabled.
+    AdminDeletable {
+        username: String,
+    },
+    /// Deletes `username`'s records, after their namespaces were purged.
+    AdminDeleteRecords {
+        username: String,
+    },
     /// Loads a home server's accounts into an empty object (`crate::import`), or with
     /// `dry_run` says whether it would.
     ImportAccounts {
@@ -359,6 +368,13 @@ impl AccountsObject {
                 quota_bytes,
             } => {
                 run!(admin::set_quota(&s, &username, quota_bytes).await)
+            }
+            AccountsCall::AdminDeletable { username } => run!({
+                let (_, owned) = admin::deletable(&s, &username).await?;
+                Ok(owned.iter().map(NamespaceId::to_hex).collect::<Vec<_>>())
+            }),
+            AccountsCall::AdminDeleteRecords { username } => {
+                run!(admin::delete_records(&s, &username).await)
             }
             AccountsCall::ImportAccounts { import, dry_run } => {
                 run!(crate::import::import_accounts(s, import, dry_run).await)

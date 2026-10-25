@@ -57,6 +57,10 @@ enum Admin {
     /// import` on Cloudflare. Run it with the server stopped. The file is readable only
     /// by you: keep it private, and delete it after the import.
     Export { file: std::path::PathBuf },
+    /// Delete a user and the data of everything they own, chunk bytes included. The user
+    /// must be disabled first; deleting cannot be undone. Backups already taken keep the
+    /// data until they are replaced.
+    Delete { username: String },
 }
 
 /// The admin commands that work on users, in the database alone.
@@ -233,6 +237,12 @@ async fn run(command: Command, config: Config) -> Result<(), Box<dyn std::error:
                 file.display()
             );
             println!("It holds the server secret: delete it once it is imported.");
+            data.store.close().await;
+        }
+        Command::Admin(Admin::Delete { username }) => {
+            let data = datadir::open(&config.data_dir, &config.chunk_store).await?;
+            admin::delete_user(&data.store, &data.blobs, &username).await?;
+            println!("Deleted {username} and their data.");
             data.store.close().await;
         }
         Command::Admin(Admin::BackupKey) => print_backup_key(),

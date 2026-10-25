@@ -768,6 +768,26 @@ impl AccountTx for SqliteAccountTx {
             .collect()
     }
 
+    async fn delete_user(&mut self, user: UserId) -> StoreResult<bool> {
+        for statement in [
+            "DELETE FROM devices WHERE user_id = ?1",
+            "DELETE FROM invites WHERE user_id = ?1",
+            "DELETE FROM mounts WHERE user_id = ?1 \
+             OR namespace_id IN (SELECT id FROM namespaces WHERE owner_user_id = ?1)",
+            "DELETE FROM namespaces WHERE owner_user_id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(&user.as_bytes()[..])
+                .execute(self.conn()?)
+                .await?;
+        }
+        let removed = sqlx::query("DELETE FROM users WHERE id = ?")
+            .bind(&user.as_bytes()[..])
+            .execute(self.conn()?)
+            .await?;
+        Ok(removed.rows_affected() > 0)
+    }
+
     async fn insert_namespace(&mut self, namespace: NamespaceId, owner: UserId) -> StoreResult<()> {
         sqlx::query("INSERT INTO namespaces (id, owner_user_id) VALUES (?, ?)")
             .bind(&namespace.as_bytes()[..])
@@ -1301,6 +1321,23 @@ impl NamespaceTx for SqliteNamespaceTx {
             .fetch_optional(self.conn()?)
             .await?
             .map_or(Ok(0), |row| uint(&row, "usage_bytes"))
+    }
+
+    async fn purge(&mut self) -> StoreResult<()> {
+        let namespace = self.ns;
+        for statement in [
+            "DELETE FROM revision_chunks WHERE namespace_id = ?",
+            "DELETE FROM revisions WHERE namespace_id = ?",
+            "DELETE FROM entries WHERE namespace_id = ?",
+            "DELETE FROM chunks WHERE namespace_id = ?",
+            "UPDATE namespaces SET seq = 0, usage_bytes = 0 WHERE id = ?",
+        ] {
+            sqlx::query(statement)
+                .bind(&namespace.as_bytes()[..])
+                .execute(self.conn()?)
+                .await?;
+        }
+        Ok(())
     }
 }
 

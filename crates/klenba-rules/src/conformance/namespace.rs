@@ -1100,3 +1100,49 @@ pub async fn sweeping_leftovers<S: FreshNamespace>(store: S) {
         "only this namespace's bytes"
     );
 }
+
+pub async fn purging_empties_a_namespace<S: FreshNamespace>(store: S) {
+    let ns = store.fresh_namespace(1).await;
+    let chunk = ChunkId::from_bytes([4; 32]);
+    let mut tx = store.write_namespace(ns).await.unwrap();
+    let seq = tx.next_seq().await.unwrap();
+    let file = entry(2, EntryId::ROOT, EntryKind::File, 2, seq);
+    tx.insert_chunk(chunk, 100, 10, &BlobName::Suffix("a1".into()))
+        .await
+        .unwrap();
+    tx.add_usage(100).await.unwrap();
+    tx.put_entry(&file).await.unwrap();
+    tx.insert_revision(&RevisionRow {
+        entry_id: file.entry_id,
+        rev: 1,
+        seq,
+        parent_id: EntryId::ROOT,
+        kind: EntryKind::File,
+        name_tag: file.name_tag,
+        deleted: false,
+        encrypted_metadata: vec![1],
+        device_id: None,
+        created_at: 20,
+        chunks: vec![ChunkRef {
+            id: chunk,
+            encrypted_len: 100,
+        }],
+    })
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    for _ in 0..2 {
+        let mut tx = store.write_namespace(ns).await.unwrap();
+        tx.purge().await.unwrap();
+        tx.commit().await.unwrap();
+
+        let mut tx = store.read_namespace(ns).await.unwrap();
+        assert_eq!(tx.seq().await.unwrap(), 0);
+        assert_eq!(tx.usage().await.unwrap(), 0);
+        assert!(tx.changed_entries(0, 10).await.unwrap().is_empty());
+        assert!(tx.revisions_since(0, 10).await.unwrap().is_empty());
+        assert!(tx.chunk_sizes(&[chunk]).await.unwrap().is_empty());
+        assert_eq!(tx.entry(EntryId::from_bytes([2; 16])).await.unwrap(), None);
+    }
+}

@@ -162,7 +162,7 @@ async fn test_routes_need_the_test_token() {
 
 // ---- klenba-rules' namespace cases, inside the Worker ------------------------------------
 
-const CASES: [&str; 17] = [
+const CASES: [&str; 18] = [
     "an_empty_namespace_reads_empty",
     "entries_revisions_and_chunks",
     "batched_reads",
@@ -180,6 +180,7 @@ const CASES: [&str; 17] = [
     "recording_chunks",
     "cleanup_of_uncommitted_chunks",
     "sweeping_leftovers",
+    "purging_empties_a_namespace",
 ];
 
 #[tokio::test]
@@ -203,7 +204,7 @@ async fn the_namespace_cases_pass_inside_the_worker() {
     assert!(failed.is_empty(), "failed: {failed:?}\n{}", w.log_tail());
 }
 
-const ACCOUNTS_CASES: [&str; 14] = [
+const ACCOUNTS_CASES: [&str; 15] = [
     "reachable",
     "invites_and_users",
     "devices",
@@ -218,6 +219,7 @@ const ACCOUNTS_CASES: [&str; 14] = [
     "password_and_recovery_key_changes",
     "recovery_bundle_and_recover",
     "revoked_devices_and_disabled_users",
+    "deleting_a_user_removes_what_is_theirs",
 ];
 
 #[tokio::test]

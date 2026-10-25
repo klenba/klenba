@@ -191,6 +191,63 @@ async fn admin_changes_apply_to_a_running_server() {
     assert_eq!(bob.client.account().await.unwrap().quota_bytes, None);
 }
 
+#[tokio::test]
+async fn a_user_is_deleted_with_their_chunks_while_the_server_runs() {
+    let server = TestServer::start().await;
+    let bob = server.signup("bob", "pw").await;
+    let (id, envelope) = bob.encrypt_file(&[7u8; 200]).remove(0);
+    bob.client
+        .upload_chunk(bob.namespace_id, id, envelope)
+        .await
+        .unwrap();
+    let data = server.dir.path().to_path_buf();
+    let chunk_files = |data: &Path| {
+        let mut files = 0;
+        let mut dirs = vec![data.join(klenba_server::datadir::CHUNKS_DIR)];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => dirs.push(entry.path()),
+                    Ok(_) => files += 1,
+                    Err(_) => {}
+                }
+            }
+        }
+        files
+    };
+    assert_eq!(chunk_files(&data), 1);
+    let run = move |args: &'static [&'static str]| {
+        let data = data.clone();
+        async move {
+            tokio::task::spawn_blocking(move || klenba_server(&data, args))
+                .await
+                .unwrap()
+        }
+    };
+
+    let refused = run(&["admin", "delete", "bob"]).await;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("disable"));
+    assert!(bob.client.account().await.is_ok(), "still there");
+
+    stdout(&run(&["admin", "disable", "bob"]).await);
+    assert!(stdout(&run(&["admin", "delete", "bob"]).await).contains("Deleted bob"));
+
+    assert!(!stdout(&run(&["admin", "users"]).await).contains("bob"));
+    assert_eq!(
+        bob.client.account().await.unwrap_err().status(),
+        Some(401),
+        "the device went with the user"
+    );
+    let data = server.dir.path().to_path_buf();
+    assert_eq!(chunk_files(&data), 0, "the chunk's bytes are gone");
+    assert!(
+        stdout(&run(&["admin", "invite", "bob"]).await).contains("valid until"),
+        "the username is free again"
+    );
+    assert!(!run(&["admin", "delete", "nobody"]).await.status.success());
+}
+
 // ---- The export for the move to Cloudflare ----------------------------------------------
 
 /// The export holds every row of a server in use, its sequence value, usage and secret.

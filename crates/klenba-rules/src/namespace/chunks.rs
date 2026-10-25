@@ -177,6 +177,25 @@ impl<S: NamespaceStore, B: BlobStore, N: Notifier> Namespace<S, B, N> {
         }
         Ok(unrecorded)
     }
+
+    /// Removes everything the namespace holds, for deleting its owner: the chunk bytes
+    /// first, then the records, so that a failure part-way leaves records that still name
+    /// what is left, and the call can be made again.
+    pub async fn purge(&self) -> ApiResult<()> {
+        for blob in self.blobs.list(self.id).await? {
+            self.blobs.delete(self.id, blob.id, &blob.name).await?;
+        }
+        self.forget_everything().await
+    }
+
+    /// [`purge`](Self::purge)'s database step, in one write transaction: removes every
+    /// entry, revision and chunk record. The chunk bytes are deleted separately.
+    pub async fn forget_everything(&self) -> ApiResult<()> {
+        let mut tx = self.store.write_namespace(self.id).await?;
+        tx.purge().await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
 /// Deletes bytes nothing records. A failure is only logged: the daily sweep removes them.

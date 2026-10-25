@@ -156,6 +156,18 @@ klenba-server admin enable bob
 - `disable` blocks a user's logins and every request from their devices at once;
   `enable` lifts the block.
 
+To remove a user for good, disable them first, then delete them:
+
+```sh
+klenba-server admin disable bob
+klenba-server admin delete bob
+```
+
+`delete` removes the user, their devices, their invites and every folder and chunk they
+own, and frees the username. It cannot be undone, and it refuses a user who is not
+disabled. Backups taken before it still hold the data until they are replaced: the
+newest 7 are kept, so it is gone from all of them 7 days later.
+
 The admin cannot read anyone's files, and cannot reset a password: a user who loses
 both their password and their recovery key loses their data. Users revoke their own
 lost devices from their other devices.
@@ -414,12 +426,31 @@ klenba admin users
 klenba admin quota bob 50GiB
 klenba admin disable bob
 klenba admin enable bob
+klenba admin delete bob
 ```
 
 The commands work as in [Manage users](#manage-users). They go to the server this
 computer is signed in to, or to the one named with `--server`. The first time, they ask
 for the admin token, and keep it in the system keychain under the server's address. If
 the server refuses it, it is forgotten, and the next command asks again.
+
+The Worker also takes two narrower tokens, for programs that run beside it and should
+not hold the admin token. Each is a secret, set like the admin token, and opens only its
+own routes; the admin token opens all of them:
+
+| Secret | Opens |
+| --- | --- |
+| `KLENBA_PROVISIONING_TOKEN` | creating invites, listing users and setting quotas |
+| `KLENBA_DELETION_TOKEN` | disabling and deleting users |
+
+```sh
+npx wrangler secret put KLENBA_PROVISIONING_TOKEN
+npx wrangler secret put KLENBA_DELETION_TOKEN
+```
+
+Backups and imports need the admin token. Without a token that could open a route, the
+route is not there. Neither narrower token can read anyone's files, as the admin token
+cannot.
 
 ### Back up on Cloudflare
 

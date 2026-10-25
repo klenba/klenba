@@ -54,3 +54,27 @@ pub async fn sweep(
     }
     Ok(Ok(leftovers.len()))
 }
+
+/// Removes everything the namespace holds, for deleting its owner: its bytes in R2, then
+/// its records as one call, so that a failure part-way leaves records that still name what
+/// is left and the call can be made again. The cleanup alarm is cancelled: there is
+/// nothing left for it to do.
+pub async fn purge(
+    state: &State,
+    store: &DoStore,
+    chunks: &Chunks,
+    ns: &ObjectNamespace,
+) -> Result<ApiResult<()>> {
+    for blob in chunks.list(ns.id()).await? {
+        chunks.delete(ns.id(), blob.id, &blob.name).await?;
+    }
+    let namespace = ns.clone();
+    let forgotten = async move { namespace.forget_everything().await };
+    match in_call(state, &store.0, forgotten).await? {
+        Ok(()) => {
+            state.storage().delete_alarm().await?;
+            Ok(Ok(()))
+        }
+        Err(e) => Ok(Err(e)),
+    }
+}

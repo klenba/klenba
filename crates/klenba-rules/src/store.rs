@@ -230,6 +230,10 @@ pub trait AccountTx: Send + Sized {
     ) -> impl Future<Output = StoreResult<bool>> + Send;
     /// Every user, by username.
     fn user_listings(&mut self) -> impl Future<Output = StoreResult<Vec<UserListing>>> + Send;
+    /// Removes the user, their devices and invites, their mounts and the namespaces they
+    /// own with every mount of those. Returns false when there is no such user. What the
+    /// namespaces hold is the namespace store's to remove first ([`NamespaceTx::purge`]).
+    fn delete_user(&mut self, user: UserId) -> impl Future<Output = StoreResult<bool>> + Send;
 
     // Namespaces: which exist, who owns them, who has them mounted.
 
@@ -407,6 +411,10 @@ pub trait NamespaceTx: Send + Sized {
         created_before: i64,
     ) -> impl Future<Output = StoreResult<Vec<(ChunkId, u64, BlobName)>>> + Send;
     fn add_usage(&mut self, delta: i64) -> impl Future<Output = StoreResult<()>> + Send;
+    /// Removes everything the namespace holds: entries, revisions and chunk records. It
+    /// then reads as empty, with sequence value and usage 0. The chunk bytes are the blob
+    /// store's.
+    fn purge(&mut self) -> impl Future<Output = StoreResult<()>> + Send;
     /// The total size of the chunks stored: 0 before anything was stored.
     fn usage(&mut self) -> impl Future<Output = StoreResult<u64>> + Send;
 }

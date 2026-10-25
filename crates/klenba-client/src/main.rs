@@ -142,6 +142,9 @@ enum AdminAction {
     Disable { username: String },
     /// Lift a block.
     Enable { username: String },
+    /// Delete a disabled user, their devices and all they stored. This cannot be undone:
+    /// run `klenba admin disable <username>` first.
+    Delete { username: String },
     /// Set a user's storage quota: a size such as 10GiB or 500MB, or `unlimited`.
     Quota { username: String, size: String },
     /// Load a home server's `klenba-server admin export` file into an empty server on
@@ -420,6 +423,9 @@ async fn run(command: Command) -> klenba_client::Result<()> {
                 }
                 AdminAction::Enable { username } => {
                     admin.set_disabled(&username, false, &mut prompt).await?
+                }
+                AdminAction::Delete { username } => {
+                    admin.delete_user(&username, &mut prompt).await?
                 }
                 AdminAction::Quota { username, size } => {
                     admin.set_quota(&username, &size, &mut prompt).await?

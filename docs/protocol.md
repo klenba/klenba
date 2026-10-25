@@ -261,8 +261,10 @@ proxy's read timeout above the long-poll timeout.
 The owner's routes, for a server with no machine to run `klenba-server admin` on: a
 server on Cloudflare has them, the home server does not. `klenba admin` uses them. They
 need `Authorization: Bearer <admin token>`, the server's `KLENBA_ADMIN_TOKEN`, instead of
-a device token: a missing or wrong token is `unauthenticated`. A server with no admin
-token set answers `not_found`, as if the routes were not there. Samples of every body
+a device token: a missing or wrong token is `unauthenticated`. Two groups of routes also
+open to a token of their own: `KLENBA_PROVISIONING_TOKEN` for the invite, users and quota
+routes, and `KLENBA_DELETION_TOKEN` for the disabled and delete routes. A server with
+no token set that could open a route answers `not_found`, as if the route were not there. Samples of every body
 are in `tests/samples/` under `admin_*`.
 
 ### Users
@@ -275,6 +277,10 @@ are in `tests/samples/` under `admin_*`.
 - `PUT /v1/admin/users/{username}/disabled`: `{"disabled": true}` returns 204. A
   disabled user's requests are `forbidden`.
 - `PUT /v1/admin/users/{username}/quota`: `{"quota_bytes": <n or null>}` returns 204.
+- `DELETE /v1/admin/users/{username}` returns 204 once the user, their devices, their
+  invites, the folders they own and all the chunks in them are gone, and the username is
+  free. The user must be disabled first, or it is `malformed`; an unknown user is
+  `not_found`. It can be sent again after a failure, and cannot be undone.
 
 ### Import
 

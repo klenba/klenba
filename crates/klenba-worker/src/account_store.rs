@@ -410,6 +410,23 @@ impl AccountTx for DoAccountTx {
             .collect()
     }
 
+    async fn delete_user(&mut self, user: UserId) -> StoreResult<bool> {
+        for statement in [
+            "DELETE FROM devices WHERE user_id = ?1",
+            "DELETE FROM invites WHERE user_id = ?1",
+            "DELETE FROM mounts WHERE user_id = ?1 \
+             OR namespace_id IN (SELECT id FROM namespaces WHERE owner_user_id = ?1)",
+            "DELETE FROM namespaces WHERE owner_user_id = ?1",
+        ] {
+            self.0.write(statement, vec![blob(user.as_bytes())])?;
+        }
+        let removed = self.0.write_returning(
+            "DELETE FROM users WHERE id = ? RETURNING 1",
+            vec![blob(user.as_bytes())],
+        )?;
+        Ok(!removed.is_empty())
+    }
+
     async fn insert_namespace(&mut self, namespace: NamespaceId, owner: UserId) -> StoreResult<()> {
         self.0.write(
             "INSERT INTO namespaces (id, owner_user_id) VALUES (?, ?)",

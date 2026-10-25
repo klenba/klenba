@@ -185,6 +185,21 @@ impl AccountsStub {
             .await
     }
 
+    /// The namespaces of a user who may be deleted; an error if they may not.
+    pub async fn admin_deletable(&self, username: String) -> ApiResult<Vec<NamespaceId>> {
+        let ids: Vec<String> = self
+            .call(&AccountsCall::AdminDeletable { username })
+            .await?;
+        ids.iter()
+            .map(|id| NamespaceId::from_hex(id).ok_or_else(|| internal("a malformed namespace ID")))
+            .collect()
+    }
+
+    pub async fn admin_delete_records(&self, username: String) -> ApiResult<()> {
+        self.call(&AccountsCall::AdminDeleteRecords { username })
+            .await
+    }
+
     pub async fn admin_set_quota(
         &self,
         username: String,
@@ -361,6 +376,11 @@ impl NamespaceStub {
             .await
             .map_err(internal)?;
         read_answer(response).await
+    }
+
+    /// Removes everything the namespace holds: the chunk bytes, then the records.
+    pub async fn purge(&self) -> ApiResult<()> {
+        self.post("purge", &()).await
     }
 
     /// Finishes restoring the namespace, once every page is written.

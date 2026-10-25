@@ -197,6 +197,7 @@ pub async fn handle(
             let Now { now } = req.json().await?;
             answer(cleanup::sweep(state, store, chunks, &ns, now).await?)
         }
+        (Method::Post, ["purge"]) => answer(cleanup::purge(state, store, chunks, &ns).await?),
         (Method::Post, [call @ ("import" | "import_dry_run")]) => {
             let export: NamespaceExport = req.json().await?;
             if export.id != ns.id() {

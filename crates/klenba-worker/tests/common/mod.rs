@@ -81,6 +81,17 @@ pub fn admin_token() -> String {
     std::env::var("KLENBA_ADMIN_TOKEN").unwrap_or_else(|_| "test-admin-token".into())
 }
 
+/// The Worker's provisioning token: `KLENBA_PROVISIONING_TOKEN` for a deployed Worker,
+/// otherwise the one `tests/miniflare.mjs` sets.
+pub fn provisioning_token() -> String {
+    std::env::var("KLENBA_PROVISIONING_TOKEN").unwrap_or_else(|_| "test-provisioning-token".into())
+}
+
+/// The Worker's deletion token, as [`provisioning_token`] is.
+pub fn deletion_token() -> String {
+    std::env::var("KLENBA_DELETION_TOKEN").unwrap_or_else(|_| "test-deletion-token".into())
+}
+
 fn run(what: &str, command: &mut Command, log: &File) {
     let status = command
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -358,9 +369,20 @@ impl OnWorker {
     }
 
     pub async fn admin(&self, method: reqwest::Method, path: &str, body: Value) -> (u16, Value) {
+        self.admin_with(admin_token(), method, path, body).await
+    }
+
+    /// An admin route, sent with `token`.
+    pub async fn admin_with(
+        &self,
+        token: String,
+        method: reqwest::Method,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let response = client()
             .request(method, format!("{}{path}", self.url()))
-            .bearer_auth(admin_token())
+            .bearer_auth(token)
             .json(&body)
             .send()
             .await

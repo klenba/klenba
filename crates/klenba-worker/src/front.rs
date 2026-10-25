@@ -36,6 +36,14 @@ pub const WAIT_CHECK: Duration = Duration::from_secs(10);
 /// The secret holding the admin token. Without it, the admin routes are not there.
 pub const ADMIN_TOKEN: &str = "KLENBA_ADMIN_TOKEN";
 
+/// The secret holding the provisioning token: it creates invites, sets quotas and reads the
+/// user list, and does nothing else. Without it, no such token is accepted.
+pub const PROVISIONING_TOKEN: &str = "KLENBA_PROVISIONING_TOKEN";
+
+/// The secret holding the deletion token: it disables and deletes users, and does nothing
+/// else. Without it, no such token is accepted.
+pub const DELETION_TOKEN: &str = "KLENBA_DELETION_TOKEN";
+
 /// A route, as the method and path name it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Route<'a> {
@@ -62,6 +70,7 @@ pub enum Route<'a> {
     AdminUsers,
     AdminDisabled(&'a str),
     AdminQuota(&'a str),
+    AdminDeleteUser(&'a str),
     AdminImportAccounts,
     AdminImportNamespace(&'a str),
     AdminImportReport,
@@ -106,6 +115,7 @@ impl Route<'_> {
             Route::AdminUsers => "admin_users",
             Route::AdminDisabled(_) => "admin_disabled",
             Route::AdminQuota(_) => "admin_quota",
+            Route::AdminDeleteUser(_) => "admin_delete_user",
             Route::AdminImportAccounts => "admin_import_accounts",
             Route::AdminImportNamespace(_) => "admin_import_namespace",
             Route::AdminImportReport => "admin_import_report",
@@ -117,21 +127,22 @@ impl Route<'_> {
         }
     }
 
-    fn is_admin(&self) -> bool {
-        matches!(
-            self,
-            Route::AdminInvite
-                | Route::AdminUsers
-                | Route::AdminDisabled(_)
-                | Route::AdminQuota(_)
-                | Route::AdminImportAccounts
-                | Route::AdminImportNamespace(_)
-                | Route::AdminImportReport
-                | Route::AdminBackups
-                | Route::AdminBackup
-                | Route::AdminBackupCheck(_)
-                | Route::AdminBackupRestore(_)
-        )
+    /// Which token opens this route, if it is an admin route.
+    pub fn admin_scope(&self) -> Option<Scope> {
+        match self {
+            Route::AdminInvite | Route::AdminUsers | Route::AdminQuota(_) => {
+                Some(Scope::Provisioning)
+            }
+            Route::AdminDisabled(_) | Route::AdminDeleteUser(_) => Some(Scope::Deletion),
+            Route::AdminImportAccounts
+            | Route::AdminImportNamespace(_)
+            | Route::AdminImportReport
+            | Route::AdminBackups
+            | Route::AdminBackup
+            | Route::AdminBackupCheck(_)
+            | Route::AdminBackupRestore(_) => Some(Scope::Owner),
+            _ => None,
+        }
     }
 }
 
@@ -178,6 +189,7 @@ pub fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (Method::Get, ["v1", "admin", "users"]) => Route::AdminUsers,
         (Method::Put, ["v1", "admin", "users", name, "disabled"]) => Route::AdminDisabled(name),
         (Method::Put, ["v1", "admin", "users", name, "quota"]) => Route::AdminQuota(name),
+        (Method::Delete, ["v1", "admin", "users", name]) => Route::AdminDeleteUser(name),
         (Method::Post, ["v1", "admin", "import", "accounts"]) => Route::AdminImportAccounts,
         (Method::Post, ["v1", "admin", "import", "namespace", ns]) => {
             Route::AdminImportNamespace(ns)
@@ -212,6 +224,64 @@ pub fn admin_access(configured: Option<&str>, authorization: Option<&str>) -> Ad
     let sent = bearer(authorization).unwrap_or_default();
     let same = sha256(sent.as_bytes()).ct_eq(&sha256(configured.as_bytes()));
     if bool::from(same) && !sent.is_empty() {
+        AdminAccess::Allowed
+    } else {
+        AdminAccess::Refused
+    }
+}
+
+/// What an admin route needs. The admin token opens every route; the others open only
+/// their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Only the admin token: backups, imports.
+    Owner,
+    /// Creating invites, setting quotas and listing users.
+    Provisioning,
+    /// Disabling and deleting users.
+    Deletion,
+}
+
+/// The tokens the Worker is configured with. A token that is missing or empty opens
+/// nothing.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AdminTokens<'a> {
+    pub owner: Option<&'a str>,
+    pub provisioning: Option<&'a str>,
+    pub deletion: Option<&'a str>,
+}
+
+/// Whether the token sent in `authorization` opens a route of `scope`: the admin token
+/// does, and so does the token made for that scope. Each is compared by its hash and in
+/// constant time, and all are compared whatever the first answer, so the time says
+/// nothing about which one was close. `Off` when no token that could open the route is
+/// set: the route is not there.
+pub fn scoped_access(
+    tokens: &AdminTokens<'_>,
+    scope: Scope,
+    authorization: Option<&str>,
+) -> AdminAccess {
+    fn set(t: Option<&str>) -> Option<&str> {
+        t.filter(|t| !t.is_empty())
+    }
+    let accepted = [
+        set(tokens.owner),
+        match scope {
+            Scope::Owner => None,
+            Scope::Provisioning => set(tokens.provisioning),
+            Scope::Deletion => set(tokens.deletion),
+        },
+    ];
+    if accepted.iter().all(Option::is_none) {
+        return AdminAccess::Off;
+    }
+    let sent = bearer(authorization).unwrap_or_default();
+    let sent_hash = sha256(sent.as_bytes());
+    let mut same = false;
+    for token in accepted.into_iter().flatten() {
+        same |= bool::from(sent_hash.ct_eq(&sha256(token.as_bytes())));
+    }
+    if same && !sent.is_empty() {
         AdminAccess::Allowed
     } else {
         AdminAccess::Refused
@@ -266,10 +336,20 @@ impl Front<'_> {
 
     async fn respond(&self) -> ApiResult<Response> {
         let route = route(&self.req.method(), self.path);
-        if route.is_admin() {
-            let configured = self.env.var(ADMIN_TOKEN).ok().map(|v| v.to_string());
+        if let Some(scope) = route.admin_scope() {
+            let secret = |name: &str| self.env.var(name).ok().map(|v| v.to_string());
+            let (owner, provisioning, deletion) = (
+                secret(ADMIN_TOKEN),
+                secret(PROVISIONING_TOKEN),
+                secret(DELETION_TOKEN),
+            );
+            let tokens = AdminTokens {
+                owner: owner.as_deref(),
+                provisioning: provisioning.as_deref(),
+                deletion: deletion.as_deref(),
+            };
             let authorization = header(self.req, "Authorization");
-            match admin_access(configured.as_deref(), authorization.as_deref()) {
+            match scoped_access(&tokens, scope, authorization.as_deref()) {
                 AdminAccess::Allowed => {}
                 AdminAccess::Refused => return Err(ApiError::unauthenticated()),
                 AdminAccess::Off => return Err(ApiError::not_found()),
@@ -437,6 +517,15 @@ impl Front<'_> {
                 accounts
                     .admin_set_quota(name.to_owned(), request.quota_bytes)
                     .await?;
+                no_content()
+            }
+            Route::AdminDeleteUser(name) => {
+                // The records go last: a failure part-way leaves the user disabled and in
+                // place, and the call can be made again.
+                for ns in accounts.admin_deletable(name.to_owned()).await? {
+                    NamespaceStub::new(self.env, ns)?.purge().await?;
+                }
+                accounts.admin_delete_records(name.to_owned()).await?;
                 no_content()
             }
             Route::AdminImportAccounts => {
@@ -682,10 +771,18 @@ mod tests {
             Route::AdminQuota("bob")
         );
         assert_eq!(
+            route(&Method::Delete, "/v1/admin/users/bob"),
+            Route::AdminDeleteUser("bob")
+        );
+        assert_eq!(
             route(&Method::Post, &format!("/v1/admin/import/namespace/{ns}")),
             Route::AdminImportNamespace(ns)
         );
-        assert!(route(&Method::Get, "/v1/admin/import/report").is_admin());
+        assert!(
+            route(&Method::Get, "/v1/admin/import/report")
+                .admin_scope()
+                .is_some()
+        );
         assert_eq!(
             route(&Method::Get, "/v1/admin/backups"),
             Route::AdminBackups
@@ -694,13 +791,17 @@ mod tests {
             route(&Method::Post, "/v1/admin/backups"),
             Route::AdminBackup
         );
-        assert!(route(&Method::Post, "/v1/admin/backups").is_admin());
+        assert!(
+            route(&Method::Post, "/v1/admin/backups")
+                .admin_scope()
+                .is_some()
+        );
         let restore = "/v1/admin/backups/20261001T030000Z/restore";
         assert_eq!(
             route(&Method::Post, restore),
             Route::AdminBackupRestore("20261001T030000Z")
         );
-        assert!(route(&Method::Post, restore).is_admin());
+        assert!(route(&Method::Post, restore).admin_scope().is_some());
         assert_eq!(
             route(&Method::Post, "/v1/admin/backups/20261001T030000Z/check"),
             Route::AdminBackupCheck("20261001T030000Z")
@@ -744,6 +845,7 @@ mod tests {
                 Method::Put,
                 "/v1/admin/users/secret-username/quota".to_owned(),
             ),
+            (Method::Delete, "/v1/admin/users/secret-username".to_owned()),
             (Method::Post, "/v1/admin/import/accounts".to_owned()),
             (Method::Post, format!("/v1/admin/import/namespace/{ns}")),
             (Method::Get, "/v1/admin/import/report".to_owned()),
@@ -797,5 +899,80 @@ mod tests {
                 AdminAccess::Off
             );
         }
+    }
+
+    #[test]
+    fn each_admin_route_is_opened_by_its_own_token_and_the_admin_token() {
+        let tokens = AdminTokens {
+            owner: Some("owner"),
+            provisioning: Some("provisioning"),
+            deletion: Some("deletion"),
+        };
+        let import = "/v1/admin/import/namespace/000102030405060708090a0b0c0d0e0f";
+        let routes = [
+            (route(&Method::Post, "/v1/admin/invites"), "provisioning"),
+            (route(&Method::Get, "/v1/admin/users"), "provisioning"),
+            (
+                route(&Method::Put, "/v1/admin/users/bob/quota"),
+                "provisioning",
+            ),
+            (
+                route(&Method::Put, "/v1/admin/users/bob/disabled"),
+                "deletion",
+            ),
+            (route(&Method::Delete, "/v1/admin/users/bob"), "deletion"),
+            (route(&Method::Get, "/v1/admin/backups"), "owner"),
+            (route(&Method::Post, "/v1/admin/backups"), "owner"),
+            (route(&Method::Get, "/v1/admin/import/report"), "owner"),
+            (route(&Method::Post, import), "owner"),
+        ];
+        for (route, own) in routes {
+            let scope = route.admin_scope().expect("an admin route");
+            for token in ["owner", "provisioning", "deletion"] {
+                let allowed = token == "owner" || token == own;
+                let expected = if allowed {
+                    AdminAccess::Allowed
+                } else {
+                    AdminAccess::Refused
+                };
+                assert_eq!(
+                    scoped_access(&tokens, scope, Some(&format!("Bearer {token}"))),
+                    expected,
+                    "{} with the {token} token",
+                    route.name()
+                );
+            }
+            assert_eq!(
+                scoped_access(&tokens, scope, None),
+                AdminAccess::Refused,
+                "{}",
+                route.name()
+            );
+        }
+    }
+
+    #[test]
+    fn an_admin_route_is_off_when_no_token_that_opens_it_is_set() {
+        let only_deletion = AdminTokens {
+            owner: None,
+            provisioning: Some(""),
+            deletion: Some("deletion"),
+        };
+        for (scope, expected) in [
+            (Scope::Owner, AdminAccess::Off),
+            (Scope::Provisioning, AdminAccess::Off),
+            (Scope::Deletion, AdminAccess::Allowed),
+        ] {
+            assert_eq!(
+                scoped_access(&only_deletion, scope, Some("Bearer deletion")),
+                expected,
+                "{scope:?}"
+            );
+        }
+        let none = AdminTokens::default();
+        assert_eq!(
+            scoped_access(&none, Scope::Deletion, Some("Bearer ")),
+            AdminAccess::Off
+        );
     }
 }

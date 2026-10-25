@@ -757,4 +757,17 @@ impl NamespaceTx for DoTx {
             .row("SELECT usage_bytes FROM state WHERE id = 1", vec![])?;
         Ok(row.map(|r| r.uint(0)).transpose()?.unwrap_or(0))
     }
+
+    async fn purge(&mut self) -> StoreResult<()> {
+        for statement in [
+            "DELETE FROM revision_chunks",
+            "DELETE FROM revisions",
+            "DELETE FROM entries",
+            "DELETE FROM chunks",
+            "UPDATE state SET seq = 0, usage_bytes = 0",
+        ] {
+            self.0.write(statement, vec![])?;
+        }
+        Ok(())
+    }
 }

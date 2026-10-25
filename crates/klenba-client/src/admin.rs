@@ -169,6 +169,14 @@ impl Admin {
         Ok(())
     }
 
+    /// Deletes a disabled user and everything they stored. It cannot be undone, and
+    /// backups already taken keep the data until they are replaced.
+    pub async fn delete_user(&self, username: &str, prompt: &mut dyn Prompt) -> Result<()> {
+        self.call(self.client.admin_delete_user(username)).await?;
+        prompt.say(&format!("Deleted {username} and their data."));
+        Ok(())
+    }
+
     /// Takes a backup at once, and prints its name, as `klenba-server admin backup` does.
     pub async fn backup(&self, prompt: &mut dyn Prompt) -> Result<()> {
         let name = self.call(self.client.admin_backup()).await?;

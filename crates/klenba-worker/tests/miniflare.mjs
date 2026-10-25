@@ -30,6 +30,8 @@ const options = convertV4MiniflareOptions({
   r2Buckets: ["CHUNKS"],
   bindings: {
     KLENBA_ADMIN_TOKEN: "test-admin-token",
+    KLENBA_PROVISIONING_TOKEN: "test-provisioning-token",
+    KLENBA_DELETION_TOKEN: "test-deletion-token",
     // The backup key, as `tests/common/mod.rs`'s backup_key().
     KLENBA_BACKUP_KEY: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
   },

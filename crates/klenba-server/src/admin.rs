@@ -61,6 +61,18 @@ pub async fn set_quota<S: AccountStore>(
         .map_err(message)
 }
 
+/// Deletes a disabled user and the data of the namespaces they own: the chunk bytes, then
+/// the records. A user who is not disabled is refused.
+pub async fn delete_user<S, B>(store: &S, blobs: &B, username: &str) -> Result<(), String>
+where
+    S: AccountStore + NamespaceStore + Clone,
+    B: klenba_rules::blob::BlobStore,
+{
+    admin::delete_user(store, store, blobs, username)
+        .await
+        .map_err(message)
+}
+
 pub use klenba_core::size::{format_size, parse_size};
 
 /// Everything the database holds, and the server secret, as the move to Cloudflare
@@ -133,5 +145,105 @@ mod tests {
         assert_eq!(format_time(0), "1970-01-01 00:00 UTC");
         assert_eq!(format_time(1_800_000_000), "2027-01-15 08:00 UTC");
         assert_eq!(format_time(951_782_400), "2000-02-29 00:00 UTC");
+    }
+
+    use klenba_core::{ChunkId, NamespaceId, UserId};
+    use klenba_rules::blob::BlobStore;
+    use klenba_rules::memory::MemoryBlobs;
+    use klenba_rules::store::{AccountStore, AccountTx, NamespaceStore, NamespaceTx, UserRow};
+
+    use crate::store::SqliteStore;
+    use crate::store::sqlite::tests::temp_store;
+
+    /// A user `userN` with a namespace holding one chunk, in the database and the bucket.
+    async fn user_with_a_chunk(store: &SqliteStore, blobs: &MemoryBlobs, n: u8) -> NamespaceId {
+        let (id, ns) = (
+            UserId::from_bytes([n; 16]),
+            NamespaceId::from_bytes([n + 100; 16]),
+        );
+        let mut tx = store.write_accounts().await.unwrap();
+        tx.insert_user(&UserRow {
+            id,
+            username: format!("user{n}"),
+            disabled: false,
+            quota_bytes: None,
+            created_at: 0,
+            password_verifier: [0; 32],
+            recovery_verifier: [0; 32],
+            bundle: Vec::new(),
+            bundle_rev: 1,
+        })
+        .await
+        .unwrap();
+        tx.insert_namespace(ns, id).await.unwrap();
+        tx.insert_mount(id, ns, "/").await.unwrap();
+        tx.commit().await.unwrap();
+        let chunk = ChunkId::from_bytes([n; 32]);
+        let name = blobs
+            .put(ns, chunk, bytes::Bytes::from_static(b"sealed"))
+            .await
+            .unwrap();
+        let mut tx = store.write_namespace(ns).await.unwrap();
+        tx.insert_chunk(chunk, 6, 0, &name).await.unwrap();
+        tx.add_usage(6).await.unwrap();
+        tx.commit().await.unwrap();
+        ns
+    }
+
+    async fn usage(store: &SqliteStore, ns: NamespaceId) -> u64 {
+        store
+            .read_namespace(ns)
+            .await
+            .unwrap()
+            .usage()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_disabled_user_is_deleted_with_their_data_and_nobody_elses() {
+        let (store, _dir) = temp_store().await;
+        let blobs = MemoryBlobs::default();
+        let gone = user_with_a_chunk(&store, &blobs, 1).await;
+        let kept = user_with_a_chunk(&store, &blobs, 2).await;
+        set_disabled(&store, "user1", true).await.unwrap();
+
+        delete_user(&store, &blobs, "user1").await.unwrap();
+
+        let names: Vec<_> = users(&store)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|u| u.username)
+            .collect();
+        assert_eq!(names, ["user2"]);
+        assert_eq!(usage(&store, gone).await, 0);
+        assert!(blobs.list(gone).await.unwrap().is_empty());
+        assert_eq!(usage(&store, kept).await, 6);
+        assert_eq!(blobs.list(kept).await.unwrap().len(), 1);
+        invite(&store, "user1", 10).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_working_account_is_not_deleted() {
+        let (store, _dir) = temp_store().await;
+        let blobs = MemoryBlobs::default();
+        let ns = user_with_a_chunk(&store, &blobs, 1).await;
+
+        let refused = delete_user(&store, &blobs, "user1").await.unwrap_err();
+
+        assert!(refused.contains("disable"), "{refused}");
+        assert_eq!(users(&store).await.unwrap().len(), 1);
+        assert_eq!(usage(&store, ns).await, 6);
+        assert_eq!(blobs.list(ns).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_user_is_an_error() {
+        let (store, _dir) = temp_store().await;
+        let refused = delete_user(&store, &MemoryBlobs::default(), "nobody")
+            .await
+            .unwrap_err();
+        assert!(refused.contains("no user named"), "{refused}");
     }
 }

@@ -58,6 +58,7 @@ pub async fn run_case(store: DoStore, name: &str) -> Result<Response> {
         recording_chunks,
         cleanup_of_uncommitted_chunks,
         sweeping_leftovers,
+        purging_empties_a_namespace,
     );
     Response::ok("passed")
 }
@@ -132,6 +133,7 @@ pub async fn run_accounts_case(store: DoAccountStore, name: &str) -> Result<Resp
         password_and_recovery_key_changes,
         recovery_bundle_and_recover,
         revoked_devices_and_disabled_users,
+        deleting_a_user_removes_what_is_theirs,
     );
     Response::ok("passed")
 }

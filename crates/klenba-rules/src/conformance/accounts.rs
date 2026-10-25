@@ -778,3 +778,51 @@ pub async fn revoked_devices_and_disabled_users<S: AccountStore>(store: S) {
         .await
         .expect("enabled again");
 }
+
+pub async fn deleting_a_user_removes_what_is_theirs<S: AccountStore>(store: S) {
+    let (alice, alice_ns) = user_with_namespace(&store, 1).await;
+    let (bob, bob_ns) = user_with_namespace(&store, 2).await;
+    let mut tx = store.write_accounts().await.unwrap();
+    tx.insert_device(&device(9, alice, 50)).await.unwrap();
+    tx.insert_device(&device(8, bob, 60)).await.unwrap();
+    tx.insert_invite(&InviteRow {
+        code_hash: [3; 32],
+        username: "user1".into(),
+        user_id: alice,
+        namespace_id: alice_ns,
+        created_at: 10,
+        expires_at: 20,
+        used_at: Some(11),
+    })
+    .await
+    .unwrap();
+    tx.insert_mount(bob, alice_ns, "/shared").await.unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = store.write_accounts().await.unwrap();
+    assert!(tx.delete_user(alice).await.unwrap());
+    assert!(!tx.delete_user(alice).await.unwrap(), "only once");
+    tx.commit().await.unwrap();
+
+    let mut tx = store.read_accounts().await.unwrap();
+    assert_eq!(tx.user(alice).await.unwrap(), None);
+    assert_eq!(tx.user_by_username("user1").await.unwrap(), None);
+    assert!(tx.devices(alice).await.unwrap().is_empty());
+    assert_eq!(tx.device_by_token(&[9; 32]).await.unwrap(), None);
+    assert_eq!(tx.invite(&[3; 32]).await.unwrap(), None);
+    assert_eq!(tx.namespace_owner(alice_ns).await.unwrap(), None);
+    assert!(tx.owned_namespaces(alice).await.unwrap().is_empty());
+    assert!(tx.mounts(alice).await.unwrap().is_empty());
+    assert!(
+        !tx.username_reserved("user1", 0).await.unwrap(),
+        "the username is free again"
+    );
+    // Bob keeps what is his, and loses the mount of Alice's namespace.
+    assert!(tx.user(bob).await.unwrap().is_some());
+    assert_eq!(tx.devices(bob).await.unwrap().len(), 1);
+    assert_eq!(tx.owned_namespaces(bob).await.unwrap(), vec![bob_ns]);
+    assert_eq!(
+        tx.mounts(bob).await.unwrap(),
+        vec![(bob_ns, "/".to_owned())]
+    );
+}

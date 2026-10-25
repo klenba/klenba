@@ -356,6 +356,12 @@ impl Client {
         Self::empty(self.request(Method::PUT, &path).json(&body)).await
     }
 
+    /// Deletes a disabled user, their devices and all they stored.
+    pub async fn admin_delete_user(&self, username: &str) -> ApiResult<()> {
+        let path = format!("/v1/admin/users/{}", segment(username));
+        Self::empty(self.request(Method::DELETE, &path)).await
+    }
+
     /// None: unlimited.
     pub async fn admin_set_quota(&self, username: &str, quota_bytes: Option<u64>) -> ApiResult<()> {
         let path = format!("/v1/admin/users/{}/quota", segment(username));
