@@ -74,11 +74,7 @@ async fn a_cancelled_subscription_makes_the_account_read_only_and_says_when_it_e
     w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
     w.lapse().reconcile(ID, NOW).await.unwrap();
 
-    assert_eq!(
-        w.api.quota_of("ana"),
-        Some(80 * GB),
-        "the quota is the usage"
-    );
+    assert_eq!(w.api.quota_of("ana"), Some(0), "read-only: a quota of zero");
     let record = w.store.record(ID);
     assert_eq!(record.lapsed_at, Some(NOW));
     assert_eq!(record.last_usage_bytes, 80 * GB);
@@ -105,7 +101,7 @@ async fn paying_again_on_day_20_restores_the_plan_and_clears_the_lapse() {
     let w = World::new();
     w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
     w.lapse().reconcile(ID, NOW).await.unwrap();
-    assert_eq!(w.api.quota_of("ana"), Some(80 * GB));
+    assert_eq!(w.api.quota_of("ana"), Some(0));
 
     w.provider(Plan::Gb500, Status::Active);
     w.lapse().reconcile(ID, NOW + 20 * DAY).await.unwrap();
@@ -168,7 +164,7 @@ async fn a_yearly_plan_cancelled_in_month_3_keeps_its_quota_until_the_term_ends(
 
     // The term ends and the daily pass runs a day late: the lapse began when it ended.
     w.lapse().daily(term_ends + DAY).await.unwrap();
-    assert_eq!(w.api.quota_of("ana"), Some(80 * GB));
+    assert_eq!(w.api.quota_of("ana"), Some(0));
     assert_eq!(w.store.record(ID).lapsed_at, Some(term_ends));
     assert_eq!(
         *w.mailer.sent.borrow(),
@@ -201,23 +197,37 @@ async fn the_provider_decides_whatever_order_the_events_came_in() {
     w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
     w.lapse().reconcile(ID, NOW).await.unwrap();
     w.lapse().reconcile(ID, NOW + 1).await.unwrap();
-    assert_eq!(w.api.quota_of("ana"), Some(80 * GB));
+    assert_eq!(w.api.quota_of("ana"), Some(0));
     assert_eq!(w.store.record(ID).lapsed_at, Some(NOW));
 }
 
 #[tokio::test]
-async fn the_daily_pass_follows_usage_down_during_a_lapse() {
+async fn deleting_files_during_a_lapse_gives_no_room_to_upload() {
     let w = World::new();
     w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
     w.lapse().reconcile(ID, NOW).await.unwrap();
 
-    // The customer deletes 20 GB: they could now upload 20 GB again.
+    // The customer deletes 20 GB. The quota is zero whatever their usage, so nothing
+    // can be uploaded, and the pass only keeps the usage for the deletion log.
     w.api.users.borrow_mut()[0].usage_bytes = 60 * GB;
+    let calls = w.api.calls.borrow().len();
     w.lapse().daily(NOW + DAY).await.unwrap();
 
-    assert_eq!(w.api.quota_of("ana"), Some(60 * GB));
+    assert_eq!(w.api.quota_of("ana"), Some(0));
+    assert_eq!(w.api.calls.borrow().len(), calls, "no quota call needed");
     assert_eq!(w.store.record(ID).last_usage_bytes, 60 * GB);
     assert_eq!(w.mailer.sent.borrow().len(), 1, "no new email each day");
+}
+
+#[tokio::test]
+async fn the_daily_pass_puts_a_raised_quota_back_to_zero() {
+    let w = World::new();
+    w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
+    w.lapse().reconcile(ID, NOW).await.unwrap();
+
+    w.api.users.borrow_mut()[0].quota_bytes = Some(500 * GB);
+    w.lapse().daily(NOW + DAY).await.unwrap();
+    assert_eq!(w.api.quota_of("ana"), Some(0));
 }
 
 #[tokio::test]
@@ -263,7 +273,7 @@ async fn a_failing_mailer_cannot_undo_the_lapse_and_the_email_is_sent_later() {
     w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
     *w.mailer.down.borrow_mut() = true;
     assert!(w.lapse().reconcile(ID, NOW).await.is_err());
-    assert_eq!(w.api.quota_of("ana"), Some(80 * GB));
+    assert_eq!(w.api.quota_of("ana"), Some(0));
     assert_eq!(w.store.record(ID).lapsed_at, Some(NOW));
     assert_eq!(w.store.record(ID).lapse_warned_at, None);
 
@@ -299,11 +309,7 @@ async fn one_accounts_failure_does_not_stop_the_others() {
 
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].0, "sub_unknown");
-    assert_eq!(
-        w.api.quota_of("ana"),
-        Some(80 * GB),
-        "ana was still handled"
-    );
+    assert_eq!(w.api.quota_of("ana"), Some(0), "ana was still handled");
 }
 
 #[tokio::test]

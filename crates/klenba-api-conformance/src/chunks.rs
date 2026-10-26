@@ -305,3 +305,34 @@ pub async fn missing_chunk_checks_are_limited_and_answer_each_id_once<B: Backend
         400
     );
 }
+
+/// A lapsed account of the hosted service has a quota of zero (D5): everything it stored
+/// stays downloadable, and nothing more can be uploaded, however much it deletes.
+pub async fn a_zero_quota_keeps_downloads_and_refuses_every_upload<B: Backend>(server: B) {
+    let bob = server.signup("bob", "pw").await;
+    let chunks = bob.encrypt_file(&pseudo_random(12 * 1024 * 1024, 5));
+    assert!(chunks.len() >= 2, "{} chunks", chunks.len());
+    let (first, second) = (&chunks[0], &chunks[1]);
+    bob.client
+        .upload_chunk(bob.namespace_id, first.0, first.1.clone())
+        .await
+        .unwrap();
+    server.set_quota("bob", Some(0)).await;
+
+    let kept = bob
+        .client
+        .download_chunk(bob.namespace_id, first.0)
+        .await
+        .unwrap();
+    assert_eq!(kept, first.1);
+    let err = bob
+        .client
+        .upload_chunk(bob.namespace_id, second.0, second.1.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&err), 507);
+    assert_eq!(err.code(), Some(ErrorCode::OverQuota));
+    let account = bob.client.account().await.unwrap();
+    assert_eq!(account.quota_bytes, Some(0));
+    assert_eq!(account.usage_bytes, first.1.len() as u64);
+}

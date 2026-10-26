@@ -42,11 +42,15 @@ When a subscription moves to another plan, the billing service SHALL set the use
 - **THEN** nothing is deleted, downloads work, and uploads fail with `over_quota`
 
 ### Requirement: A lapse makes the account read-only
-When a subscription is cancelled, or the provider stops retrying a failed payment, the billing service SHALL set the user's quota to their current usage, so that uploads fail with `over_quota` and downloads work, and SHALL record when the lapse began. A failed payment the provider is still retrying SHALL NOT start a lapse. The customer SHALL be emailed when the lapse begins, saying when the data will be deleted. A payment that succeeds during a lapse SHALL restore the plan's quota and clear the lapse.
+When a subscription is cancelled, or the provider stops retrying a failed payment, the billing service SHALL set the user's quota to zero, so that every upload fails with `over_quota`, however much the user deletes, and downloads work, and SHALL record when the lapse began. A failed payment the provider is still retrying SHALL NOT start a lapse. The customer SHALL be emailed when the lapse begins, saying when the data will be deleted. A payment that succeeds during a lapse SHALL restore the plan's quota and clear the lapse.
 
 #### Scenario: A subscription is cancelled
 - **WHEN** a customer using 80 GB cancels
-- **THEN** their quota becomes 80 GB, their files can be downloaded, an upload is refused with `over_quota`, and they receive an email with the deletion date
+- **THEN** their quota becomes zero, their files can be downloaded, an upload is refused with `over_quota`, and they receive an email with the deletion date
+
+#### Scenario: Deleting files during a lapse
+- **WHEN** a lapsed customer deletes 20 GB of their 80 GB
+- **THEN** an upload is still refused with `over_quota`
 
 #### Scenario: A payment is still being retried
 - **WHEN** a renewal charge fails and the provider will try again

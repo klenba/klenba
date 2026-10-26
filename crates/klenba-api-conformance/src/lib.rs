@@ -230,6 +230,7 @@ macro_rules! api_conformance {
             bad_uploads_are_refused_and_store_nothing,
             an_interrupted_upload_stores_nothing,
             quotas_refuse_uploads_that_would_exceed_them,
+            a_zero_quota_keeps_downloads_and_refuses_every_upload,
             the_quota_is_the_namespace_owners,
             chunks_are_per_namespace_and_other_namespaces_are_forbidden,
             missing_chunk_checks_are_limited_and_answer_each_id_once,

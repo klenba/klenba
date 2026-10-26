@@ -29,8 +29,8 @@
 
 ## 5. The lapse
 
-- [ ] 5.1 Start a lapse on cancellation or when Paddle's retries end, not on the first failed charge; set the quota to usage and record the start. Verify: tests for cancelled, still-retrying and retries-ended. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
-- [ ] 5.2 A daily pass re-sets the quota to usage during a lapse, and a successful payment restores the plan's quota and clears the lapse. Verify: tests for delete-then-upload during a lapse and for paying on day 20. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
+- [ ] 5.1 Start a lapse on cancellation or when Paddle's retries end, not on the first failed charge; set the quota to zero and record the start. Verify: tests for cancelled, still-retrying and retries-ended. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
+- [ ] 5.2 A daily pass puts a lapsed account's quota back to zero and keeps its usage for the log, and a successful payment restores the plan's quota and clears the lapse. Verify: tests for deleting files during a lapse and for paying on day 20. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
 - [ ] 5.3 Set up the Email Service sending domain (SPF, DKIM) and send a test to Gmail, Outlook and a self-hosted mailbox; if any lands in spam or is refused, reopen D9. Then send the lapse email with the deletion date and the second warning 7 days before deletion. Verify: tests with a fake sender for both emails and for one email per event.
 
 ## 6. Deletion

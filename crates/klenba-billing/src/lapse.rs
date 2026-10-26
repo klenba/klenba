@@ -14,8 +14,9 @@ use crate::{DAY, FINAL_WARNING_DAYS, GRACE_DAYS};
 pub enum Target {
     /// The plan's size.
     Plan(Plan),
-    /// The account's usage, so that uploads fail and downloads work (D5).
-    Usage,
+    /// Zero, so that every upload fails and downloads work (D5). Not the account's usage:
+    /// that would let a customer who deletes files upload as many until the next pass.
+    Zero,
     /// Whatever it is.
     Keep,
 }
@@ -66,7 +67,7 @@ pub fn assess(record: &Subscription, sub: &ProviderSub, now: i64) -> Assessment 
             lapse: LapseChange::Keep,
         },
         Status::Cancelled { effective_at } => Assessment {
-            quota: Target::Usage,
+            quota: Target::Zero,
             lapse: if record.lapsed_at.is_some() {
                 LapseChange::Keep
             } else {
@@ -107,9 +108,9 @@ impl<P: Provider, A: ProvisioningApi, M: Mailer, S: Store> Lapse<'_, P, A, M, S>
         self.apply(record, &users, now).await
     }
 
-    /// The daily pass: every live record again, which re-sets a lapsed account's quota to
-    /// its usage (D5), sets the quota of an account whose invite has been used since, and
-    /// sends the warnings that are due. One account's failure does not stop the rest: the
+    /// The daily pass: every live record again, which puts right a quota that differs from
+    /// the state (a lapsed account's is zero, D5), keeps a lapsed account's usage for the
+    /// deletion log, and sends the warnings that are due. One account's failure does not stop the rest: the
     /// failures come back with the subscription they belong to.
     pub async fn daily(&self, now: i64) -> Result<Vec<(String, crate::Error)>> {
         let users = self.api.users().await?;
@@ -139,15 +140,16 @@ impl<P: Provider, A: ProvisioningApi, M: Mailer, S: Store> Lapse<'_, P, A, M, S>
         }
         let want = match assessment.quota {
             Target::Plan(plan) => Some(plan.quota_bytes()),
-            Target::Usage => user.map(|u| u.usage_bytes),
+            Target::Zero => Some(0),
             Target::Keep => None,
         };
-        // No user: the invite is not yet used. The next pass sets the quota.
+        // No user: the invite is not yet used, and carries the plan's quota for when it is.
+        // A lapse that began before the signup sets the quota on the next pass.
         if let (Some(want), Some(user)) = (want, user) {
             if user.quota_bytes != Some(want) {
                 self.api.set_quota(&record.username, Some(want)).await?;
             }
-            if assessment.quota == Target::Usage && record.last_usage_bytes != user.usage_bytes {
+            if assessment.quota == Target::Zero && record.last_usage_bytes != user.usage_bytes {
                 record.last_usage_bytes = user.usage_bytes;
                 changed = true;
             }
@@ -173,7 +175,7 @@ impl<P: Provider, A: ProvisioningApi, M: Mailer, S: Store> Lapse<'_, P, A, M, S>
         let Some(lapsed_at) = record.lapsed_at else {
             return Ok(());
         };
-        if assessment.quota != Target::Usage {
+        if assessment.quota != Target::Zero {
             return Ok(());
         }
         if record.lapse_warned_at.is_none() {

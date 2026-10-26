@@ -72,11 +72,15 @@ without this an account would have no quota until the billing Worker next set on
 is unlimited storage for up to a day. `POST /v1/admin/invites` takes an optional
 `quota_bytes` for it. The daily pass still sets the quota of any account that differs.
 
-**D5. The lapse sets the quota to usage.** It uses the existing 507 path, so nothing
-changes in the clients or the server. Usage is read from `GET /v1/admin/users`. The lapse
-begins on cancellation or when the provider's retries end, not at the first failed charge.
-Usage can still change by a delete (frees space) and then the customer could upload up to
-the quota again; the billing Worker re-sets the quota to usage daily during a lapse.
+**D5. The lapse sets the quota to zero.** It uses the existing 507 path, so nothing
+changes in the clients or the server: every upload is `over_quota` and downloads work (an
+API conformance case shows this on both servers). The lapse begins on cancellation or when
+the provider's retries end, not at the first failed charge. The quota is zero rather than
+the account's usage because a quota at usage lets a customer who deletes files upload as
+much again until the next daily pass, against the terms' "you cannot upload". Usage is
+still read from `GET /v1/admin/users` each day and kept in the subscription's record, for
+the deletion log: the deletion job's credential cannot read it. A lapsed account's
+`klenba status` shows a quota of zero.
 
 **D6. Deletion needs a new admin route.** `DELETE /v1/admin/users/{username}` (and the two
 commands) remove the user, devices, invites, the namespaces' rows and the chunk bytes. It
