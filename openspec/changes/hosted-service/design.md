@@ -132,6 +132,18 @@ ID and shows it once.
    an Australian bank cost (a SWIFT payout is reported at about $15 each)? The owner
    asks Paddle; D1 stands until the answer.
 
+Researched on Paddle's pages on 2026-10-26, before the demo (their wording, not a decision):
+the fee is 5% + 50¢ per checkout transaction, and "if you're selling product with under 10$
+value you can contact us for bespoke pricing", so the $6 plan is worth asking about;
+payout fees and thresholds are not on the pricing page. File storage, hosting and
+encryption are not on its list of prohibited products (VPNs and proxies are *restricted*),
+so approval is Paddle's judgment of a product it does not name. A domain is rejected for
+a product outside its acceptable use policy, a domain flagged high risk, or no reply to a
+request for information; it must show a product description, pricing, key features, and
+terms, refund and privacy pages reachable by navigation, with the seller's name (legal
+name for a sole proprietor) in the terms, over HTTPS. A refund window is the seller's, 14
+to 90 days, and "no refunds" is rejected.
+
 Decided with the owner while writing this change: the credential split (D8), monthly and
 yearly plans (D2), email by Cloudflare (D9), no fair-use allowance at launch with monitoring
 in its place (task 8.3), the 14-day backup promise (D10) and the crate layout (D11).
