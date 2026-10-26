@@ -3,7 +3,7 @@
 //! a quota, and re-reads the provider before every deletion (D7).
 
 use crate::lapse::{deletion_date, paid_for};
-use crate::record::DeletionEntry;
+use crate::record::{DeletionEntry, Subscription};
 use crate::traits::{DeletionApi, Provider, Result, Store};
 use crate::{DAY, FINAL_WARNING_DAYS};
 
@@ -16,6 +16,9 @@ pub enum Skip {
     NotWarned,
     /// The provider says the subscription is paid for, whatever the record says.
     PaidFor,
+    /// The customer returned while the pass ran: the record is no longer lapsed, or no
+    /// longer holds the username.
+    Returned,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -71,6 +74,20 @@ impl<P: Provider, A: DeletionApi, S: Store> Deletion<'_, P, A, S> {
                 report.skipped.push((id, Skip::PaidFor));
                 continue;
             }
+            // The list was read when the pass began and the provider just now: a customer
+            // may have returned since (D14), so the record is read once more, last before
+            // anything is disabled. It must still be lapsed, and still hold the name.
+            match self.still_lapsed(&record).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    report.skipped.push((id, Skip::Returned));
+                    continue;
+                }
+                Err(e) => {
+                    report.failed.push((id, e));
+                    continue;
+                }
+            }
             if dry_run {
                 report.would_delete.push(id);
                 continue;
@@ -100,6 +117,22 @@ impl<P: Provider, A: DeletionApi, S: Store> Deletion<'_, P, A, S> {
             report.deleted.push(id);
         }
         Ok(report)
+    }
+}
+
+impl<P: Provider, A: DeletionApi, S: Store> Deletion<'_, P, A, S> {
+    /// Whether the record as the store holds it now is still lapsed and not deleted, and
+    /// still the live holder of its username: a returning customer's first payment closes
+    /// the old record and gives the name to the new subscription.
+    async fn still_lapsed(&self, seen: &Subscription) -> Result<bool> {
+        let Some(now) = self.store.get(&seen.subscription_id).await? else {
+            return Ok(false);
+        };
+        if now.lapsed_at.is_none() || now.deleted_at.is_some() {
+            return Ok(false);
+        }
+        let holder = self.store.live_by_username(&now.username).await?;
+        Ok(holder.is_some_and(|h| h.subscription_id == now.subscription_id))
     }
 }
 

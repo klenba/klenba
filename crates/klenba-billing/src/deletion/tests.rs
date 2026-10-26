@@ -207,3 +207,76 @@ async fn nothing_is_deleted_once_the_log_cannot_be_written() {
     assert!(w.api.has_user("ana"));
     assert_eq!(w.store.record(&id).deleted_at, None);
 }
+
+/// A provider that, as the pass asks it about an account, lets a customer return: the
+/// change lands after the pass read its list and before it disables anyone.
+struct ReturnsDuringTheCall<'a> {
+    inner: &'a FakeProvider,
+    store: &'a MemStore,
+    change: fn(&MemStore, &str),
+}
+
+impl Provider for ReturnsDuringTheCall<'_> {
+    async fn subscription(&self, id: &str) -> Result<ProviderSub> {
+        let answer = self.inner.subscription(id).await;
+        (self.change)(self.store, id);
+        answer
+    }
+}
+
+async fn pass_during_which(w: &World, change: fn(&MemStore, &str)) -> crate::deletion::Report {
+    let provider = ReturnsDuringTheCall {
+        inner: &w.provider,
+        store: &w.store,
+        change,
+    };
+    Deletion {
+        provider: &provider,
+        api: &w.api,
+        store: &w.store,
+    }
+    .run(NOW, false)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_return_that_clears_the_lapse_during_the_pass_is_not_undone_by_it() {
+    let w = World::new();
+    let id = w.account("ana", 60, Some(7), cancelled());
+    let report = pass_during_which(&w, |store, id| {
+        let mut record = store.record(id);
+        record.lapsed_at = None;
+        store.insert(record);
+    })
+    .await;
+
+    assert_eq!(report.skipped, [(id, Skip::Returned)]);
+    assert!(report.deleted.is_empty() && report.failed.is_empty());
+    assert!(w.api.calls.borrow().is_empty(), "nobody was disabled");
+    assert!(w.api.has_user("ana"));
+    assert!(w.store.log.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn a_return_that_gives_the_name_to_a_new_subscription_during_the_pass_is_not_undone() {
+    let w = World::new();
+    let id = w.account("ana", 60, Some(7), cancelled());
+    let report = pass_during_which(&w, |store, id| {
+        let mut old = store.record(id);
+        old.deleted_at = Some(NOW);
+        store.insert(old);
+        store.insert(Subscription::new(
+            "sub_new",
+            "ana",
+            "ana@example.com",
+            Plan::Gb100,
+            Period::Monthly,
+        ));
+    })
+    .await;
+
+    assert_eq!(report.skipped, [(id, Skip::Returned)]);
+    assert!(w.api.calls.borrow().is_empty());
+    assert!(w.api.has_user("ana"));
+}
