@@ -96,3 +96,37 @@ fn the_mail_and_the_terms_say_the_same_numbers() {
     assert!(terms.contains("read-only"));
     assert!(terms.contains("cannot be undone"));
 }
+
+/// Both warnings send a lapsed customer to the returning path, not to a person, and keep
+/// support for a code that does not arrive.
+#[test]
+fn the_warnings_name_the_returning_path_and_keep_support_as_the_fallback() {
+    for m in [
+        lapse_message(&customer(), 1_800_000_000),
+        final_warning_message(&customer(), 1_800_000_000),
+    ] {
+        assert!(m.body.contains(RETURN_URL), "{}", m.subject);
+        assert!(m.body.contains("\"I'm returning\""), "{}", m.subject);
+        assert!(m.body.contains("code to this address"), "{}", m.subject);
+        assert!(m.body.contains("back as you left them"), "{}", m.subject);
+        assert!(m.body.contains("code does not arrive"), "{}", m.subject);
+        assert!(m.body.contains(SUPPORT), "{}", m.subject);
+        assert!(
+            !m.body.contains("To keep your files, write to"),
+            "{}: support is no longer the way back",
+            m.subject
+        );
+    }
+}
+
+/// The address the mail names is a page the site has.
+#[test]
+fn the_returning_path_is_a_page_on_the_site() {
+    let page = RETURN_URL
+        .strip_prefix("https://klenba.app/")
+        .expect("the site's address");
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../site/public")
+        .join(format!("{page}.html"));
+    assert!(file.exists(), "{} has no page", file.display());
+}

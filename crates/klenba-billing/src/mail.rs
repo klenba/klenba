@@ -13,6 +13,10 @@ use crate::record::Subscription;
 /// Where customers write, as on the site's contact page.
 pub const SUPPORT: &str = "support@klenba.app";
 
+/// Where a lapsed customer subscribes again. The returning path is on the pricing page's
+/// checkout (task 7.3): the mail names it, so the page must keep the words "I'm returning".
+pub const RETURN_URL: &str = "https://klenba.app/pricing";
+
 /// An email to write out: the sender's address and name are the sending Worker's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -75,8 +79,12 @@ pub fn lapse_message(to: &Subscription, deletes_on: i64) -> Message {
          If there is no successful payment before {date}, your account and all of its data \
          will be deleted on that day, {GRACE_DAYS} days after the subscription ended. \
          Deletion cannot be undone, and we cannot restore it.\n\n\
-         To keep your files, write to {SUPPORT} before then. If you would rather keep a copy \
-         of your files yourself, they are on the computers where klenba syncs them.\n",
+         To keep your files, subscribe again before then: go to {RETURN_URL}, choose a plan \
+         and choose \"I'm returning\". We send a code to this address to show the account is \
+         yours. Enter it, pay, and your files and uploads are back as you left them. If the \
+         code does not arrive, write to {SUPPORT}.\n\n\
+         If you would rather keep a copy of your files yourself, they are on the computers \
+         where klenba syncs them.\n",
         to.username
     );
     Message {
@@ -95,7 +103,10 @@ pub fn final_warning_message(to: &Subscription, deletes_on: i64) -> Message {
          on {date} unless a payment succeeds before then. Deletion cannot be undone, and we \
          cannot restore it.\n\n\
          Your account is read-only until then: you can still download everything.\n\n\
-         To keep your files, write to {SUPPORT} now.\n",
+         To keep your files, subscribe again now: go to {RETURN_URL}, choose a plan and \
+         choose \"I'm returning\". We send a code to this address to show the account is \
+         yours. Enter it and pay, and your files and uploads are back as you left them. If \
+         the code does not arrive, write to {SUPPORT} today.\n",
         to.username
     );
     Message {
