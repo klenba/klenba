@@ -12,6 +12,7 @@ license-file = "LICENSE"
 [workspace.dependencies]
 klenba-core = { path = "crates/klenba-core" }
 klenba-protocol = { path = "crates/klenba-protocol" }
+klenba-billing = { path = "crates/klenba-billing" }
 klenba-rules = { path = "crates/klenba-rules" }
 klenba-api-conformance = { path = "crates/klenba-api-conformance" }
 klenba-worker = { path = "crates/klenba-worker" }

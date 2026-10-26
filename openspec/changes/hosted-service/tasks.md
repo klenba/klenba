@@ -29,14 +29,14 @@
 
 ## 5. The lapse
 
-- [ ] 5.1 Start a lapse on cancellation or when Paddle's retries end, not on the first failed charge; set the quota to usage and record the start. Verify: tests for cancelled, still-retrying and retries-ended.
-- [ ] 5.2 A daily pass re-sets the quota to usage during a lapse, and a successful payment restores the plan's quota and clears the lapse. Verify: tests for delete-then-upload during a lapse and for paying on day 20.
+- [ ] 5.1 Start a lapse on cancellation or when Paddle's retries end, not on the first failed charge; set the quota to usage and record the start. Verify: tests for cancelled, still-retrying and retries-ended. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
+- [ ] 5.2 A daily pass re-sets the quota to usage during a lapse, and a successful payment restores the plan's quota and clears the lapse. Verify: tests for delete-then-upload during a lapse and for paying on day 20. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
 - [ ] 5.3 Set up the Email Service sending domain (SPF, DKIM) and send a test to Gmail, Outlook and a self-hosted mailbox; if any lands in spam or is refused, reopen D9. Then send the lapse email with the deletion date and the second warning 7 days before deletion. Verify: tests with a fake sender for both emails and for one email per event.
 
 ## 6. Deletion
 
-- [ ] 6.1 The daily deletion pass, in the `klenba-billing-cron` crate (its own Worker) with no public route and the deletion token only (a test shows the public Worker's credential is refused by the delete route): for each account lapsed 60 days, re-read Paddle's state, skip active subscriptions and accounts not sent the second warning, disable, delete, and append to a log that outlives the account. Verify: tests for the four deletion scenarios against a real server.
-- [ ] 6.2 A dry-run mode that lists and deletes nothing, and runs alone for the first month after launch. Verify: a test that dry-run on a past-due account leaves the account and the log unchanged; the deployment setting is documented.
+- [ ] 6.1 The daily deletion pass, in the `klenba-billing-cron` crate (its own Worker) with no public route and the deletion token only (a test shows the public Worker's credential is refused by the delete route): for each account lapsed 60 days, re-read Paddle's state, skip active subscriptions and accounts not sent the second warning, disable, delete, and append to a log that outlives the account. Verify: tests for the four deletion scenarios against a real server. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
+- [ ] 6.2 A dry-run mode that lists and deletes nothing, and runs alone for the first month after launch. Verify: a test that dry-run on a past-due account leaves the account and the log unchanged; the deployment setting is documented. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
 
 ## 7. Pages
 

@@ -1,0 +1,26 @@
+[package]
+name = "klenba-billing"
+description = "klenba's hosted service: what a payment, a lapse and a deletion do to an account, written against traits so that Paddle, the admin API and the mail are replaceable"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[dependencies]
+klenba-protocol.workspace = true
+serde = { version = "1", features = ["derive"] }
+
+# Randomness from the JavaScript host when built for a Worker, as klenba-rules does.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[features]
+# Fakes of the traits, for this crate's tests and for the Workers built on it.
+testing = []
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

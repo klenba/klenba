@@ -1,0 +1,65 @@
+//! What the service keeps: one record per subscription, and a log of deletions that
+//! outlives the accounts.
+
+use serde::{Deserialize, Serialize};
+
+use crate::plan::{Period, Plan};
+
+/// One subscription and the account it pays for. The payment provider is the truth about
+/// the subscription's state (D3): this record holds what the provider does not know (the
+/// username, the lapse, the emails sent) and the plan last applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subscription {
+    /// The provider's ID for the subscription.
+    pub subscription_id: String,
+    pub username: String,
+    /// Where the invite and the warnings go.
+    pub email: String,
+    pub plan: Plan,
+    pub period: Period,
+    /// When the lapse began, if one is under way: unix seconds.
+    pub lapsed_at: Option<i64>,
+    /// When the email that a lapse began was sent.
+    pub lapse_warned_at: Option<i64>,
+    /// When the last warning before the deletion was sent.
+    pub final_warned_at: Option<i64>,
+    /// The account's usage when last read, for the deletion log: the deletion job cannot
+    /// read it, as its credential does not open the users list.
+    pub last_usage_bytes: u64,
+    /// When the account was deleted. A deleted record is kept, and acted on no more.
+    pub deleted_at: Option<i64>,
+}
+
+impl Subscription {
+    pub fn new(
+        subscription_id: &str,
+        username: &str,
+        email: &str,
+        plan: Plan,
+        period: Period,
+    ) -> Subscription {
+        Subscription {
+            subscription_id: subscription_id.to_owned(),
+            username: username.to_owned(),
+            email: email.to_owned(),
+            plan,
+            period,
+            lapsed_at: None,
+            lapse_warned_at: None,
+            final_warned_at: None,
+            last_usage_bytes: 0,
+            deleted_at: None,
+        }
+    }
+}
+
+/// One deletion, appended to the log that is kept after the account (D7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletionEntry {
+    pub username: String,
+    pub subscription_id: String,
+    /// Unix seconds.
+    pub deleted_at: i64,
+    pub usage_bytes: u64,
+    pub plan: Plan,
+}
