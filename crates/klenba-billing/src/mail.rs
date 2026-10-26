@@ -144,5 +144,27 @@ pub fn return_code_message(to: &Subscription, code: &str) -> Message {
     }
 }
 
+/// The page where a customer whose name was taken after they paid chooses another. The
+/// token follows a `#`, so the page that reads it does not send it to a server or a log.
+pub const CHOOSE_NAME_URL: &str = "https://klenba.app/choose-name";
+
+/// The name chosen at the checkout was taken just before the payment went through.
+pub fn name_taken_message(to: &str, token: &str) -> Message {
+    let body = format!(
+        "Thank you for subscribing to klenba.\n\n\
+         The username you chose was taken by someone else just before your payment went \
+         through, so no account has been made yet. Your payment is kept: choose another \
+         username and your account is made at once.\n\n\
+         {CHOOSE_NAME_URL}#{token}\n\n\
+         The link is yours alone. It stays valid until you choose a name.\n\n\
+         If you would rather not have klenba, or the link does not work, write to {SUPPORT}.\n"
+    );
+    Message {
+        to: to.to_owned(),
+        subject: "Choose another klenba username: yours was just taken".to_owned(),
+        body,
+    }
+}
+
 #[cfg(test)]
 mod tests;

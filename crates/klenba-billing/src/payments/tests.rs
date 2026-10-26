@@ -1,6 +1,8 @@
 use super::*;
 use crate::plan::{Period, Plan};
-use crate::testing::{FakeApi, FakeMailer, FakeProvider, MemPickups, MemStore};
+use crate::testing::{
+    FakeApi, FakeMailer, FakeProvider, FakeRandom, MemNames, MemPickups, MemStore,
+};
 use crate::traits::{Checkout, ProviderSub};
 
 const NOW: i64 = 1_800_000_000;
@@ -12,6 +14,8 @@ struct World {
     api: FakeApi,
     store: MemStore,
     pickups: MemPickups,
+    names: MemNames,
+    random: FakeRandom,
     mailer: FakeMailer,
 }
 
@@ -23,6 +27,8 @@ impl World {
             api: FakeApi::default(),
             store: MemStore::default(),
             pickups: MemPickups::default(),
+            names: MemNames::default(),
+            random: FakeRandom::default(),
             mailer: FakeMailer::default(),
         };
         *w.api.invite_expires.borrow_mut() = EXPIRES;
@@ -49,13 +55,26 @@ impl World {
         );
     }
 
-    fn payment(&self) -> FirstPayment<'_, FakeProvider, FakeApi, MemStore, MemPickups, FakeMailer> {
+    fn payment(
+        &self,
+    ) -> FirstPayment<
+        '_,
+        FakeProvider,
+        FakeApi,
+        MemStore,
+        MemPickups,
+        MemNames,
+        FakeMailer,
+        FakeRandom,
+    > {
         FirstPayment {
             provider: &self.provider,
             api: &self.api,
             store: &self.store,
             pickups: &self.pickups,
+            names: &self.names,
             mailer: &self.mailer,
+            random: &self.random,
         }
     }
 
@@ -187,41 +206,50 @@ async fn a_server_that_is_down_makes_no_invite_and_the_next_delivery_does() {
     assert_eq!(w.invites().len(), 1);
 }
 
-/// The one case this does not recover: the invite was made and its code could not be kept.
-/// The server holds the pending invite, so the retry is told the name is taken, and the
-/// customer is refunded rather than left with a code nobody has. The invite ends in 7 days.
+/// An invite was made and its code could not be kept: the server holds the pending invite,
+/// so the retry is told the name is taken. The customer is not refunded and not left with a
+/// code nobody has: they are asked for another name, and the orphan invite ends in 7 days.
 #[tokio::test]
-async fn an_invite_whose_code_could_not_be_kept_is_treated_as_a_taken_name() {
+async fn an_invite_whose_code_could_not_be_kept_ends_in_a_request_for_another_name() {
     let w = World::new();
     *w.pickups.down.borrow_mut() = true;
     assert!(w.payment().handle(ID, NOW).await.is_err());
     *w.pickups.down.borrow_mut() = false;
     assert_eq!(
         w.payment().handle(ID, NOW).await.unwrap(),
-        Outcome::UsernameTaken
+        Outcome::NameTaken
     );
-    assert!(w.mails().is_empty());
+    assert_eq!(w.mails().len(), 1);
+    assert!(w.mails()[0].starts_with("name ana@example.com "));
 }
 
 #[tokio::test]
-async fn a_name_that_has_an_account_is_taken_and_nothing_is_kept() {
+async fn a_name_that_has_an_account_keeps_the_payment_and_asks_for_another_name() {
     let w = World::new();
     w.api.add_user("ana", 0, None);
     assert_eq!(
         w.payment().handle(ID, NOW).await.unwrap(),
-        Outcome::UsernameTaken
+        Outcome::NameTaken
     );
     assert!(w.store.records.borrow().is_empty(), "the claim is released");
     assert!(w.pickups.pickups.borrow().is_empty());
-    assert!(w.mails().is_empty());
     assert!(
         w.api.calls.borrow().iter().all(|c| c.starts_with("invite")),
         "no quota was set"
     );
+
+    let request = w.names.requests.borrow()[ID].clone();
+    assert_eq!(request.email, "ana@example.com");
+    assert_eq!(request.token.len(), 26);
+    assert_eq!(request.mailed_at, Some(NOW));
+    assert_eq!(
+        w.mails(),
+        [format!("name ana@example.com {}", request.token)]
+    );
 }
 
 #[tokio::test]
-async fn a_name_held_by_another_subscription_is_taken_before_any_invite() {
+async fn a_name_held_by_another_subscription_asks_for_another_name_before_any_invite() {
     let w = World::new();
     w.store.insert(Subscription::new(
         "sub_other",
@@ -232,10 +260,186 @@ async fn a_name_held_by_another_subscription_is_taken_before_any_invite() {
     ));
     assert_eq!(
         w.payment().handle(ID, NOW).await.unwrap(),
-        Outcome::UsernameTaken
+        Outcome::NameTaken
     );
     assert!(w.api.calls.borrow().is_empty());
     assert!(w.store.get(ID).await.unwrap().is_none());
+    assert!(w.names.requests.borrow().contains_key(ID));
+}
+
+#[tokio::test]
+async fn the_same_taken_event_again_makes_one_request_and_one_mail() {
+    let w = World::new();
+    w.api.add_user("ana", 0, None);
+    for _ in 0..3 {
+        assert_eq!(
+            w.payment().handle(ID, NOW).await.unwrap(),
+            Outcome::NameTaken
+        );
+    }
+    assert_eq!(w.names.requests.borrow().len(), 1);
+    assert_eq!(w.mails().len(), 1);
+    assert_eq!(w.invites().len(), 0);
+}
+
+#[tokio::test]
+async fn a_link_that_could_not_be_mailed_is_mailed_by_the_next_delivery() {
+    let w = World::new();
+    w.api.add_user("ana", 0, None);
+    *w.mailer.down.borrow_mut() = true;
+    assert!(w.payment().handle(ID, NOW).await.is_err());
+    assert_eq!(w.names.requests.borrow()[ID].mailed_at, None);
+
+    *w.mailer.down.borrow_mut() = false;
+    assert_eq!(
+        w.payment().handle(ID, NOW + 60).await.unwrap(),
+        Outcome::NameTaken
+    );
+    assert_eq!(w.mails().len(), 1);
+    assert_eq!(w.names.requests.borrow()[ID].mailed_at, Some(NOW + 60));
+}
+
+/// The token of the request the taken name made.
+async fn taken_world() -> (World, String) {
+    let w = World::new();
+    w.api.add_user("ana", 0, None);
+    w.payment().handle(ID, NOW).await.unwrap();
+    let token = w.names.requests.borrow()[ID].token.clone();
+    (w, token)
+}
+
+#[tokio::test]
+async fn another_name_chosen_with_the_token_makes_the_invite_for_it() {
+    let (w, token) = taken_world().await;
+    assert_eq!(
+        w.payment().choose(&token, "ana2", NOW + 60).await.unwrap(),
+        Chosen::Provisioned
+    );
+    assert_eq!(w.invites(), [("ana2".to_owned(), Some(500_000_000_000))]);
+    let record = w.store.record(ID);
+    assert_eq!(
+        (record.username.as_str(), record.email.as_str(), record.plan),
+        ("ana2", "ana@example.com", Plan::Gb500)
+    );
+    let invite_mail = format!("invite ana@example.com {:032x} {EXPIRES}", 1);
+    assert_eq!(w.mails().last().unwrap(), &invite_mail);
+    assert_eq!(w.mails().len(), 2, "the link, then the invite");
+}
+
+#[tokio::test]
+async fn a_choice_submitted_twice_makes_one_invite() {
+    let (w, token) = taken_world().await;
+    for _ in 0..3 {
+        assert_eq!(
+            w.payment().choose(&token, "ana2", NOW + 60).await.unwrap(),
+            Chosen::Provisioned
+        );
+    }
+    assert_eq!(w.invites().len(), 1);
+    assert_eq!(w.mails().len(), 2);
+}
+
+#[tokio::test]
+async fn once_a_name_is_chosen_another_is_refused() {
+    let (w, token) = taken_world().await;
+    w.payment().choose(&token, "ana2", NOW).await.unwrap();
+    assert_eq!(
+        w.payment().choose(&token, "ana3", NOW).await.unwrap(),
+        Chosen::AlreadyChosen
+    );
+    assert_eq!(w.invites().len(), 1);
+}
+
+#[tokio::test]
+async fn a_name_that_is_taken_too_may_be_tried_again() {
+    let (w, token) = taken_world().await;
+    w.api.add_user("ana2", 0, None);
+    assert_eq!(
+        w.payment().choose(&token, "ana2", NOW).await.unwrap(),
+        Chosen::Taken
+    );
+    assert!(w.store.get(ID).await.unwrap().is_none(), "nothing is kept");
+    assert_eq!(w.invites().len(), 0);
+
+    assert_eq!(
+        w.payment().choose(&token, "ana3", NOW).await.unwrap(),
+        Chosen::Provisioned
+    );
+    assert_eq!(w.invites(), [("ana3".to_owned(), Some(500_000_000_000))]);
+}
+
+#[tokio::test]
+async fn a_name_held_by_another_subscription_is_taken_too() {
+    let (w, token) = taken_world().await;
+    w.store.insert(Subscription::new(
+        "sub_other",
+        "ana2",
+        "other@example.com",
+        Plan::Gb100,
+        Period::Monthly,
+    ));
+    assert_eq!(
+        w.payment().choose(&token, "ana2", NOW).await.unwrap(),
+        Chosen::Taken
+    );
+}
+
+#[tokio::test]
+async fn only_the_token_of_the_payment_chooses() {
+    let (w, token) = taken_world().await;
+    for wrong in ["", "WRONG", &token.to_lowercase(), &token[1..]] {
+        assert_eq!(
+            w.payment().choose(wrong, "ana2", NOW).await.unwrap(),
+            Chosen::NoSuchToken,
+            "{wrong:?}"
+        );
+    }
+    assert!(w.store.records.borrow().is_empty());
+    assert_eq!(w.invites().len(), 0);
+}
+
+#[tokio::test]
+async fn a_name_the_server_could_not_have_is_invalid_and_changes_nothing() {
+    let (w, token) = taken_world().await;
+    for bad in ["", "Ana", "a/b", "an a", "../x"] {
+        assert_eq!(
+            w.payment().choose(&token, bad, NOW).await.unwrap(),
+            Chosen::Invalid,
+            "{bad:?}"
+        );
+    }
+    assert_eq!(w.invites().len(), 0);
+}
+
+#[tokio::test]
+async fn a_payment_no_longer_paid_for_does_not_choose() {
+    let (w, token) = taken_world().await;
+    w.subscribe(
+        ID,
+        "ana",
+        Plan::Gb500,
+        Period::Monthly,
+        Status::Cancelled {
+            effective_at: NOW - 1,
+        },
+    );
+    assert_eq!(
+        w.payment().choose(&token, "ana2", NOW).await.unwrap(),
+        Chosen::NotPaid
+    );
+    assert_eq!(w.invites().len(), 0);
+}
+
+#[tokio::test]
+async fn the_event_again_after_a_name_is_chosen_finds_the_account_and_does_nothing_new() {
+    let (w, token) = taken_world().await;
+    w.payment().choose(&token, "ana2", NOW).await.unwrap();
+    assert_eq!(
+        w.payment().handle(ID, NOW + 120).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.invites().len(), 1);
+    assert_eq!(w.mails().len(), 2);
 }
 
 #[tokio::test]

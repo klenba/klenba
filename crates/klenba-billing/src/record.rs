@@ -93,3 +93,17 @@ pub struct Pickup {
     /// When the email that carries the code was sent.
     pub mailed_at: Option<i64>,
 }
+
+/// A customer who has paid for a name that was taken before their payment made an account
+/// (D15): they choose another with `token`, which only they have, from the page they
+/// return to or from the link in the email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameRequest {
+    pub subscription_id: String,
+    /// Where the link goes, and where the invite goes once a name is chosen.
+    pub email: String,
+    pub token: String,
+    pub created_at: i64,
+    /// When the email that carries the link was sent.
+    pub mailed_at: Option<i64>,
+}

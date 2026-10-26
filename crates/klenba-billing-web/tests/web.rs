@@ -154,3 +154,17 @@ async fn the_d1_pickups_keep_the_pickups_contract() {
     let text = response.text().await.unwrap();
     assert_eq!(status, 200, "{text}\n{}", w.log_tail());
 }
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_d1_name_requests_keep_the_names_contract() {
+    let w = worker().await;
+    let response = client()
+        .get(format!("{}/__test/names", w.url))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 200, "{text}\n{}", w.log_tail());
+}

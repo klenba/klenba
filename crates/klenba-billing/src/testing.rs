@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 
 use klenba_protocol::{AdminInviteResponse, AdminUser};
 
-use crate::record::{DeletionEntry, Pickup, ReturnCode, Subscription};
+use crate::record::{DeletionEntry, NameRequest, Pickup, ReturnCode, Subscription};
 use crate::traits::{
-    Checkout, Codes, DeletionApi, Error, Invited, Mailer, Pickups, Provider, ProviderSub,
-    ProvisioningApi, Result, Store,
+    Checkout, Codes, DeletionApi, Error, Invited, Mailer, NameRequests, Pickups, Provider,
+    ProviderSub, ProvisioningApi, Result, Store,
 };
 
 #[derive(Default)]
@@ -202,6 +202,14 @@ impl Mailer for FakeMailer {
             .push(format!("invite {} {code} {expires_at}", to.email));
         Ok(())
     }
+
+    async fn name_taken(&self, to: &str, token: &str) -> Result<()> {
+        if *self.down.borrow() {
+            return Err(Error("the mailer is down".into()));
+        }
+        self.sent.borrow_mut().push(format!("name {to} {token}"));
+        Ok(())
+    }
 }
 
 /// Randomness that counts up from a seed, so that a test knows the code it was sent.
@@ -275,6 +283,42 @@ impl Codes for MemCodes {
         self.codes
             .borrow_mut()
             .retain(|_, c| c.verified_at.unwrap_or(c.issued_at) >= codes_before);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct MemNames {
+    pub requests: RefCell<BTreeMap<String, NameRequest>>,
+}
+
+impl NameRequests for MemNames {
+    async fn get(&self, subscription_id: &str) -> Result<Option<NameRequest>> {
+        Ok(self.requests.borrow().get(subscription_id).cloned())
+    }
+
+    async fn by_token(&self, token: &str) -> Result<Option<NameRequest>> {
+        Ok(self
+            .requests
+            .borrow()
+            .values()
+            .find(|r| r.token == token)
+            .cloned())
+    }
+
+    async fn claim(&self, request: &NameRequest) -> Result<bool> {
+        let mut requests = self.requests.borrow_mut();
+        if requests.contains_key(&request.subscription_id) {
+            return Ok(false);
+        }
+        requests.insert(request.subscription_id.clone(), request.clone());
+        Ok(true)
+    }
+
+    async fn mark_mailed(&self, subscription_id: &str, at: i64) -> Result<()> {
+        if let Some(request) = self.requests.borrow_mut().get_mut(subscription_id) {
+            request.mailed_at = Some(at);
+        }
         Ok(())
     }
 }
@@ -802,6 +846,102 @@ pub mod pickups_contract {
     }
 }
 
+/// What every [`NameRequests`] must do, run against [`MemNames`] here and against D1
+/// inside the public Worker's tests.
+pub mod names_contract {
+    use super::*;
+
+    fn check<T: PartialEq + std::fmt::Debug>(
+        what: &str,
+        got: T,
+        want: T,
+    ) -> std::result::Result<(), String> {
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{what}: got {got:?}, wanted {want:?}"))
+        }
+    }
+
+    fn fail(e: Error) -> String {
+        e.0
+    }
+
+    fn request(id: &str, token: &str) -> NameRequest {
+        NameRequest {
+            subscription_id: id.to_owned(),
+            email: format!("{id}@example.com"),
+            token: token.to_owned(),
+            created_at: 1_000,
+            mailed_at: None,
+        }
+    }
+
+    /// Runs on a store with no requests.
+    pub async fn run<N: NameRequests>(names: &N) -> std::result::Result<(), String> {
+        check("none", names.get("sub_a").await.map_err(fail)?, None)?;
+        check(
+            "no token",
+            names.by_token("TOKENA").await.map_err(fail)?,
+            None,
+        )?;
+
+        let a = request("sub_a", "TOKENA");
+        check("a first claim", names.claim(&a).await.map_err(fail)?, true)?;
+        check(
+            "the request kept",
+            names.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+        check(
+            "found by its token",
+            names.by_token("TOKENA").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+
+        // A second delivery makes no second request, and its token is not kept.
+        let again = request("sub_a", "TOKENB");
+        check(
+            "a second claim",
+            names.claim(&again).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "the first token stands",
+            names.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+        check(
+            "the second token is nothing",
+            names.by_token("TOKENB").await.map_err(fail)?,
+            None,
+        )?;
+
+        let b = request("sub_b", "TOKENC");
+        check(
+            "another subscription",
+            names.claim(&b).await.map_err(fail)?,
+            true,
+        )?;
+
+        names.mark_mailed("sub_a", 1_500).await.map_err(fail)?;
+        let mut mailed = a;
+        mailed.mailed_at = Some(1_500);
+        check(
+            "marked mailed",
+            names.get("sub_a").await.map_err(fail)?,
+            Some(mailed),
+        )?;
+        check(
+            "the other untouched",
+            names.get("sub_b").await.map_err(fail)?,
+            Some(b),
+        )?;
+        names.mark_mailed("sub_none", 1).await.map_err(fail)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[tokio::test]
@@ -821,6 +961,13 @@ mod tests {
     #[tokio::test]
     async fn the_in_memory_pickups_keep_the_contract() {
         super::pickups_contract::run(&super::MemPickups::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_in_memory_names_keep_the_contract() {
+        super::names_contract::run(&super::MemNames::default())
             .await
             .unwrap();
     }

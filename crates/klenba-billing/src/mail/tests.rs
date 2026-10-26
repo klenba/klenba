@@ -130,3 +130,18 @@ fn the_returning_path_is_a_page_on_the_site() {
         .join(format!("{page}.html"));
     assert!(file.exists(), "{} has no page", file.display());
 }
+
+#[test]
+fn the_name_taken_mail_keeps_the_payment_and_carries_the_token_after_a_hash() {
+    let m = name_taken_message("ana@example.com", "TOKEN123");
+    assert_eq!(m.to, "ana@example.com");
+    assert!(m.body.contains(&format!("{CHOOSE_NAME_URL}#TOKEN123")));
+    assert!(m.body.contains("Your payment is kept"));
+    assert!(m.body.contains(SUPPORT));
+    assert!(!m.body.contains("refund"), "no refund is on offer");
+    assert!(
+        !m.subject.contains("TOKEN123"),
+        "the token is not in the subject"
+    );
+    assert!(!m.body.contains('<'));
+}

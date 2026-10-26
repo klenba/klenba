@@ -32,6 +32,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         "/__test/codes" => test_routes::codes_contract(&env).await,
         #[cfg(feature = "test-routes")]
         "/__test/pickups" => test_routes::pickups_contract(&env).await,
+        #[cfg(feature = "test-routes")]
+        "/__test/names" => test_routes::names_contract(&env).await,
         _ => {
             let _ = env;
             Response::error("not found", 404)
@@ -65,8 +67,10 @@ async fn webhook(mut req: Request, env: &Env) -> Result<Response> {
 
 #[cfg(feature = "test-routes")]
 mod test_routes {
-    use klenba_billing::cloudflare::{D1Codes, D1Pickups, D1Store};
-    use klenba_billing::testing::{codes_contract, pickups_contract, store_contract};
+    use klenba_billing::cloudflare::{D1Codes, D1Names, D1Pickups, D1Store};
+    use klenba_billing::testing::{
+        codes_contract, names_contract, pickups_contract, store_contract,
+    };
     use worker::{Env, Response, Result};
 
     /// Runs the record store's contract on the Worker's D1 database: 200 when it holds, 500
@@ -102,6 +106,18 @@ mod test_routes {
             Err(e) => return Response::error(e.to_string(), 500),
         };
         match pickups_contract::run(&pickups).await {
+            Ok(()) => Response::ok("holds"),
+            Err(e) => Response::error(e, 500),
+        }
+    }
+
+    /// Runs the name requests' contract on the Worker's D1 database.
+    pub async fn names_contract(env: &Env) -> Result<Response> {
+        let names = match D1Names::new(env, "DB") {
+            Ok(names) => names,
+            Err(e) => return Response::error(e.to_string(), 500),
+        };
+        match names_contract::run(&names).await {
             Ok(()) => Response::ok("holds"),
             Err(e) => Response::error(e, 500),
         }

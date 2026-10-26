@@ -3,7 +3,7 @@
 use klenba_protocol::{AdminInviteResponse, AdminUser};
 
 use crate::plan::{Period, Plan};
-use crate::record::{DeletionEntry, Pickup, ReturnCode, Subscription};
+use crate::record::{DeletionEntry, NameRequest, Pickup, ReturnCode, Subscription};
 
 /// A failed call to something outside. Only the text is kept, and never a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +93,20 @@ pub trait Mailer {
     async fn return_code(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()>;
     /// The invite code of a new customer, valid until `expires_at`.
     async fn invite(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()>;
+
+    /// The link to choose another name, for a customer whose name was taken after they paid.
+    async fn name_taken(&self, to: &str, token: &str) -> Result<()>;
+}
+
+/// The customers who paid and have no account yet because their name was taken.
+pub trait NameRequests {
+    async fn get(&self, subscription_id: &str) -> Result<Option<NameRequest>>;
+    /// The request that holds `token`, if any.
+    async fn by_token(&self, token: &str) -> Result<Option<NameRequest>>;
+    /// Keeps `request` only if the subscription has none: `true` if it was kept. In one
+    /// step, so that the same event handled twice at once makes one request and one token.
+    async fn claim(&self, request: &NameRequest) -> Result<bool>;
+    async fn mark_mailed(&self, subscription_id: &str, at: i64) -> Result<()>;
 }
 
 /// The invites made for first payments, kept until mailed and shown.

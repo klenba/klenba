@@ -226,13 +226,19 @@ impl<C: Codes, S: Store, M: Mailer, R: Random> Returning<'_, C, S, M, R> {
     }
 
     fn symbols(&self, count: usize) -> Result<String> {
-        let mut bytes = vec![0u8; count];
-        self.random.fill(&mut bytes)?;
-        Ok(bytes
-            .iter()
-            .map(|b| char::from(ALPHABET[usize::from(b & 0x1f)]))
-            .collect())
+        random_symbols(self.random, count)
     }
+}
+
+/// `count` symbols of [`ALPHABET`], drawn without bias: 5 bits each. Codes and tokens are made
+/// with it.
+pub fn random_symbols<R: Random>(random: &R, count: usize) -> Result<String> {
+    let mut bytes = vec![0u8; count];
+    random.fill(&mut bytes)?;
+    Ok(bytes
+        .iter()
+        .map(|b| char::from(ALPHABET[usize::from(b & 0x1f)]))
+        .collect())
 }
 
 /// What a person types: any case, with spaces or hyphens between the groups.

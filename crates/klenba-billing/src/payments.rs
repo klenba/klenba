@@ -1,6 +1,6 @@
 //! A first payment makes an account (the `hosted-billing` spec: "A payment makes an
-//! account"; D4). The customer chose a username at the checkout, and paid: the invite is
-//! made with the plan's quota and goes to them by email and on the page they return to.
+//! account"; D4, D15). The customer chose a username at the checkout, and paid: the invite
+//! is made with the plan's quota and goes to them by email and on the page they return to.
 //!
 //! Paddle may send the same event twice, at once, or again after a failure half way. So
 //! the handling is a few steps that each leave a trace and are each skipped if their trace
@@ -12,14 +12,23 @@
 //!    invite is made, so it is kept at once; a failure before that is tried again whole.
 //! 3. **Mail** the code, and note that it was sent.
 //!
+//! If the name is taken, the payment stands and the customer chooses another (D15): a
+//! [`NameRequest`] with a token they hold is kept and mailed as a link, and
+//! [`FirstPayment::choose`] takes the token and a new name through the same steps.
+//!
 //! A returning customer's payment is not handled here: it attaches to an existing account
 //! (D14), and the handler says so rather than make a second one.
 
 use crate::http::is_username;
-use crate::record::{Pickup, Subscription};
+use crate::record::{NameRequest, Pickup, Subscription};
+use crate::returning::{Random, random_symbols};
 use crate::traits::{
-    Error, Invited, Mailer, Pickups, Provider, ProvisioningApi, Result, Status, Store,
+    Error, Invited, Mailer, NameRequests, Pickups, Provider, ProviderSub, ProvisioningApi, Result,
+    Status, Store,
 };
+
+/// How many symbols a name token has: 130 bits.
+const TOKEN_LEN: usize = 26;
 
 /// What handling an event about a subscription did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,90 +37,72 @@ pub enum Outcome {
     Provisioned,
     /// The provider does not say the subscription is paid: nothing to do yet.
     NotPaid,
-    /// The username has an account or a pending invite that is not this payment's. The
-    /// payment has to be refunded, which is not done here; the record is released.
-    UsernameTaken,
+    /// The name was taken before the payment made an account. The payment stands, and the
+    /// customer has been sent a link to choose another.
+    NameTaken,
 }
 
-pub struct FirstPayment<'a, P, A, S, K, M> {
+/// What choosing a name came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chosen {
+    /// The invite was made for the name and mailed, by this or an earlier choice.
+    Provisioned,
+    /// No payment holds this token.
+    NoSuchToken,
+    /// Not a name the server could have.
+    Invalid,
+    /// The name is taken too: choose again.
+    Taken,
+    /// A name was already chosen for this payment, and it is another.
+    AlreadyChosen,
+    /// The provider no longer says the subscription is paid.
+    NotPaid,
+}
+
+pub struct FirstPayment<'a, P, A, S, K, N, M, R> {
     pub provider: &'a P,
     pub api: &'a A,
     pub store: &'a S,
     pub pickups: &'a K,
+    pub names: &'a N,
     pub mailer: &'a M,
+    pub random: &'a R,
 }
 
-impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, M: Mailer>
-    FirstPayment<'_, P, A, S, K, M>
+/// How far the steps got.
+enum Step {
+    Done,
+    Taken,
+}
+
+impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: Mailer, R: Random>
+    FirstPayment<'_, P, A, S, K, N, M, R>
 {
     /// Handles an event about `subscription_id`, at `now` (unix seconds). Safe to call
     /// again for the same subscription after any result, and from two places at once.
     pub async fn handle(&self, subscription_id: &str, now: i64) -> Result<Outcome> {
         let state = self.provider.subscription(subscription_id).await?;
-        // Paid: active, or cancelled with the paid term still ahead. A charge being retried
-        // is not a first payment.
-        let paid = match state.status {
-            Status::Active => true,
-            Status::Retrying => false,
-            Status::Cancelled { effective_at } => effective_at > now,
-        };
-        if !paid {
+        if !paid(&state, now) {
             return Ok(Outcome::NotPaid);
         }
 
-        let record = match self.store.get(subscription_id).await? {
-            Some(record) => record,
-            None => match self.claim(subscription_id, &state).await? {
-                Claimed::Record(record) => record,
-                Claimed::Lost(outcome) => return Ok(outcome),
-            },
-        };
-
-        let pickup = match self.pickups.get(subscription_id).await? {
-            Some(pickup) => pickup,
-            None => {
-                let quota = Some(record.plan.quota_bytes());
-                match self.api.invite(&record.username, quota).await? {
-                    Invited::Created(invite) => {
-                        let pickup = Pickup {
-                            subscription_id: subscription_id.to_owned(),
-                            username: record.username.clone(),
-                            code: invite.code,
-                            expires_at: invite.expires_at,
-                            mailed_at: None,
-                        };
-                        self.pickups.put(&pickup).await?;
-                        pickup
-                    }
-                    Invited::Taken => {
-                        self.store.release(subscription_id).await?;
-                        return Ok(Outcome::UsernameTaken);
-                    }
+        if let Some(record) = self.store.get(subscription_id).await? {
+            return match self.finish(&record, now).await? {
+                Step::Done => Ok(Outcome::Provisioned),
+                Step::Taken => {
+                    // The claim was made by an earlier delivery whose invite did not get
+                    // as far as a code, and the name is taken after all.
+                    self.name_needed(subscription_id, &record.email, now)
+                        .await?;
+                    Ok(Outcome::NameTaken)
                 }
-            }
-        };
-
-        if pickup.mailed_at.is_none() {
-            self.mailer
-                .invite(&record, &pickup.code, pickup.expires_at)
-                .await?;
-            self.pickups
-                .put(&Pickup {
-                    mailed_at: Some(now),
-                    ..pickup
-                })
-                .await?;
+            };
         }
-        Ok(Outcome::Provisioned)
-    }
+        if let Some(request) = self.names.get(subscription_id).await? {
+            self.send_link(&request, now).await?;
+            return Ok(Outcome::NameTaken);
+        }
 
-    /// Reads what the checkout carried and keeps the record, if this delivery is the one
-    /// that gets to.
-    async fn claim(
-        &self,
-        subscription_id: &str,
-        state: &crate::traits::ProviderSub,
-    ) -> Result<Claimed> {
         let checkout = self.provider.checkout(subscription_id).await?;
         if checkout.return_token.is_some() {
             return Err(Error(
@@ -122,28 +113,151 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, M: Mailer>
             .username
             .filter(|name| is_username(name))
             .ok_or_else(|| Error("a payment whose checkout names no usable username".into()))?;
-        let record = Subscription::new(
-            subscription_id,
-            &username,
-            &checkout.email,
-            state.plan,
-            state.period,
-        );
+        match self
+            .provision(subscription_id, &username, &checkout.email, &state, now)
+            .await?
+        {
+            Step::Done => Ok(Outcome::Provisioned),
+            Step::Taken => {
+                self.name_needed(subscription_id, &checkout.email, now)
+                    .await?;
+                Ok(Outcome::NameTaken)
+            }
+        }
+    }
+
+    /// A customer whose name was taken chooses another, with the token they were sent. The
+    /// same steps run as for a first payment, so a choice submitted twice makes one invite.
+    pub async fn choose(&self, token: &str, username: &str, now: i64) -> Result<Chosen> {
+        let Some(request) = self.names.by_token(token).await? else {
+            return Ok(Chosen::NoSuchToken);
+        };
+        if !is_username(username) {
+            return Ok(Chosen::Invalid);
+        }
+        let id = &request.subscription_id;
+        let state = self.provider.subscription(id).await?;
+        if !paid(&state, now) {
+            return Ok(Chosen::NotPaid);
+        }
+
+        // A name was chosen before: the record is the truth, whatever is asked now.
+        let step = match self.store.get(id).await? {
+            Some(record) if record.username == username => self.finish(&record, now).await?,
+            Some(_) => return Ok(Chosen::AlreadyChosen),
+            None => {
+                self.provision(id, username, &request.email, &state, now)
+                    .await?
+            }
+        };
+        Ok(match step {
+            Step::Done => Chosen::Provisioned,
+            Step::Taken => Chosen::Taken,
+        })
+    }
+
+    /// Claims the name with a record and carries on from there.
+    async fn provision(
+        &self,
+        subscription_id: &str,
+        username: &str,
+        email: &str,
+        state: &ProviderSub,
+        now: i64,
+    ) -> Result<Step> {
+        let record = Subscription::new(subscription_id, username, email, state.plan, state.period);
         if self.store.claim(&record).await? {
-            return Ok(Claimed::Record(record));
+            return self.finish(&record, now).await;
         }
         // Not kept: either another delivery of this payment has the record, or another
         // subscription holds the name.
         match self.store.get(subscription_id).await? {
-            Some(record) => Ok(Claimed::Record(record)),
-            None => Ok(Claimed::Lost(Outcome::UsernameTaken)),
+            Some(existing) => self.finish(&existing, now).await,
+            None => Ok(Step::Taken),
         }
+    }
+
+    /// The invite and the mail, from wherever they got to.
+    async fn finish(&self, record: &Subscription, now: i64) -> Result<Step> {
+        let id = &record.subscription_id;
+        let pickup = match self.pickups.get(id).await? {
+            Some(pickup) => pickup,
+            None => {
+                let quota = Some(record.plan.quota_bytes());
+                match self.api.invite(&record.username, quota).await? {
+                    Invited::Created(invite) => {
+                        let pickup = Pickup {
+                            subscription_id: id.clone(),
+                            username: record.username.clone(),
+                            code: invite.code,
+                            expires_at: invite.expires_at,
+                            mailed_at: None,
+                        };
+                        self.pickups.put(&pickup).await?;
+                        pickup
+                    }
+                    Invited::Taken => {
+                        self.store.release(id).await?;
+                        return Ok(Step::Taken);
+                    }
+                }
+            }
+        };
+
+        if pickup.mailed_at.is_none() {
+            self.mailer
+                .invite(record, &pickup.code, pickup.expires_at)
+                .await?;
+            self.pickups
+                .put(&Pickup {
+                    mailed_at: Some(now),
+                    ..pickup
+                })
+                .await?;
+        }
+        Ok(Step::Done)
+    }
+
+    /// Keeps a request for another name, if the payment has none, and sends its link.
+    async fn name_needed(&self, subscription_id: &str, email: &str, now: i64) -> Result<()> {
+        let request = NameRequest {
+            subscription_id: subscription_id.to_owned(),
+            email: email.to_owned(),
+            token: random_symbols(self.random, TOKEN_LEN)?,
+            created_at: now,
+            mailed_at: None,
+        };
+        // Another delivery may have made one already, with its own token: that one stands.
+        self.names.claim(&request).await?;
+        let kept = self
+            .names
+            .get(subscription_id)
+            .await?
+            .ok_or_else(|| Error("a name request that was just kept is gone".into()))?;
+        self.send_link(&kept, now).await
+    }
+
+    async fn send_link(&self, request: &NameRequest, now: i64) -> Result<()> {
+        if request.mailed_at.is_none() {
+            self.mailer
+                .name_taken(&request.email, &request.token)
+                .await?;
+            self.names
+                .mark_mailed(&request.subscription_id, now)
+                .await?;
+        }
+        Ok(())
     }
 }
 
-enum Claimed {
-    Record(Subscription),
-    Lost(Outcome),
+/// Paid: active, or cancelled with the paid term still ahead. A charge being retried is not
+/// a first payment.
+fn paid(state: &ProviderSub, now: i64) -> bool {
+    match state.status {
+        Status::Active => true,
+        Status::Retrying => false,
+        Status::Cancelled { effective_at } => effective_at > now,
+    }
 }
 
 #[cfg(test)]
