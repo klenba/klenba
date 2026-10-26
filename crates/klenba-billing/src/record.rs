@@ -63,3 +63,19 @@ pub struct DeletionEntry {
     pub usage_bytes: u64,
     pub plan: Plan,
 }
+
+/// A code sent to the address on a lapsed account, to prove that the person returning to
+/// it controls that address (D14). One per username: asking again replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnCode {
+    pub username: String,
+    /// Where the code was sent.
+    pub email: String,
+    pub code: String,
+    pub issued_at: i64,
+    /// Tries made against the code, right or wrong.
+    pub tries: u32,
+    /// Once the code was entered right: what the checkout carries to show it.
+    pub token: Option<String>,
+    pub verified_at: Option<i64>,
+}

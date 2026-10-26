@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use klenba_protocol::{AdminInviteResponse, AdminUser};
 
-use crate::record::{DeletionEntry, Subscription};
+use crate::record::{DeletionEntry, ReturnCode, Subscription};
 use crate::traits::{
-    DeletionApi, Error, Mailer, Provider, ProviderSub, ProvisioningApi, Result, Store,
+    Codes, DeletionApi, Error, Mailer, Provider, ProviderSub, ProvisioningApi, Result, Store,
 };
 
 #[derive(Default)]
@@ -153,6 +153,91 @@ impl Mailer for FakeMailer {
         self.sent
             .borrow_mut()
             .push(format!("final {} {deletes_on}", to.email));
+        Ok(())
+    }
+
+    async fn return_code(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()> {
+        if *self.down.borrow() {
+            return Err(Error("the mailer is down".into()));
+        }
+        self.sent
+            .borrow_mut()
+            .push(format!("code {} {code} {expires_at}", to.email));
+        Ok(())
+    }
+}
+
+/// Randomness that counts up from a seed, so that a test knows the code it was sent.
+#[derive(Default)]
+pub struct FakeRandom {
+    pub next: RefCell<u8>,
+}
+
+impl crate::returning::Random for FakeRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<()> {
+        let mut next = self.next.borrow_mut();
+        for byte in buf {
+            *byte = *next;
+            *next = next.wrapping_add(1);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct MemCodes {
+    pub codes: RefCell<BTreeMap<String, ReturnCode>>,
+    /// `(key, time)`, one per request noted.
+    pub requests: RefCell<Vec<(String, i64)>>,
+}
+
+impl Codes for MemCodes {
+    async fn get(&self, username: &str) -> Result<Option<ReturnCode>> {
+        Ok(self.codes.borrow().get(username).cloned())
+    }
+
+    async fn put(&self, code: &ReturnCode) -> Result<()> {
+        self.codes
+            .borrow_mut()
+            .insert(code.username.clone(), code.clone());
+        Ok(())
+    }
+
+    async fn remove(&self, username: &str) -> Result<()> {
+        self.codes.borrow_mut().remove(username);
+        Ok(())
+    }
+
+    async fn count_try(&self, username: &str) -> Result<Option<ReturnCode>> {
+        let mut codes = self.codes.borrow_mut();
+        Ok(codes.get_mut(username).map(|code| {
+            code.tries += 1;
+            code.clone()
+        }))
+    }
+
+    async fn requests_since(&self, key: &str, since: i64) -> Result<u32> {
+        let count = self
+            .requests
+            .borrow()
+            .iter()
+            .filter(|(k, at)| k == key && *at >= since)
+            .count();
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+
+    async fn note_request(&self, key: &str, at: i64) -> Result<()> {
+        self.requests.borrow_mut().push((key.to_owned(), at));
+        Ok(())
+    }
+
+    async fn forget(&self, requests_before: i64, codes_before: i64) -> Result<()> {
+        self.requests
+            .borrow_mut()
+            .retain(|(_, at)| *at >= requests_before);
+        self.codes
+            .borrow_mut()
+            .retain(|_, c| c.verified_at.unwrap_or(c.issued_at) >= codes_before);
         Ok(())
     }
 }
@@ -311,6 +396,21 @@ pub mod store_contract {
             store.all().await.map_err(fail)?.len(),
             3,
         )?;
+        check(
+            "the live record of a reused name",
+            store.live_by_username("ana").await.map_err(fail)?,
+            Some(c.clone()),
+        )?;
+        check(
+            "the live record of another name",
+            store.live_by_username("bob").await.map_err(fail)?,
+            Some(b.clone()),
+        )?;
+        check(
+            "the live record of an unknown name",
+            store.live_by_username("zed").await.map_err(fail)?,
+            None,
+        )?;
         b.deleted_at = None;
 
         store
@@ -327,11 +427,166 @@ pub mod store_contract {
     }
 }
 
+/// What every [`Codes`] must do, run against [`MemCodes`] here and against D1 inside the
+/// public Worker's tests.
+pub mod codes_contract {
+    use super::*;
+
+    fn check<T: PartialEq + std::fmt::Debug>(
+        what: &str,
+        got: T,
+        want: T,
+    ) -> std::result::Result<(), String> {
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{what}: got {got:?}, wanted {want:?}"))
+        }
+    }
+
+    fn fail(e: Error) -> String {
+        e.0
+    }
+
+    fn code(username: &str, issued_at: i64) -> ReturnCode {
+        ReturnCode {
+            username: username.to_owned(),
+            email: format!("{username}@example.com"),
+            code: "ABCDEFGH".to_owned(),
+            issued_at,
+            tries: 0,
+            token: None,
+            verified_at: None,
+        }
+    }
+
+    /// Runs on a store with no codes and no requests.
+    pub async fn run<C: Codes>(codes: &C) -> std::result::Result<(), String> {
+        check("no code", codes.get("ana").await.map_err(fail)?, None)?;
+        check(
+            "a try on no code",
+            codes.count_try("ana").await.map_err(fail)?,
+            None,
+        )?;
+
+        let mut ana = code("ana", 1_000);
+        codes.put(&ana).await.map_err(fail)?;
+        check(
+            "a code put",
+            codes.get("ana").await.map_err(fail)?,
+            Some(ana.clone()),
+        )?;
+
+        for n in 1..=3 {
+            let counted = codes.count_try("ana").await.map_err(fail)?;
+            ana.tries = n;
+            check("a try counted", counted, Some(ana.clone()))?;
+        }
+        check(
+            "tries kept",
+            codes.get("ana").await.map_err(fail)?,
+            Some(ana.clone()),
+        )?;
+
+        // A new code replaces the old, tries and all.
+        let fresh = code("ana", 2_000);
+        codes.put(&fresh).await.map_err(fail)?;
+        check(
+            "a code replaced",
+            codes.get("ana").await.map_err(fail)?,
+            Some(fresh.clone()),
+        )?;
+
+        let mut verified = fresh.clone();
+        verified.token = Some("TOKEN".to_owned());
+        verified.verified_at = Some(2_100);
+        codes.put(&verified).await.map_err(fail)?;
+        check(
+            "a verified code",
+            codes.get("ana").await.map_err(fail)?,
+            Some(verified.clone()),
+        )?;
+
+        codes.put(&code("bob", 1_500)).await.map_err(fail)?;
+        codes.remove("bob").await.map_err(fail)?;
+        check(
+            "a code removed",
+            codes.get("bob").await.map_err(fail)?,
+            None,
+        )?;
+        codes.remove("bob").await.map_err(fail)?;
+
+        for at in [100, 200, 300] {
+            codes.note_request("user:ana", at).await.map_err(fail)?;
+        }
+        codes.note_request("user:bob", 250).await.map_err(fail)?;
+        check(
+            "requests of a key",
+            codes.requests_since("user:ana", 0).await.map_err(fail)?,
+            3,
+        )?;
+        check(
+            "requests since a time, inclusive",
+            codes.requests_since("user:ana", 200).await.map_err(fail)?,
+            2,
+        )?;
+        check(
+            "requests of another key",
+            codes.requests_since("user:bob", 0).await.map_err(fail)?,
+            1,
+        )?;
+        check(
+            "requests of no key",
+            codes.requests_since("user:cy", 0).await.map_err(fail)?,
+            0,
+        )?;
+
+        // Forgetting drops old requests and codes, and keeps a code by when it was
+        // entered, not when it was issued.
+        codes.put(&code("old", 500)).await.map_err(fail)?;
+        codes.forget(250, 1_000).await.map_err(fail)?;
+        check(
+            "requests kept",
+            codes.requests_since("user:ana", 0).await.map_err(fail)?,
+            1,
+        )?;
+        check(
+            "requests of another key kept",
+            codes.requests_since("user:bob", 0).await.map_err(fail)?,
+            1,
+        )?;
+        check(
+            "an old code dropped",
+            codes.get("old").await.map_err(fail)?,
+            None,
+        )?;
+        check(
+            "a code entered after the line kept",
+            codes.get("ana").await.map_err(fail)?,
+            Some(verified.clone()),
+        )?;
+        codes.forget(0, 2_101).await.map_err(fail)?;
+        check(
+            "a code entered before the line dropped",
+            codes.get("ana").await.map_err(fail)?,
+            None,
+        )?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[tokio::test]
     async fn the_in_memory_store_keeps_the_contract() {
         super::store_contract::run(&super::MemStore::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_in_memory_codes_keep_the_contract() {
+        super::codes_contract::run(&super::MemCodes::default())
             .await
             .unwrap();
     }

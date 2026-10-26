@@ -72,11 +72,17 @@ fn failed(method: &str, path: &str, response: &Response) -> Error {
     ))
 }
 
-/// A username in a path: the server allows only letters, digits, `.`, `-` and `_`
-/// (`docs/server.md`), so anything else is refused here rather than put in a URL.
-fn user_path(username: &str, rest: &str) -> Result<String> {
+/// Whether the server could have a user of this name: it allows only lowercase letters,
+/// digits, `.`, `-` and `_` (`docs/server.md`).
+pub fn is_username(username: &str) -> bool {
     let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
-    if username.is_empty() || !username.chars().all(allowed) {
+    !username.is_empty() && username.chars().all(allowed)
+}
+
+/// A username in a path: anything the server would not accept is refused here rather than
+/// put in a URL.
+fn user_path(username: &str, rest: &str) -> Result<String> {
+    if !is_username(username) {
         return Err(Error("a username the server would not accept".into()));
     }
     Ok(format!("/v1/admin/users/{username}{rest}"))

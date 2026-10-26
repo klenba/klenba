@@ -21,15 +21,17 @@ pub mod lapse;
 pub mod mail;
 pub mod plan;
 pub mod record;
+pub mod returning;
 pub mod traits;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub use plan::{Period, Plan};
-pub use record::{DeletionEntry, Subscription};
+pub use record::{DeletionEntry, ReturnCode, Subscription};
 pub use traits::{
-    DeletionApi, Error, Mailer, Provider, ProviderSub, ProvisioningApi, Result, Status, Store,
+    Codes, DeletionApi, Error, Mailer, Provider, ProviderSub, ProvisioningApi, Result, Status,
+    Store,
 };
 
 /// Seconds in a day.

@@ -105,5 +105,33 @@ pub fn final_warning_message(to: &Subscription, deletes_on: i64) -> Message {
     }
 }
 
+/// The code a returning customer enters to prove the account is theirs. It says how long
+/// it works, not until when: a time of day would be read in another time zone.
+pub fn return_code_message(to: &Subscription, code: &str) -> Message {
+    let minutes = crate::returning::CODE_TTL / 60;
+    let body = format!(
+        "Hello {},
+
+         Someone asked to return to the klenba account {}. If that was you, enter this code          on the page where you asked:
+
+         {code}
+
+         It works for {minutes} minutes and allows {} tries. After that, ask for a new one.
+
+         If it was not you, ignore this message. Nothing changes until the code is entered          and a payment is made.
+
+         Questions: {SUPPORT}
+",
+        to.username,
+        to.username,
+        crate::returning::MAX_TRIES
+    );
+    Message {
+        to: to.email.clone(),
+        subject: "Your klenba code to return to your account".to_owned(),
+        body,
+    }
+}
+
 #[cfg(test)]
 mod tests;

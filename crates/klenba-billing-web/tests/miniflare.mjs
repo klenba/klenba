@@ -7,7 +7,7 @@
 // It prints `ready on <url>` once it listens. The D1 database is the tests' own, made
 // with the migrations the deployed one is made with.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 const [crate, port, storage] = process.argv.slice(2);
@@ -31,7 +31,12 @@ const mf = new Miniflare(options);
 const url = await mf.ready;
 
 const db = await mf.getD1Database("DB");
-const migration = readFileSync(`${crate}/../klenba-billing/migrations/0001_init.sql`, "utf8");
+const migrations = `${crate}/../klenba-billing/migrations`;
+const migration = readdirSync(migrations)
+  .filter((name) => name.endsWith(".sql"))
+  .sort()
+  .map((name) => readFileSync(`${migrations}/${name}`, "utf8"))
+  .join("\n");
 const statements = migration
   .split("\n")
   .filter((line) => !line.trim().startsWith("--"))

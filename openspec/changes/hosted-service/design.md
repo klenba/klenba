@@ -181,5 +181,16 @@ account.
   replaces the old.
 - **Against the deletion pass.** The deletion pass re-reads the account's record just before
   it disables the user, so a return that lands during a pass is not undone by it.
+- **Numbers.** A code is 8 symbols from 32 that are not mistaken for each other (no `0`,
+  `O`, `1`, `I`): 40 bits, entered in any case and with spaces or hyphens. A username gets 3
+  codes an hour and an address 5, counted for every username that is shaped like one, so
+  the limit says nothing about which accounts exist. Asking again replaces the code and
+  renews its tries. Entering the code right gives a token (130 bits) that the checkout
+  carries for a day: the checkout can stay open, and the first payment's event can come
+  after it. The handler checks the token without using it up, attaches the account, and
+  only then spends it, so an event that fails half way can be handled again. The codes are
+  kept in the clear in D1, as a code that works for 15 minutes with 5 tries; hashing them
+  is an option that costs one more dependency and protects little against a read of D1,
+  where the address on file is also in the clear.
 - **Risk.** Whoever controls the old address can keep a lapsed account alive, at their own
   expense. That harms nobody. The lapse email names this path, with support as a fallback.

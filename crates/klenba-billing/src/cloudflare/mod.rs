@@ -2,8 +2,10 @@
 //! Both Workers use these, each with its own credential, so neither the D1 code nor the
 //! fetch code knows which Worker it is in.
 
+mod codes;
 mod d1;
 mod fetch;
 
+pub use codes::D1Codes;
 pub use d1::D1Store;
 pub use fetch::FetchHttp;

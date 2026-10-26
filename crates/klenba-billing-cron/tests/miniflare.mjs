@@ -8,7 +8,7 @@
 // plain server, since the Worker itself has no route: GET /run triggers the
 // scheduled event, and any other path answers what the database holds.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
@@ -38,7 +38,12 @@ const mf = new Miniflare(options);
 const url = await mf.ready;
 
 const db = await mf.getD1Database("DB");
-const migration = readFileSync(`${crate}/../klenba-billing/migrations/0001_init.sql`, "utf8");
+const migrations = `${crate}/../klenba-billing/migrations`;
+const migration = readdirSync(migrations)
+  .filter((name) => name.endsWith(".sql"))
+  .sort()
+  .map((name) => readFileSync(`${migrations}/${name}`, "utf8"))
+  .join("\n");
 const statements = migration
   .split("\n")
   .filter((line) => !line.trim().startsWith("--"))

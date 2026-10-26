@@ -70,6 +70,20 @@ const COLUMNS: &str = "subscription_id, username, email, plan, period, lapsed_at
                        lapse_warned_at, final_warned_at, last_usage_bytes, deleted_at";
 
 impl Store for D1Store {
+    async fn live_by_username(&self, username: &str) -> Result<Option<Subscription>> {
+        let row: Option<Row> = self
+            .db
+            .prepare(format!(
+                "SELECT {COLUMNS} FROM subscriptions WHERE username = ?1 AND deleted_at IS NULL"
+            ))
+            .bind(&[JsValue::from_str(username)])
+            .map_err(failed)?
+            .first(None)
+            .await
+            .map_err(failed)?;
+        row.map(Row::record).transpose()
+    }
+
     async fn get(&self, subscription_id: &str) -> Result<Option<Subscription>> {
         let row: Option<Row> = self
             .db

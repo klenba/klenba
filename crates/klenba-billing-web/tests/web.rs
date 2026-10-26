@@ -1,5 +1,5 @@
 //! The public billing Worker under Miniflare: it answers a health request, and its D1
-//! records keep the store contract.
+//! records and codes keep their contracts.
 
 mod common;
 
@@ -39,6 +39,20 @@ async fn the_d1_records_keep_the_store_contract() {
     let w = worker().await;
     let response = client()
         .get(format!("{}/__test/store", w.url))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 200, "{text}\n{}", w.log_tail());
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_d1_codes_keep_the_codes_contract() {
+    let w = worker().await;
+    let response = client()
+        .get(format!("{}/__test/codes", w.url))
         .send()
         .await
         .unwrap();

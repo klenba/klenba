@@ -3,7 +3,7 @@
 use klenba_protocol::{AdminInviteResponse, AdminUser};
 
 use crate::plan::{Period, Plan};
-use crate::record::{DeletionEntry, Subscription};
+use crate::record::{DeletionEntry, ReturnCode, Subscription};
 
 /// A failed call to something outside. Only the text is kept, and never a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,10 +68,39 @@ pub trait Mailer {
     async fn lapse_began(&self, to: &Subscription, deletes_on: i64) -> Result<()>;
     /// The last warning, before the deletion.
     async fn final_warning(&self, to: &Subscription, deletes_on: i64) -> Result<()>;
+    /// The code that proves a returning customer controls the address on their account,
+    /// valid until `expires_at` (unix seconds).
+    async fn return_code(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()>;
+}
+
+/// The codes of returning customers, and the count of requests that limits them.
+pub trait Codes {
+    async fn get(&self, username: &str) -> Result<Option<ReturnCode>>;
+    /// Keeps `code` as the username's one code, replacing any other.
+    async fn put(&self, code: &ReturnCode) -> Result<()>;
+    async fn remove(&self, username: &str) -> Result<()>;
+    /// Counts one more try against the username's code and returns the code as it now
+    /// stands, or `None` if there is none. One step, so that tries made at the same time
+    /// are all counted.
+    async fn count_try(&self, username: &str) -> Result<Option<ReturnCode>>;
+    /// How many requests `key` has noted at `since` or later.
+    async fn requests_since(&self, key: &str, since: i64) -> Result<u32>;
+    async fn note_request(&self, key: &str, at: i64) -> Result<()>;
+    /// Drops the requests noted before `requests_before`, and the codes whose last step
+    /// (the entering of the code, or else its issue) was before `codes_before`.
+    async fn forget(&self, requests_before: i64, codes_before: i64) -> Result<()>;
 }
 
 /// The records.
 pub trait Store {
+    /// The subscription that holds `username` and has not been deleted, if any.
+    async fn live_by_username(&self, username: &str) -> Result<Option<Subscription>> {
+        Ok(self
+            .all()
+            .await?
+            .into_iter()
+            .find(|r| r.username == username && r.deleted_at.is_none()))
+    }
     async fn get(&self, subscription_id: &str) -> Result<Option<Subscription>>;
     async fn put(&self, record: &Subscription) -> Result<()>;
     /// Every record, deleted ones too.
