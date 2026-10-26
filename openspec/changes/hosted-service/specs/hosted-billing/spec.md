@@ -17,7 +17,19 @@ When a customer's first subscription payment for a plan succeeds, the billing se
 
 #### Scenario: The username is taken between the check and the payment
 - **WHEN** the payment succeeds and the invite cannot be created because the username has since been taken
-- **THEN** the payment is refunded, the customer is told why, and no quota is set
+- **THEN** the payment is kept, no account or quota is made, and the customer is told on the page they return to and by email that the name was taken, and can choose another name from either
+
+#### Scenario: The customer chooses another name
+- **WHEN** a customer whose chosen name was taken after payment chooses a free name, from the page or from the emailed link
+- **THEN** the invite is made for that name with the plan's quota, the code is shown and mailed, and exactly one invite exists however many times the choice is submitted
+
+#### Scenario: Another name is taken too
+- **WHEN** the name the customer chooses is also taken
+- **THEN** they are told so and may choose again, and nothing is created for the taken name
+
+#### Scenario: Only the payer can choose
+- **WHEN** a request to choose a name does not carry the token of that payment
+- **THEN** it is refused and changes nothing
 
 ### Requirement: Only the provider's signed events act
 The billing service SHALL act only on events whose signature verifies against the provider's secret. An event with a missing or wrong signature SHALL be rejected and SHALL change nothing. An event SHALL be safe to receive more than once and out of order: the account's state SHALL be the one the provider's latest state for the subscription gives.

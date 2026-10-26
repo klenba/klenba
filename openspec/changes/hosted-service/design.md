@@ -194,3 +194,23 @@ account.
   where the address on file is also in the clear.
 - **Risk.** Whoever controls the old address can keep a lapsed account alive, at their own
   expense. That harms nobody. The lapse email names this path, with support as a fallback.
+
+**D15. A name taken after payment is chosen again, not refunded.** The checkout checks the
+name before any payment, but two customers can pick the same name within minutes of each
+other. When the invite then finds the name taken, the payment stands (the customer wants
+storage, and a refund is an API call and a lost sale) and the customer chooses another name.
+
+- **Where it is kept.** A row per paid subscription that has no account yet (the subscription,
+  the address, a random token of 130 bits, whether the email was sent), in its own table: the
+  record's username is unique, and this payment has none yet.
+- **How they are told.** The page they return to asks the billing Worker by the checkout's ID
+  and is told the name was taken; an email carries a link with the token in its fragment
+  (`/choose-name#<token>`), so the token is not sent to a server or a log by the page that
+  holds it. The email is the durable route for a customer who closed the tab.
+- **How they choose.** The token and the new name go to the billing Worker. A wrong token is
+  refused. A free name runs the ordinary first-payment steps with that name instead of the
+  one in the checkout's custom data (the same claim, invite and mail, so a repeated choice
+  makes one invite), and the row is cleared. A taken name is said so and may be tried again.
+- **No expiry at launch.** The customer has paid, so the row is kept until a name is chosen
+  and the email names support as the fallback. A paid account stuck without a name is a
+  support task, visible in the table; the monitoring in task 8.3 can count them.
