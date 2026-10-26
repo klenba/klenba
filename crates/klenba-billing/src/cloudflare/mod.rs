@@ -5,7 +5,9 @@
 mod codes;
 mod d1;
 mod fetch;
+mod pickups;
 
 pub use codes::D1Codes;
 pub use d1::D1Store;
 pub use fetch::FetchHttp;
+pub use pickups::D1Pickups;

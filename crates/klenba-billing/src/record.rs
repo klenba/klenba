@@ -79,3 +79,17 @@ pub struct ReturnCode {
     pub token: Option<String>,
     pub verified_at: Option<i64>,
 }
+
+/// The invite made for a first payment, kept until the customer has it by email and on the
+/// page they return to (D12). The code is a secret until it is used: it is kept for the
+/// invite's own life and cleared when that ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pickup {
+    pub subscription_id: String,
+    pub username: String,
+    pub code: String,
+    /// When the invite stops working: unix seconds.
+    pub expires_at: i64,
+    /// When the email that carries the code was sent.
+    pub mailed_at: Option<i64>,
+}

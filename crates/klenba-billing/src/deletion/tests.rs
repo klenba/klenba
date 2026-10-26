@@ -222,6 +222,10 @@ impl Provider for ReturnsDuringTheCall<'_> {
         (self.change)(self.store, id);
         answer
     }
+
+    async fn checkout(&self, id: &str) -> Result<crate::traits::Checkout> {
+        self.inner.checkout(id).await
+    }
 }
 
 async fn pass_during_which(w: &World, change: fn(&MemStore, &str)) -> crate::deletion::Report {

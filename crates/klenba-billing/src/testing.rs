@@ -7,19 +7,25 @@ use std::collections::BTreeMap;
 
 use klenba_protocol::{AdminInviteResponse, AdminUser};
 
-use crate::record::{DeletionEntry, ReturnCode, Subscription};
+use crate::record::{DeletionEntry, Pickup, ReturnCode, Subscription};
 use crate::traits::{
-    Codes, DeletionApi, Error, Mailer, Provider, ProviderSub, ProvisioningApi, Result, Store,
+    Checkout, Codes, DeletionApi, Error, Invited, Mailer, Pickups, Provider, ProviderSub,
+    ProvisioningApi, Result, Store,
 };
 
 #[derive(Default)]
 pub struct FakeProvider {
     pub subs: RefCell<BTreeMap<String, ProviderSub>>,
+    pub checkouts: RefCell<BTreeMap<String, Checkout>>,
     /// Calls fail while this is set.
     pub down: RefCell<bool>,
 }
 
 impl FakeProvider {
+    pub fn set_checkout(&self, id: &str, checkout: Checkout) {
+        self.checkouts.borrow_mut().insert(id.to_owned(), checkout);
+    }
+
     pub fn set(&self, id: &str, sub: ProviderSub) {
         self.subs.borrow_mut().insert(id.to_owned(), sub);
     }
@@ -36,6 +42,17 @@ impl Provider for FakeProvider {
             .copied()
             .ok_or_else(|| Error(format!("the provider knows no {id}")))
     }
+
+    async fn checkout(&self, id: &str) -> Result<Checkout> {
+        if *self.down.borrow() {
+            return Err(Error("the provider is down".into()));
+        }
+        self.checkouts
+            .borrow()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error(format!("the provider knows no checkout of {id}")))
+    }
 }
 
 #[derive(Default)]
@@ -43,6 +60,12 @@ pub struct FakeApi {
     pub users: RefCell<Vec<AdminUser>>,
     /// `"disable bob"`, `"delete bob"`, `"quota bob 100"`, `"invite bob"`, in order.
     pub calls: RefCell<Vec<String>>,
+    /// The invites made and not used: the username and the quota it carries.
+    pub invites: RefCell<Vec<(String, Option<u64>)>>,
+    /// The time the invites made expire at.
+    pub invite_expires: RefCell<i64>,
+    /// Making an invite fails while this is set.
+    pub invite_down: RefCell<bool>,
 }
 
 impl FakeApi {
@@ -70,18 +93,22 @@ impl FakeApi {
 }
 
 impl ProvisioningApi for FakeApi {
-    async fn invite(
-        &self,
-        username: &str,
-        quota_bytes: Option<u64>,
-    ) -> Result<AdminInviteResponse> {
+    async fn invite(&self, username: &str, quota_bytes: Option<u64>) -> Result<Invited> {
         self.calls
             .borrow_mut()
             .push(format!("invite {username} {quota_bytes:?}"));
-        Ok(AdminInviteResponse {
-            code: "0".repeat(32),
-            expires_at: 0,
-        })
+        if *self.invite_down.borrow() {
+            return Err(Error("the server is down".into()));
+        }
+        let mut invites = self.invites.borrow_mut();
+        if self.has_user(username) || invites.iter().any(|(name, _)| name == username) {
+            return Ok(Invited::Taken);
+        }
+        invites.push((username.to_owned(), quota_bytes));
+        Ok(Invited::Created(AdminInviteResponse {
+            code: format!("{:032x}", invites.len()),
+            expires_at: *self.invite_expires.borrow(),
+        }))
     }
 
     async fn users(&self) -> Result<Vec<AdminUser>> {
@@ -165,6 +192,16 @@ impl Mailer for FakeMailer {
             .push(format!("code {} {code} {expires_at}", to.email));
         Ok(())
     }
+
+    async fn invite(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()> {
+        if *self.down.borrow() {
+            return Err(Error("the mailer is down".into()));
+        }
+        self.sent
+            .borrow_mut()
+            .push(format!("invite {} {code} {expires_at}", to.email));
+        Ok(())
+    }
 }
 
 /// Randomness that counts up from a seed, so that a test knows the code it was sent.
@@ -243,6 +280,35 @@ impl Codes for MemCodes {
 }
 
 #[derive(Default)]
+pub struct MemPickups {
+    pub pickups: RefCell<BTreeMap<String, Pickup>>,
+    /// Keeping a pickup fails while this is set.
+    pub down: RefCell<bool>,
+}
+
+impl Pickups for MemPickups {
+    async fn get(&self, subscription_id: &str) -> Result<Option<Pickup>> {
+        Ok(self.pickups.borrow().get(subscription_id).cloned())
+    }
+
+    async fn put(&self, pickup: &Pickup) -> Result<()> {
+        if *self.down.borrow() {
+            return Err(Error("the pickups cannot be written".into()));
+        }
+        self.pickups
+            .borrow_mut()
+            .insert(pickup.subscription_id.clone(), pickup.clone());
+        Ok(())
+    }
+
+    async fn forget_before(&self, before: i64) -> Result<()> {
+        self.pickups
+            .borrow_mut()
+            .retain(|_, p| p.expires_at >= before);
+        Ok(())
+    }
+}
+#[derive(Default)]
 pub struct MemStore {
     pub records: RefCell<BTreeMap<String, Subscription>>,
     pub log: RefCell<Vec<DeletionEntry>>,
@@ -265,6 +331,24 @@ impl MemStore {
 impl Store for MemStore {
     async fn get(&self, id: &str) -> Result<Option<Subscription>> {
         Ok(self.records.borrow().get(id).cloned())
+    }
+
+    async fn claim(&self, record: &Subscription) -> Result<bool> {
+        let mut records = self.records.borrow_mut();
+        let held = records.contains_key(&record.subscription_id)
+            || records
+                .values()
+                .any(|r| r.username == record.username && r.deleted_at.is_none());
+        if held {
+            return Ok(false);
+        }
+        records.insert(record.subscription_id.clone(), record.clone());
+        Ok(true)
+    }
+
+    async fn release(&self, id: &str) -> Result<()> {
+        self.records.borrow_mut().remove(id);
+        Ok(())
     }
 
     async fn put(&self, record: &Subscription) -> Result<()> {
@@ -423,6 +507,76 @@ pub mod store_contract {
             })
             .await
             .map_err(fail)?;
+
+        // Claiming: one claim of a subscription, one live claim of a name.
+        let x = Subscription::new(
+            "sub_x",
+            "xena",
+            "xena@example.com",
+            Plan::Gb500,
+            Period::Monthly,
+        );
+        check("a first claim", store.claim(&x).await.map_err(fail)?, true)?;
+        check(
+            "the claim is the record",
+            store.get("sub_x").await.map_err(fail)?,
+            Some(x.clone()),
+        )?;
+        check(
+            "the same claim again",
+            store.claim(&x).await.map_err(fail)?,
+            false,
+        )?;
+        let mut other = x.clone();
+        other.email = "other@example.com".into();
+        check(
+            "the same subscription with other details",
+            store.claim(&other).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "the first claim is untouched",
+            store.get("sub_x").await.map_err(fail)?,
+            Some(x.clone()),
+        )?;
+        let y = Subscription::new(
+            "sub_y",
+            "xena",
+            "y@example.com",
+            Plan::Gb100,
+            Period::Monthly,
+        );
+        check(
+            "another subscription for a held name",
+            store.claim(&y).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "the one refused is not kept",
+            store.get("sub_y").await.map_err(fail)?,
+            None,
+        )?;
+        store.release("sub_x").await.map_err(fail)?;
+        check(
+            "a released claim",
+            store.get("sub_x").await.map_err(fail)?,
+            None,
+        )?;
+        store.release("sub_x").await.map_err(fail)?;
+        check(
+            "the name is free again",
+            store.claim(&y).await.map_err(fail)?,
+            true,
+        )?;
+        let mut closed = y.clone();
+        closed.deleted_at = Some(1_810_000_000);
+        store.put(&closed).await.map_err(fail)?;
+        let z = Subscription::new("sub_z", "xena", "z@example.com", Plan::Tb1, Period::Yearly);
+        check(
+            "a name whose account was deleted",
+            store.claim(&z).await.map_err(fail)?,
+            true,
+        )?;
         Ok(())
     }
 }
@@ -575,6 +729,79 @@ pub mod codes_contract {
     }
 }
 
+/// What every [`Pickups`] must do, run against [`MemPickups`] here and against D1 inside
+/// the public Worker's tests.
+pub mod pickups_contract {
+    use super::*;
+
+    fn check<T: PartialEq + std::fmt::Debug>(
+        what: &str,
+        got: T,
+        want: T,
+    ) -> std::result::Result<(), String> {
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{what}: got {got:?}, wanted {want:?}"))
+        }
+    }
+
+    fn fail(e: Error) -> String {
+        e.0
+    }
+
+    fn pickup(id: &str, expires_at: i64) -> Pickup {
+        Pickup {
+            subscription_id: id.to_owned(),
+            username: format!("user_{id}"),
+            code: "0123456789abcdef0123456789abcdef".to_owned(),
+            expires_at,
+            mailed_at: None,
+        }
+    }
+
+    /// Runs on a store with no pickups.
+    pub async fn run<K: Pickups>(pickups: &K) -> std::result::Result<(), String> {
+        check("no pickup", pickups.get("sub_a").await.map_err(fail)?, None)?;
+
+        let mut a = pickup("sub_a", 2_000);
+        pickups.put(&a).await.map_err(fail)?;
+        check(
+            "a pickup put",
+            pickups.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+
+        a.mailed_at = Some(1_500);
+        pickups.put(&a).await.map_err(fail)?;
+        check(
+            "a pickup put again",
+            pickups.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+
+        pickups.put(&pickup("sub_b", 1_000)).await.map_err(fail)?;
+        pickups.forget_before(1_500).await.map_err(fail)?;
+        check(
+            "an ended invite forgotten",
+            pickups.get("sub_b").await.map_err(fail)?,
+            None,
+        )?;
+        check(
+            "a live invite kept",
+            pickups.get("sub_a").await.map_err(fail)?,
+            Some(a),
+        )?;
+        pickups.forget_before(2_001).await.map_err(fail)?;
+        check(
+            "the last forgotten",
+            pickups.get("sub_a").await.map_err(fail)?,
+            None,
+        )?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[tokio::test]
@@ -587,6 +814,13 @@ mod tests {
     #[tokio::test]
     async fn the_in_memory_codes_keep_the_contract() {
         super::codes_contract::run(&super::MemCodes::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_in_memory_pickups_keep_the_contract() {
+        super::pickups_contract::run(&super::MemPickups::default())
             .await
             .unwrap();
     }

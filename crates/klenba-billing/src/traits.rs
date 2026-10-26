@@ -3,7 +3,7 @@
 use klenba_protocol::{AdminInviteResponse, AdminUser};
 
 use crate::plan::{Period, Plan};
-use crate::record::{DeletionEntry, ReturnCode, Subscription};
+use crate::record::{DeletionEntry, Pickup, ReturnCode, Subscription};
 
 /// A failed call to something outside. Only the text is kept, and never a credential.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,9 +39,30 @@ pub enum Status {
     Cancelled { effective_at: i64 },
 }
 
+/// What the provider holds of the customer who subscribed: where to write, and what their
+/// checkout carried with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkout {
+    pub email: String,
+    /// The username the customer chose, from the checkout's custom data.
+    pub username: Option<String>,
+    /// The token of a verified return code, if the customer came back to an account.
+    pub return_token: Option<String>,
+}
+
 /// The payment provider: the truth about every subscription.
 pub trait Provider {
     async fn subscription(&self, subscription_id: &str) -> Result<ProviderSub>;
+    /// The customer's address and what the checkout carried.
+    async fn checkout(&self, subscription_id: &str) -> Result<Checkout>;
+}
+
+/// What asking for an invite came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Invited {
+    Created(AdminInviteResponse),
+    /// The username already has an account or a pending invite.
+    Taken,
 }
 
 /// The admin routes the public part may use: the provisioning token (D8). It can create
@@ -49,8 +70,7 @@ pub trait Provider {
 pub trait ProvisioningApi {
     /// An invite whose account is created with `quota_bytes`: a quota cannot be set on a
     /// user who does not exist yet.
-    async fn invite(&self, username: &str, quota_bytes: Option<u64>)
-    -> Result<AdminInviteResponse>;
+    async fn invite(&self, username: &str, quota_bytes: Option<u64>) -> Result<Invited>;
     async fn users(&self) -> Result<Vec<AdminUser>>;
     /// `Ok(false)`: no such user yet, as with an invite not yet used to sign up.
     async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool>;
@@ -71,6 +91,17 @@ pub trait Mailer {
     /// The code that proves a returning customer controls the address on their account,
     /// valid until `expires_at` (unix seconds).
     async fn return_code(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()>;
+    /// The invite code of a new customer, valid until `expires_at`.
+    async fn invite(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()>;
+}
+
+/// The invites made for first payments, kept until mailed and shown.
+pub trait Pickups {
+    async fn get(&self, subscription_id: &str) -> Result<Option<Pickup>>;
+    /// Keeps `pickup`, replacing the subscription's other.
+    async fn put(&self, pickup: &Pickup) -> Result<()>;
+    /// Drops the pickups whose invite ended before `before`.
+    async fn forget_before(&self, before: i64) -> Result<()>;
 }
 
 /// The codes of returning customers, and the count of requests that limits them.
@@ -102,6 +133,12 @@ pub trait Store {
             .find(|r| r.username == username && r.deleted_at.is_none()))
     }
     async fn get(&self, subscription_id: &str) -> Result<Option<Subscription>>;
+    /// Keeps `record` only if no record has its subscription ID and no live one has its
+    /// username: `true` if it was kept. In one step, so that the same event handled twice
+    /// at once makes one record. After `false`, `get` tells which it was.
+    async fn claim(&self, record: &Subscription) -> Result<bool>;
+    /// Drops a record that never became an account, so that its username is free.
+    async fn release(&self, subscription_id: &str) -> Result<()>;
     async fn put(&self, record: &Subscription) -> Result<()>;
     /// Every record, deleted ones too.
     async fn all(&self) -> Result<Vec<Subscription>>;

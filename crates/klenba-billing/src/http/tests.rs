@@ -23,7 +23,9 @@ async fn an_invite_asks_for_the_quota_and_returns_the_code() {
         200,
         r#"{"code":"0123456789abcdef0123456789abcdef","expires_at":1700604800}"#,
     )]);
-    let invite = api.invite("ana", Some(100_000_000_000)).await.unwrap();
+    let Invited::Created(invite) = api.invite("ana", Some(100_000_000_000)).await.unwrap() else {
+        panic!("not created");
+    };
     assert_eq!(invite.expires_at, 1_700_604_800);
     assert_eq!(
         *api.http.sent.borrow(),
@@ -129,4 +131,32 @@ async fn a_username_the_server_would_not_accept_is_never_sent() {
 async fn no_answer_is_an_error() {
     let api = client(vec![]);
     assert!(api.users().await.is_err());
+}
+
+/// The server's own words for a name that is taken (`klenba-rules`' `create_invite`): this
+/// is the contract the client reads it by.
+const TAKEN: &str =
+    r#"{"error":"malformed","message":"`ana` already has an account or a pending invite"}"#;
+
+#[tokio::test]
+async fn a_name_that_is_taken_is_said_so_and_is_not_an_error() {
+    let api = client(vec![ok(400, TAKEN)]);
+    assert_eq!(api.invite("ana", None).await.unwrap(), Invited::Taken);
+}
+
+#[tokio::test]
+async fn any_other_failure_to_invite_is_an_error() {
+    for answer in [
+        ok(
+            400,
+            r#"{"error":"malformed","message":"a username must be 3 to 32 characters"}"#,
+        ),
+        ok(400, "not json"),
+        ok(401, TAKEN),
+        ok(404, ""),
+        ok(500, r#"{"error":"internal","message":"oops"}"#),
+    ] {
+        let api = client(vec![answer.clone()]);
+        assert!(api.invite("ana", None).await.is_err(), "{answer:?}");
+    }
 }

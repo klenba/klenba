@@ -14,7 +14,7 @@
 use klenba_billing::cloudflare::{D1Store, FetchHttp};
 use klenba_billing::deletion::{Deletion, Report};
 use klenba_billing::http::AdminClient;
-use klenba_billing::{Error, Provider, ProviderSub};
+use klenba_billing::{Checkout, Error, Provider, ProviderSub};
 use worker::{Date, Env, ScheduleContext, ScheduledEvent, console_error, console_log, event};
 
 /// Whether a pass only lists what it would delete: unless the setting is exactly `false`.
@@ -53,6 +53,10 @@ struct NotConfigured;
 
 impl Provider for NotConfigured {
     async fn subscription(&self, _subscription_id: &str) -> klenba_billing::Result<ProviderSub> {
+        Err(Error("the payment provider is not set up yet".into()))
+    }
+
+    async fn checkout(&self, _subscription_id: &str) -> klenba_billing::Result<Checkout> {
         Err(Error("the payment provider is not set up yet".into()))
     }
 }

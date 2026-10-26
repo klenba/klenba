@@ -8,12 +8,12 @@
 //! does not open answers 404, and is an error here.
 
 use klenba_protocol::{
-    AdminDisabledRequest, AdminInviteRequest, AdminInviteResponse, AdminQuotaRequest, AdminUser,
-    AdminUsersResponse, ErrorBody,
+    AdminDisabledRequest, AdminInviteRequest, AdminQuotaRequest, AdminUser, AdminUsersResponse,
+    ErrorBody,
 };
 use serde::de::DeserializeOwned;
 
-use crate::traits::{DeletionApi, Error, ProvisioningApi, Result};
+use crate::traits::{DeletionApi, Error, Invited, ProvisioningApi, Result};
 
 /// What came back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,16 +94,30 @@ fn body<T: serde::Serialize>(value: &T) -> Option<String> {
 }
 
 impl<H: Http> ProvisioningApi for AdminClient<H> {
-    async fn invite(
-        &self,
-        username: &str,
-        quota_bytes: Option<u64>,
-    ) -> Result<AdminInviteResponse> {
+    async fn invite(&self, username: &str, quota_bytes: Option<u64>) -> Result<Invited> {
         let request = AdminInviteRequest {
             username: username.to_owned(),
             quota_bytes,
         };
-        self.json("POST", "/v1/admin/invites", body(&request)).await
+        let path = "/v1/admin/invites";
+        let response = self.http.send("POST", path, body(&request)).await?;
+        if (200..300).contains(&response.status) {
+            let invite = serde_json::from_str(&response.body)
+                .map_err(|_| Error(format!("POST {path}: an answer that is not as expected")))?;
+            return Ok(Invited::Created(invite));
+        }
+        // The server answers `malformed` with this message for a name that is taken. A
+        // typed code would be sturdier; until the server has one, the message is the
+        // contract, and a test holds it.
+        let taken = response.status == 400
+            && serde_json::from_str::<ErrorBody>(&response.body).is_ok_and(|e| {
+                e.message
+                    .contains("already has an account or a pending invite")
+            });
+        if taken {
+            return Ok(Invited::Taken);
+        }
+        Err(failed("POST", path, &response))
     }
 
     async fn users(&self) -> Result<Vec<AdminUser>> {

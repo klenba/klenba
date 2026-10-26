@@ -98,6 +98,52 @@ impl Store for D1Store {
         row.map(Row::record).transpose()
     }
 
+    async fn claim(&self, record: &Subscription) -> Result<bool> {
+        let usage = i64::try_from(record.last_usage_bytes).unwrap_or(i64::MAX);
+        // `OR IGNORE`: a subscription ID or a live username that is held is not an error,
+        // and `changes` says whether this insert is the one that took it.
+        let result = self
+            .db
+            .prepare(
+                "INSERT OR IGNORE INTO subscriptions (subscription_id, username, email, plan, \
+                 period, lapsed_at, lapse_warned_at, final_warned_at, last_usage_bytes, \
+                 deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )
+            .bind(&[
+                JsValue::from_str(&record.subscription_id),
+                JsValue::from_str(&record.username),
+                JsValue::from_str(&record.email),
+                JsValue::from_str(record.plan.as_str()),
+                JsValue::from_str(record.period.as_str()),
+                optional(record.lapsed_at),
+                optional(record.lapse_warned_at),
+                optional(record.final_warned_at),
+                number(usage),
+                optional(record.deleted_at),
+            ])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        let changes = result
+            .meta()
+            .map_err(failed)?
+            .and_then(|meta| meta.changes)
+            .ok_or_else(|| Error("the records did not say whether a claim was kept".into()))?;
+        Ok(changes > 0)
+    }
+
+    async fn release(&self, subscription_id: &str) -> Result<()> {
+        self.db
+            .prepare("DELETE FROM subscriptions WHERE subscription_id = ?1")
+            .bind(&[JsValue::from_str(subscription_id)])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
     async fn put(&self, record: &Subscription) -> Result<()> {
         let usage = i64::try_from(record.last_usage_bytes).unwrap_or(i64::MAX);
         self.db

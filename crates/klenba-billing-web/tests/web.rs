@@ -140,3 +140,17 @@ async fn the_webhook_takes_only_post_and_the_secret_stays_out_of_the_log() {
     assert!(w.log().contains("a webhook was rejected: Mismatch"));
     assert!(!w.log().contains(SECRET), "the secret reached the log");
 }
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_d1_pickups_keep_the_pickups_contract() {
+    let w = worker().await;
+    let response = client()
+        .get(format!("{}/__test/pickups", w.url))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 200, "{text}\n{}", w.log_tail());
+}

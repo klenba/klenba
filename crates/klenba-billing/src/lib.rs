@@ -20,6 +20,7 @@ pub mod http;
 pub mod lapse;
 pub mod mail;
 pub mod paddle;
+pub mod payments;
 pub mod plan;
 pub mod record;
 pub mod returning;
@@ -30,10 +31,10 @@ pub mod traits;
 pub mod testing;
 
 pub use plan::{Period, Plan};
-pub use record::{DeletionEntry, ReturnCode, Subscription};
+pub use record::{DeletionEntry, Pickup, ReturnCode, Subscription};
 pub use traits::{
-    Codes, DeletionApi, Error, Mailer, Provider, ProviderSub, ProvisioningApi, Result, Status,
-    Store,
+    Checkout, Codes, DeletionApi, Error, Invited, Mailer, Pickups, Provider, ProviderSub,
+    ProvisioningApi, Result, Status, Store,
 };
 
 /// Seconds in a day.

@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::http::{Http, Response};
 use crate::plan::{Period, Plan};
-use crate::traits::{Error, Provider, ProviderSub, Result, Status};
+use crate::traits::{Checkout, Error, Provider, ProviderSub, Result, Status};
 
 /// Which price is which plan, in the form the Worker's `PADDLE_PRICES` setting has:
 /// `{"pri_…": "gb500:monthly", …}`. Sandbox and live have different IDs, so this is
@@ -72,17 +72,6 @@ pub fn parse_event(body: &[u8]) -> Result<Event> {
     })
 }
 
-/// What Paddle holds of the customer who subscribed: where to write, and what the checkout
-/// carried with it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checkout {
-    pub email: String,
-    /// The username the customer chose, from the checkout's custom data.
-    pub username: Option<String>,
-    /// The token of a verified return code, if the customer came back to an account.
-    pub return_token: Option<String>,
-}
-
 /// An ID Paddle made: its prefix, then lowercase letters and digits. Checked before it is
 /// put in a path.
 fn is_paddle_id(id: &str, prefix: &str) -> bool {
@@ -123,9 +112,20 @@ impl<H: Http> PaddleClient<H> {
         }
         self.get(&format!("/subscriptions/{subscription_id}")).await
     }
+}
 
-    /// The customer's address and what their checkout carried.
-    pub async fn checkout(&self, subscription_id: &str) -> Result<Checkout> {
+impl<H: Http> Provider for PaddleClient<H> {
+    async fn subscription(&self, subscription_id: &str) -> Result<ProviderSub> {
+        let sub = self.subscription_json(subscription_id).await?;
+        let (plan, period) = self.plan_of(&sub)?;
+        Ok(ProviderSub {
+            plan,
+            period,
+            status: status_of(&sub)?,
+        })
+    }
+
+    async fn checkout(&self, subscription_id: &str) -> Result<Checkout> {
         let sub = self.subscription_json(subscription_id).await?;
         let customer_id = text(&sub, "customer_id")
             .filter(|id| is_paddle_id(id, "ctm_"))
@@ -142,18 +142,6 @@ impl<H: Http> PaddleClient<H> {
             email: email.to_owned(),
             username: custom("username"),
             return_token: custom("return_token"),
-        })
-    }
-}
-
-impl<H: Http> Provider for PaddleClient<H> {
-    async fn subscription(&self, subscription_id: &str) -> Result<ProviderSub> {
-        let sub = self.subscription_json(subscription_id).await?;
-        let (plan, period) = self.plan_of(&sub)?;
-        Ok(ProviderSub {
-            plan,
-            period,
-            status: status_of(&sub)?,
         })
     }
 }
