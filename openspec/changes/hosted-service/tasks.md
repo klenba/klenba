@@ -31,7 +31,7 @@
 
 - [ ] 5.1 Start a lapse on cancellation or when Paddle's retries end, not on the first failed charge; set the quota to zero and record the start. Verify: tests for cancelled, still-retrying and retries-ended. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
 - [ ] 5.2 A daily pass puts a lapsed account's quota back to zero and keeps its usage for the log, and a successful payment restores the plan's quota and clears the lapse. Verify: tests for deleting files during a lapse and for paying on day 20. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
-- [ ] 5.3 Set up the Email Service sending domain (SPF, DKIM) and send a test to Gmail, Outlook and a self-hosted mailbox; if any lands in spam or is refused, reopen D9. Then send the lapse email with the deletion date and the second warning 7 days before deletion. Verify: tests with a fake sender for both emails and for one email per event.
+- [ ] 5.3 Set up the Email Service sending domain (SPF, DKIM) and send a test to Gmail, Outlook and a self-hosted mailbox; if any lands in spam or is refused, reopen D9. Then send the lapse email with the deletion date and the second warning 7 days before deletion. Verify: tests with a fake sender for both emails and for one email per event. (The three emails are written and tested in `klenba-billing::mail`, plain text, checked against the terms; sending and the delivery tests are still to do.)
 
 ## 6. Deletion
 
@@ -45,7 +45,7 @@
 
 ## 8. Operation and the first customers
 
-- [ ] 8.1 Write the operator's runbook: Paddle account and secrets, deploying the billing Workers (the owner deploys), reading the deletion log, what to do when a webhook fails, and, after any restore from a backup, deleting again every account in the deletion log. Verify: the runbook covers each, and a restore test shows a logged deletion is repeated. Verify: docs/server.md or a new doc covers each, and the doc tests pass.
+- [ ] 8.1 Write the operator's runbook: Paddle account and secrets, deploying the billing Workers (the owner deploys), reading the deletion log, what to do when a webhook fails, and, after any restore from a backup, deleting again every account in the deletion log. Verify: the runbook covers each, and a restore test shows a logged deletion is repeated. Verify: docs/server.md or a new doc covers each, and the doc tests pass. (Started in docs/hosted-service.md: what runs where, one-time setup, the dry run, the deletion log and the restore step. Paddle, webhook failures and the 8.3 threshold wait for the sandbox.)
 - [ ] 8.2 With Paddle's sandbox, buy a plan, use the account, cancel, and watch the lapse and a dry-run deletion through to the end. Verify: each step's result is written in the change before the live launch.
 - [ ] 8.3 Find out how to read each account's monthly file changes (Cloudflare metrics or the Worker's logs in PostHog), write the number at which the owner steps in (email the customer, then disable under the terms) in the runbook, and check it against a test account before launch. Verify: the runbook names the source and the threshold, and a test account's figure matches what it did.
 - [ ] 8.4 Launch to a few paying users and record what a customer cost in a month against the design's numbers. Verify: the Cloudflare invoice figures are in design.md beside the estimates.
