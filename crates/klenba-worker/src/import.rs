@@ -93,6 +93,7 @@ pub async fn import_accounts(
             created_at: i.created_at,
             expires_at: i.expires_at,
             used_at: i.used_at,
+            quota_bytes: i.quota_bytes,
         })
         .await?;
     }

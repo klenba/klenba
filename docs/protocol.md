@@ -271,6 +271,8 @@ are in `tests/samples/` under `admin_*`.
 
 - `POST /v1/admin/invites`: `{"username": "bob"}` returns
   `{"code": "<32 hex>", "expires_at": <unix>}`, a one-time invite for that username.
+  The body may add `"quota_bytes": <n>`: the account is created with that quota, which
+  cannot be set before the account exists. Without it, the account has no quota.
 - `GET /v1/admin/users` returns `{"users": [...]}`, each with `username`, `disabled`,
   `usage_bytes` (the total of the namespaces the user owns), `quota_bytes` (`null`:
   unlimited) and `devices`.

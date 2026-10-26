@@ -22,7 +22,7 @@
 
 - [ ] 4.1 Create the `klenba-billing` crate (D11), the public Worker, holding the provisioning token only, with its own `wrangler.toml` (no `[env.*]` that inherits `routes`) and its storage for subscription records. Verify: it builds for wasm32 and answers a health request under Miniflare.
 - [ ] 4.2 Verify Paddle's webhook signature and reject anything else. Verify: tests with a valid signature, a wrong one and none; a rejected request leaves no record.
-- [ ] 4.3 On a first payment, create the invite for the chosen username and set the plan's quota, once per payment however often the event repeats. Verify: tests for the paid, replayed and username-taken-after-payment scenarios (the last refunds).
+- [ ] 4.3 On a first payment, create the invite for the chosen username with the plan's quota (`quota_bytes` on the invite), once per payment however often the event repeats. Verify: tests for the paid, replayed and username-taken-after-payment scenarios (the last refunds).
 - [ ] 4.4 Fetch the subscription's current state from Paddle on each event and apply that, so order does not matter. Verify: a test delivering cancel before payment ends cancelled.
 - [ ] 4.5 Create the six Paddle products (three plans, monthly and yearly). Change of plan, in either billing period, sets the new quota; a yearly cancellation keeps the quota until the term ends. Verify: Paddle sandbox lists six prices, and tests cover upgrade, a downgrade below usage and a yearly cancellation in month 3. The downgrade test also shows that downloads work and uploads give `over_quota`, against a real server.
 - [ ] 4.6 Keep the webhook secret and the provisioning token out of responses and logs. Verify: a test that forces an API failure and searches the log for both secrets.

@@ -1,5 +1,16 @@
 ## ADDED Requirements
 
+### Requirement: An invite carries its user's quota
+An invite SHALL be creatable with a quota, and the account that signs up with it SHALL be created with that quota. An invite without one SHALL create an account without a quota, as before.
+
+#### Scenario: An invite with a quota
+- **WHEN** an invite for `ana` is created with a quota of 100 GB and `ana` signs up with it
+- **THEN** `ana`'s quota is 100 GB from the moment the account exists
+
+#### Scenario: An invite without a quota
+- **WHEN** an invite is created with no quota
+- **THEN** the account it creates has no quota
+
 ### Requirement: User deletion
 An operator SHALL be able to delete a user, on the home server with `klenba-server admin delete <username>` and on a server with admin routes with `klenba admin delete <username>`. Deleting SHALL remove the user, their devices and their invites, and the entries, revisions and chunks of the namespaces they own, including the chunk bytes in the store. The command SHALL refuse a user who is not disabled, so that a mistaken name cannot remove a working account. After a deletion the username SHALL be free to invite again. Backups taken before the deletion are not changed, and the documentation SHALL say so.
 

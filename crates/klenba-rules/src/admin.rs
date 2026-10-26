@@ -14,13 +14,16 @@ use crate::store::{AccountStore, AccountTx, NamespaceStore, UserListing};
 
 /// Reserves a user ID and a namespace for `username`, and returns a one-time invite code
 /// and when it expires. Refused for a malformed username, or one that already has an
-/// account or a pending invite.
+/// account or a pending invite. The account is created with `quota_bytes` (none:
+/// unlimited), which the invite carries because a quota cannot be set on a user that does
+/// not exist yet.
 pub async fn invite<S: AccountStore>(
     store: &S,
     username: &str,
+    quota_bytes: Option<u64>,
     now: i64,
 ) -> ApiResult<(String, i64)> {
-    accounts::create_invite(store, username, now).await
+    accounts::create_invite(store, username, quota_bytes, now).await
 }
 
 /// Every user, by username, with the namespaces they own. A user's usage is the total of

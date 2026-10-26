@@ -60,6 +60,7 @@ macro_rules! accounts_conformance {
         $crate::__conformance_cases!(accounts, $make;
             reachable,
             invites_and_users,
+            an_invite_gives_its_user_the_quota,
             devices,
             namespaces_and_mounts,
             writes_are_serialized,

@@ -17,7 +17,9 @@ pub async fn invite<S: AccountStore>(
     username: &str,
     now: i64,
 ) -> Result<(String, i64), String> {
-    admin::invite(store, username, now).await.map_err(message)
+    admin::invite(store, username, None, now)
+        .await
+        .map_err(message)
 }
 
 /// Every user with their usage: the total of the namespaces they own.

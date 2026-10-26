@@ -340,6 +340,7 @@ impl Client {
     pub async fn admin_invite(&self, username: &str) -> ApiResult<AdminInviteResponse> {
         let body = AdminInviteRequest {
             username: username.to_owned(),
+            quota_bytes: None,
         };
         Self::json(self.post("/v1/admin/invites", &body)).await
     }

@@ -112,6 +112,7 @@ fn new_device(user: UserId, name: &str, now: i64) -> (DeviceRow, DeviceSession) 
 pub async fn create_invite<S: AccountStore>(
     store: &S,
     username: &str,
+    quota_bytes: Option<u64>,
     now: i64,
 ) -> ApiResult<(String, i64)> {
     validate_username(username).map_err(ApiError::malformed)?;
@@ -131,6 +132,7 @@ pub async fn create_invite<S: AccountStore>(
         created_at: now,
         expires_at,
         used_at: None,
+        quota_bytes,
     })
     .await?;
     tx.commit().await?;
@@ -192,7 +194,7 @@ pub async fn signup<S: AccountStore>(
         id: invite.user_id,
         username: invite.username.clone(),
         disabled: false,
-        quota_bytes: None,
+        quota_bytes: invite.quota_bytes,
         created_at: now,
         password_verifier: sha256(&request.password_auth_key),
         recovery_verifier: sha256(&request.recovery_auth_key),

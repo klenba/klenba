@@ -109,6 +109,8 @@ pub struct InviteRow {
     pub created_at: i64,
     pub expires_at: i64,
     pub used_at: Option<i64>,
+    /// The quota the user is created with: none, unlimited.
+    pub quota_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

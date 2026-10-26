@@ -24,7 +24,8 @@
         "namespace_id": "101112131415161718191a1b1c1d1e1f",
         "created_at": 1789900000,
         "expires_at": 1790504800,
-        "used_at": 1790000000
+        "used_at": 1790000000,
+        "quota_bytes": 100000000000
       }
     ],
     "devices": [

@@ -41,6 +41,7 @@ pub async fn invites_and_users<S: AccountStore>(store: S) {
         created_at: 10,
         expires_at: 20,
         used_at: None,
+        quota_bytes: Some(1_000),
     };
     tx.insert_invite(&invite).await.unwrap();
     assert_eq!(tx.invite(&[3; 32]).await.unwrap(), Some(invite.clone()));
@@ -326,7 +327,7 @@ pub async fn owners_and_their_quota<S: AccountStore>(store: S) {
 }
 
 pub async fn a_signed_in_device_brings_its_mounts<S: AccountStore>(store: S) {
-    let (code, _) = create_invite(&store, "dora", 0).await.unwrap();
+    let (code, _) = create_invite(&store, "dora", None, 0).await.unwrap();
     let (request, user, home) = signup_request(&store, &code).await;
     let session = signup(&store, &request, 0).await.unwrap();
 
@@ -343,7 +344,7 @@ pub async fn a_signed_in_device_brings_its_mounts<S: AccountStore>(store: S) {
 }
 
 pub async fn a_failed_signup_leaves_nothing<S: AccountStore>(store: S) {
-    let (code, _) = create_invite(&store, "carol", 0).await.unwrap();
+    let (code, _) = create_invite(&store, "carol", None, 0).await.unwrap();
     let (request, user, namespace) = signup_request(&store, &code).await;
     // Someone else already has the namespace the invite reserved, so signup fails after
     // writing the user.
@@ -369,7 +370,7 @@ pub async fn a_failed_signup_leaves_nothing<S: AccountStore>(store: S) {
 }
 
 pub async fn ten_failed_sign_ins_throttle_until_the_window_passes<S: AccountStore>(store: S) {
-    let (code, _) = create_invite(&store, "erin", 0).await.unwrap();
+    let (code, _) = create_invite(&store, "erin", None, 0).await.unwrap();
     let (request, _, _) = signup_request(&store, &code).await;
     signup(&store, &request, 0).await.unwrap();
     let here: IpAddr = "203.0.113.5".parse().unwrap();
@@ -459,7 +460,7 @@ pub async fn a_username_no_account_could_have_is_never_stored<S: AccountStore>(s
 
 /// A signed-up account with password "pw": its keys, and its first device.
 async fn signed_up<S: AccountStore>(store: &S, username: &str) -> (NewAccount, DeviceSession) {
-    let (code, _) = create_invite(store, username, 0).await.unwrap();
+    let (code, _) = create_invite(store, username, None, 0).await.unwrap();
     let invite = invite_info(store, &code, 0).await.unwrap();
     let keys = create_account(
         invite.user_id,
@@ -494,7 +495,7 @@ fn here() -> IpAddr {
 /// Prelogin for an account made with the default parameters looks like prelogin for a
 /// name nobody has: the same parameters, a salt of the same length, stable for the name.
 pub async fn prelogin_looks_the_same_for_real_and_unknown_users<S: AccountStore>(store: S) {
-    let (code, _) = create_invite(&store, "fay", 0).await.unwrap();
+    let (code, _) = create_invite(&store, "fay", None, 0).await.unwrap();
     let (mut request, _, _) = signup_request(&store, &code).await;
     // The server reads only the parameters a bundle names, so the case names the default
     // ones without spending a derivation at that cost.
@@ -524,7 +525,7 @@ pub async fn prelogin_looks_the_same_for_real_and_unknown_users<S: AccountStore>
 /// A bundle for another user, or without a key for the invite's namespace, is refused, and
 /// the invite stays unused.
 pub async fn signup_checks_the_bundle_against_the_invite<S: AccountStore>(store: S) {
-    let (code, _) = create_invite(&store, "hal", 0).await.unwrap();
+    let (code, _) = create_invite(&store, "hal", None, 0).await.unwrap();
     let invite = invite_info(&store, &code, 0).await.unwrap();
     let (request, _, _) = signup_request(&store, &code).await;
     for (user, namespace) in [
@@ -793,6 +794,7 @@ pub async fn deleting_a_user_removes_what_is_theirs<S: AccountStore>(store: S) {
         created_at: 10,
         expires_at: 20,
         used_at: Some(11),
+        quota_bytes: None,
     })
     .await
     .unwrap();
@@ -825,4 +827,18 @@ pub async fn deleting_a_user_removes_what_is_theirs<S: AccountStore>(store: S) {
         tx.mounts(bob).await.unwrap(),
         vec![(bob_ns, "/".to_owned())]
     );
+}
+
+/// A quota cannot be set on a user who does not exist yet, so an invite carries it: the
+/// account is created with it, and an invite without one makes an account without one.
+pub async fn an_invite_gives_its_user_the_quota<S: AccountStore>(store: S) {
+    for (name, quota) in [("quinn", Some(100_000)), ("rhea", None)] {
+        let (code, _) = create_invite(&store, name, quota, 0).await.unwrap();
+        let (request, user, _) = signup_request(&store, &code).await;
+        signup(&store, &request, 0).await.unwrap();
+
+        let mut tx = store.read_accounts().await.unwrap();
+        let row = tx.user(user).await.unwrap().unwrap();
+        assert_eq!(row.quota_bytes, quota, "{name}");
+    }
 }

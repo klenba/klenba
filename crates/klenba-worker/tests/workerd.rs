@@ -204,9 +204,10 @@ async fn the_namespace_cases_pass_inside_the_worker() {
     assert!(failed.is_empty(), "failed: {failed:?}\n{}", w.log_tail());
 }
 
-const ACCOUNTS_CASES: [&str; 15] = [
+const ACCOUNTS_CASES: [&str; 16] = [
     "reachable",
     "invites_and_users",
+    "an_invite_gives_its_user_the_quota",
     "devices",
     "namespaces_and_mounts",
     "owners_and_their_quota",

@@ -171,9 +171,18 @@ impl AccountsStub {
             .await
     }
 
-    pub async fn admin_invite(&self, username: String, now: i64) -> ApiResult<AdminInviteResponse> {
-        self.call(&AccountsCall::AdminInvite { username, now })
-            .await
+    pub async fn admin_invite(
+        &self,
+        username: String,
+        quota_bytes: Option<u64>,
+        now: i64,
+    ) -> ApiResult<AdminInviteResponse> {
+        self.call(&AccountsCall::AdminInvite {
+            username,
+            quota_bytes,
+            now,
+        })
+        .await
     }
 
     pub async fn admin_users(&self) -> ApiResult<Vec<ListedUser>> {

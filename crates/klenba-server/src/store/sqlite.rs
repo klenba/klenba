@@ -182,6 +182,7 @@ impl SqliteStore {
                     created_at: i.created_at,
                     expires_at: i.expires_at,
                     used_at: i.used_at,
+                    quota_bytes: i.quota_bytes,
                 })
             })
             .collect::<StoreResult<Vec<_>>>()?;
@@ -536,6 +537,9 @@ fn invite_row(row: &SqliteRow) -> StoreResult<InviteRow> {
         created_at: row.try_get("created_at")?,
         expires_at: row.try_get("expires_at")?,
         used_at: row.try_get("used_at")?,
+        quota_bytes: row
+            .try_get::<Option<i64>, _>("quota_bytes")?
+            .map(|q| q.max(0) as u64),
     })
 }
 
@@ -617,7 +621,7 @@ impl AccountTx for SqliteAccountTx {
     async fn insert_invite(&mut self, invite: &InviteRow) -> StoreResult<()> {
         sqlx::query(
             "INSERT INTO invites (code_hash, username, user_id, namespace_id, created_at, \
-             expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+             expires_at, used_at, quota_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&invite.code_hash[..])
         .bind(&invite.username)
@@ -626,6 +630,11 @@ impl AccountTx for SqliteAccountTx {
         .bind(invite.created_at)
         .bind(invite.expires_at)
         .bind(invite.used_at)
+        .bind(
+            invite
+                .quota_bytes
+                .map(|q| i64::try_from(q).unwrap_or(i64::MAX)),
+        )
         .execute(self.conn()?)
         .await?;
         Ok(())

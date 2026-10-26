@@ -95,6 +95,7 @@ fn export_sample() {
                     created_at: 1_789_900_000,
                     expires_at: 1_790_504_800,
                     used_at: Some(1_790_000_000),
+                    quota_bytes: Some(100_000_000_000),
                 }],
                 devices: vec![ExportedDevice {
                     id: device,
@@ -161,6 +162,7 @@ fn admin_samples() {
         "admin_invite_request",
         AdminInviteRequest {
             username: "bob".into(),
+            quota_bytes: Some(100_000_000_000),
         },
     );
     check(

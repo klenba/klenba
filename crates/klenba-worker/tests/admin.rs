@@ -161,3 +161,38 @@ async fn a_refused_token_is_forgotten() {
     assert_eq!(prompt.asked.len(), 1);
     assert!(tokens.load_token(&base).unwrap().is_some());
 }
+
+/// The hosted service gives each customer their plan's size from the start: the invite
+/// carries the quota, as a quota cannot be set on a user who does not exist yet.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn an_invite_carries_the_quota_of_its_user() {
+    let w = worker().await;
+    let base = format!("{}/__test/{}", w.url, namespace());
+    let http = common::client();
+    let sent = http
+        .post(format!("{base}/v1/admin/invites"))
+        .bearer_auth(common::provisioning_token())
+        .json(&serde_json::json!({ "username": "bob", "quota_bytes": 100_000_000_000u64 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), 200);
+    let code = sent.json::<serde_json::Value>().await.unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    signup(&base, &code).await;
+
+    let users = http
+        .get(format!("{base}/v1/admin/users"))
+        .bearer_auth(common::provisioning_token())
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(users["users"][0]["username"], "bob");
+    assert_eq!(users["users"][0]["quota_bytes"], 100_000_000_000u64);
+}

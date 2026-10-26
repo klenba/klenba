@@ -483,7 +483,11 @@ impl Front<'_> {
             }
             Route::AdminInvite => {
                 let request: AdminInviteRequest = self.json()?;
-                json(&accounts.admin_invite(request.username, now).await?)
+                json(
+                    &accounts
+                        .admin_invite(request.username, request.quota_bytes, now)
+                        .await?,
+                )
             }
             Route::AdminUsers => {
                 let mut users = Vec::new();

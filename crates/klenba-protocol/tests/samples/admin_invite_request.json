@@ -1,3 +1,4 @@
 {
-  "username": "bob"
+  "username": "bob",
+  "quota_bytes": 100000000000
 }

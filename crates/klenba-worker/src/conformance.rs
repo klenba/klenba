@@ -121,6 +121,7 @@ pub async fn run_accounts_case(store: DoAccountStore, name: &str) -> Result<Resp
     cases!(
         reachable,
         invites_and_users,
+        an_invite_gives_its_user_the_quota,
         devices,
         namespaces_and_mounts,
         owners_and_their_quota,
@@ -244,6 +245,7 @@ async fn write_invite_then(store: DoAccountStore, then: Then) -> ApiResult<()> {
         created_at: 0,
         expires_at: 0,
         used_at: None,
+        quota_bytes: None,
     })
     .await?;
     match then {

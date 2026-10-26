@@ -103,6 +103,7 @@ pub enum AccountsCall {
     },
     AdminInvite {
         username: String,
+        quota_bytes: Option<u64>,
         now: i64,
     },
     /// Every user, as [`ListedUser`]s.
@@ -343,8 +344,12 @@ impl AccountsObject {
                 let user = user(&s, id).await?;
                 accounts::revoke_device(&s, &user, device).await
             }),
-            AccountsCall::AdminInvite { username, now } => run!({
-                let (code, expires_at) = admin::invite(&s, &username, now).await?;
+            AccountsCall::AdminInvite {
+                username,
+                quota_bytes,
+                now,
+            } => run!({
+                let (code, expires_at) = admin::invite(&s, &username, quota_bytes, now).await?;
                 Ok(AdminInviteResponse { code, expires_at })
             }),
             AccountsCall::AdminUsers => run!({

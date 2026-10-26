@@ -299,6 +299,10 @@ pub struct DevicesResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminInviteRequest {
     pub username: String,
+    /// The quota the account has once it is created: none, unlimited. Set on the invite
+    /// because a quota cannot be set on a user who does not exist yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_bytes: Option<u64>,
 }
 
 /// A one-time invite code for a new user.

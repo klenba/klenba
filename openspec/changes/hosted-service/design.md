@@ -64,10 +64,13 @@ subscription ID, the username, the plan, the state and the lapse start) in its o
 storage, and treats the provider as the truth: on each event it fetches the subscription's
 current state, so a replayed or out-of-order event cannot move an account backwards.
 
-**D4. Provisioning is the existing admin routes.** First payment: create the invite, set
-the quota, show and email the code. The customer runs `klenba signup` as today. The quota
-is set when the account exists, or on the invite if the API allows it (a task checks this;
-if not, the billing Worker sets it when the account first shows in `GET /v1/admin/users`).
+**D4. Provisioning is the existing admin routes, and the invite carries the quota.** First
+payment: create the invite with the plan's quota, show and email the code. The customer
+runs `klenba signup` as today, and the account is created with that quota. A quota cannot
+be set on a user who does not exist yet (`PUT .../quota` is `not_found` for an invite), so
+without this an account would have no quota until the billing Worker next set one, which
+is unlimited storage for up to a day. `POST /v1/admin/invites` takes an optional
+`quota_bytes` for it. The daily pass still sets the quota of any account that differs.
 
 **D5. The lapse sets the quota to usage.** It uses the existing 507 path, so nothing
 changes in the clients or the server. Usage is read from `GET /v1/admin/users`. The lapse

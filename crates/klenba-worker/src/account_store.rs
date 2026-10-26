@@ -15,10 +15,13 @@ use worker::SqlStorageValue as V;
 use crate::sql::{Row, Sql, SqlTx, blob, err, int, text};
 
 /// The accounts schema's migrations, oldest first: append, never change one.
-pub const MIGRATIONS: &[&[&str]] = &[SCHEMA_1];
+pub const MIGRATIONS: &[&[&str]] = &[SCHEMA_1, SCHEMA_2];
 
 /// The first version. `IF NOT EXISTS` throughout, as the object made before versions were
 /// recorded already has these tables.
+/// An invite carries the quota its user is created with.
+const SCHEMA_2: &[&str] = &["ALTER TABLE invites ADD COLUMN quota_bytes INTEGER"];
+
 const SCHEMA_1: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS users (id BLOB PRIMARY KEY, username TEXT NOT NULL UNIQUE, \
      disabled INTEGER NOT NULL DEFAULT 0, quota_bytes INTEGER, created_at INTEGER NOT NULL, \
@@ -131,6 +134,7 @@ impl DoAccountStore {
                     created_at: i.created_at,
                     expires_at: i.expires_at,
                     used_at: i.used_at,
+                    quota_bytes: i.quota_bytes,
                 })
             })
             .collect::<StoreResult<Vec<_>>>()?;
@@ -212,7 +216,7 @@ fn opt_uint(value: Option<u64>) -> V {
 const USER_COLUMNS: &str = "id, username, disabled, quota_bytes, created_at, \
                             password_verifier, recovery_verifier, bundle, bundle_rev";
 const INVITE_COLUMNS: &str =
-    "code_hash, username, user_id, namespace_id, created_at, expires_at, used_at";
+    "code_hash, username, user_id, namespace_id, created_at, expires_at, used_at, quota_bytes";
 const DEVICE_COLUMNS: &str = "id, user_id, name, token_hash, created_at, last_seen_at";
 
 fn quota(r: &Row, i: usize) -> StoreResult<Option<u64>> {
@@ -242,6 +246,7 @@ fn invite_row(r: &Row) -> StoreResult<InviteRow> {
         created_at: r.int(4)?,
         expires_at: r.int(5)?,
         used_at: r.opt_int(6)?,
+        quota_bytes: quota(r, 7)?,
     })
 }
 
@@ -274,7 +279,7 @@ impl AccountTx for DoAccountTx {
 
     async fn insert_invite(&mut self, invite: &InviteRow) -> StoreResult<()> {
         self.0.write(
-            &format!("INSERT INTO invites ({INVITE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+            &format!("INSERT INTO invites ({INVITE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
             vec![
                 blob(&invite.code_hash),
                 text(&invite.username),
@@ -283,6 +288,7 @@ impl AccountTx for DoAccountTx {
                 time(invite.created_at),
                 time(invite.expires_at),
                 invite.used_at.map_or(V::Null, time),
+                invite.quota_bytes.map_or(V::Null, int),
             ],
         )
     }
