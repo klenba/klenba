@@ -24,7 +24,7 @@ KLENBA_API_URL = "https://api.klenba.app"
 [[d1_databases]]
 binding = "DB"
 database_name = "klenba-billing"
-database_id = "create-it-with-wrangler-d1-create"
+database_id = "43428733-435a-4ad2-8ef4-b3012aa7cf21"
 migrations_dir = "../klenba-billing/migrations"
 
 # Secrets, never written here: `npx wrangler secret put KLENBA_PROVISIONING_TOKEN` and
