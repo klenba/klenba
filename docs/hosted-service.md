@@ -54,19 +54,21 @@ All commands run in the directory named, and `npm ci` comes first in each.
 
 4. **Deploy**, the API Worker first (it must know the tokens), then each billing Worker
    with `npx wrangler deploy` in its directory. Check the public one:
-   `curl https://<its address>/health`.
+   `curl https://pay.klenba.app/health`. The public Worker is served at `pay.klenba.app`, a
+   custom domain on the `klenba.app` zone that the first deploy sets up, as it did for
+   `api.klenba.app`.
 
 *The webhook's secret.* The public Worker checks every Paddle event's signature at
 `POST /paddle/webhook` with the secret of the Paddle notification destination that sends
 it, and answers 501 to a valid event until its handling is built, so Paddle keeps
-retrying it. A destination needs the Worker's address, which is not chosen yet. Once it
-is: in Paddle (the sandbox first) add a destination for `https://<its address>/paddle/webhook`
+retrying it. Once the Worker is deployed:
+in Paddle (the sandbox first) add a destination for `https://pay.klenba.app/paddle/webhook`
 with the subscription and transaction events, copy its secret key, and set it, in
 `crates/klenba-billing-web`, with `npx wrangler secret put PADDLE_WEBHOOK_SECRET`. Never
 paste the key anywhere else.
 
 *Still to come, with the Paddle sandbox:* the Paddle API key, the products,
-the checkout pages, and the address the public Worker is served on.
+and the checkout pages.
 
 ## The deletion Worker: dry run first
 

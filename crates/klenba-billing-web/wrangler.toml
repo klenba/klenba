@@ -6,9 +6,10 @@ name = "klenba-billing"
 main = "build/worker/shim.mjs"
 compatibility_date = "2025-09-01"
 workers_dev = false
-# No route yet: its address is chosen with the checkout page (tasks.md, group 7). Keep
-# `routes` explicit, and never add an `[env.*]`, which would inherit it.
-routes = []
+# Served at pay.klenba.app, as the API Worker is at api.klenba.app (a custom domain on the
+# klenba.app zone: the first deploy creates its DNS record). Keep `routes` explicit, and
+# never add an `[env.*]`, which would inherit it. The deletion Worker has no route.
+routes = [{ pattern = "pay.klenba.app", custom_domain = true }]
 
 [build]
 command = "worker-build --release"
