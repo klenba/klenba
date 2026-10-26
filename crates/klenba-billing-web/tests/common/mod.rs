@@ -24,6 +24,11 @@ pub async fn worker() -> &'static Worker {
 }
 
 impl Worker {
+    /// Everything the build and Miniflare printed, the Worker's console included.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
     pub fn log_tail(&self) -> String {
         let text = std::fs::read_to_string(&self.log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();

@@ -22,7 +22,10 @@ const options = convertV4MiniflareOptions({
   ],
   compatibilityDate: "2025-09-01",
   d1Databases: { DB: "klenba-billing-test" },
-  bindings: { KLENBA_API_URL: "http://127.0.0.1:1" },
+  bindings: {
+    KLENBA_API_URL: "http://127.0.0.1:1",
+    PADDLE_WEBHOOK_SECRET: "pdl_ntfset_test_secret",
+  },
 });
 // Miniflare 5's own setting: the converter has no equivalent for it.
 options.resourcePersistencePath = storage;

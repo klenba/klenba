@@ -2124,9 +2124,11 @@ name = "klenba-billing"
 version = "0.1.8"
 dependencies = [
  "getrandom 0.4.3",
+ "hmac",
  "klenba-protocol",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tokio",
  "worker",
 ]

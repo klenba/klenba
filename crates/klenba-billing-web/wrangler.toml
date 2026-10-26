@@ -26,5 +26,6 @@ database_name = "klenba-billing"
 database_id = "create-it-with-wrangler-d1-create"
 migrations_dir = "../klenba-billing/migrations"
 
-# Secrets, never written here: `npx wrangler secret put KLENBA_PROVISIONING_TOKEN`. This
+# Secrets, never written here: `npx wrangler secret put KLENBA_PROVISIONING_TOKEN` and
+# `PADDLE_WEBHOOK_SECRET` (docs/hosted-service.md). This
 # Worker holds no token that can disable or delete a user (D8).

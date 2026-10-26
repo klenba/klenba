@@ -2,15 +2,19 @@
 //! provisioning token and no other credential for the API, so a flaw in it can give
 //! accounts away but cannot delete one (D8).
 //!
-//! So far it answers a health request. Paddle's events, the pages and the daily lapse pass
-//! are tasks 4.2 onward; the rules they run are in `klenba-billing`.
+//! So far it answers a health request and checks the signature of Paddle's events, which
+//! it does not handle yet. The handling, the pages and the daily lapse pass
+//! are tasks 4.3 onward; the rules they run are in `klenba-billing`.
 
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-use worker::{Context, Env, Request, Response, Result, event};
+use klenba_billing::signature;
+use worker::{
+    Context, Date, Env, Method, Request, Response, Result, console_error, console_log, event,
+};
 
 /// The commit this Worker was built from, as the API Worker reports its own.
 const COMMIT: &str = env!("KLENBA_COMMIT");
@@ -21,6 +25,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
     match path.as_str() {
         "/health" => Response::from_json(&serde_json::json!({ "status": "ok", "version": COMMIT })),
+        "/paddle/webhook" => webhook(req, &env).await,
         #[cfg(feature = "test-routes")]
         "/__test/store" => test_routes::store_contract(&env).await,
         #[cfg(feature = "test-routes")]
@@ -28,6 +33,30 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         _ => {
             let _ = env;
             Response::error("not found", 404)
+        }
+    }
+}
+
+/// Paddle's events. Nothing is believed until the signature verifies (task 4.2). A valid
+/// event is answered 501 for now, so that Paddle keeps retrying it and none is lost
+/// before the handling exists (tasks 4.3 to 4.4).
+async fn webhook(mut req: Request, env: &Env) -> Result<Response> {
+    if req.method() != Method::Post {
+        return Response::error("method not allowed", 405);
+    }
+    let Ok(secret) = env.secret("PADDLE_WEBHOOK_SECRET") else {
+        console_error!("the webhook secret is not set");
+        return Response::error("not configured", 500);
+    };
+    let header = req.headers().get("Paddle-Signature")?;
+    let body = req.bytes().await?;
+    let now = i64::try_from(Date::now().as_millis() / 1_000).unwrap_or(i64::MAX);
+    match signature::verify(&secret.to_string(), header.as_deref(), &body, now) {
+        Ok(()) => Response::error("not handled yet", 501),
+        Err(reason) => {
+            // The reason is the log's; the sender is told the same of every rejection.
+            console_log!("a webhook was rejected: {reason:?}");
+            Response::error("rejected", 400)
         }
     }
 }

@@ -22,6 +22,7 @@ pub mod mail;
 pub mod plan;
 pub mod record;
 pub mod returning;
+pub mod signature;
 pub mod traits;
 
 #[cfg(any(test, feature = "testing"))]
