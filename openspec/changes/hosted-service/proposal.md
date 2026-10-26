@@ -26,13 +26,15 @@ the fixed fee per payment is large against a $6 plan.
   **post-checkout page** that shows the invite code; the code is also emailed.
 - Plans: 100 GB at $6, 500 GB at $15 and 1 TB at $27 a month. Premium pricing, tried with a
   few paying users first.
-- A **lapse policy**: when a subscription fails or is cancelled, the quota becomes the
-  customer's current usage, so they can still download and cannot upload (the existing
+- A **lapse policy**: when a subscription fails or is cancelled, the quota becomes zero, so
+  they can still download and cannot upload, however much they delete (the existing
   `over_quota` answer); they are warned by email; after 60 days the account's data is
   deleted. Deletion has a dry-run mode, logs every account it removes, and never touches an
   account whose subscription is active.
-- A new admin route to **delete a user and their data**, because none exists, and two **scoped admin tokens** (provisioning and deletion) so that the public billing Worker cannot delete. These are the
-  only changes to the server.
+- A way to **return to a lapsed account**: a cancelled subscription cannot be reopened, so a
+  lapsed customer proves the account is theirs with a code emailed to the address on file,
+  and a new subscription is attached to the same account.
+- Three changes to the server: a new admin route to **delete a user and their data**, because none exists; two **scoped admin tokens** (provisioning and deletion) so that the public billing Worker cannot delete; and an **invite that carries its user's quota**, because a quota cannot be set on a user who does not exist yet.
 - Nothing changes in the protocol's other routes, the format, the local state schema or the
   Worker's tables.
 
@@ -43,7 +45,7 @@ the fixed fee per payment is large against a $6 plan.
   read-only account and then a deletion.
 
 ### Modified Capabilities
-- `server-admin`: an operator can delete a user, with the data of the namespaces they own; and a provisioning and a deletion token each allow only their own routes.
+- `server-admin`: an operator can delete a user, with the data of the namespaces they own; a provisioning and a deletion token each allow only their own routes; and an invite can carry the quota its user is created with.
 
 ## Impact
 

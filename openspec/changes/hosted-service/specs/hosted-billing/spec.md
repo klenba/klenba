@@ -13,7 +13,7 @@ When a customer's first subscription payment for a plan succeeds, the billing se
 
 #### Scenario: The username is taken
 - **WHEN** the customer enters a username that has an account or an unexpired invite
-- **THEN** the checkout page says so before any payment is taken
+- **THEN** the checkout page says so before any payment is taken, and says how a returning customer proves the account is theirs
 
 #### Scenario: The username is taken between the check and the payment
 - **WHEN** the payment succeeds and the invite cannot be created because the username has since been taken
@@ -42,7 +42,7 @@ When a subscription moves to another plan, the billing service SHALL set the use
 - **THEN** nothing is deleted, downloads work, and uploads fail with `over_quota`
 
 ### Requirement: A lapse makes the account read-only
-When a subscription is cancelled, or the provider stops retrying a failed payment, the billing service SHALL set the user's quota to zero, so that every upload fails with `over_quota`, however much the user deletes, and downloads work, and SHALL record when the lapse began. A failed payment the provider is still retrying SHALL NOT start a lapse. The customer SHALL be emailed when the lapse begins, saying when the data will be deleted. A payment that succeeds during a lapse SHALL restore the plan's quota and clear the lapse.
+When a subscription is cancelled, or the provider stops retrying a failed payment, the billing service SHALL set the user's quota to zero, so that every upload fails with `over_quota`, however much the user deletes, and downloads work, and SHALL record when the lapse began. A failed payment the provider is still retrying SHALL NOT start a lapse. The customer SHALL be emailed when the lapse begins, saying when the data will be deleted and how to return to the account. A payment that succeeds during a lapse SHALL restore the plan's quota and clear the lapse.
 
 #### Scenario: A subscription is cancelled
 - **WHEN** a customer using 80 GB cancels
@@ -59,6 +59,29 @@ When a subscription is cancelled, or the provider stops retrying a failed paymen
 #### Scenario: The customer pays again
 - **WHEN** a lapsed customer's payment succeeds on day 20 of the lapse
 - **THEN** the quota is the plan's size and the lapse no longer counts
+
+### Requirement: A lapsed customer can return to their account
+A customer whose account is lapsed and not yet deleted SHALL be able to subscribe again to the same account, without the operator. They SHALL first prove the account is theirs with a one-time code sent to the address on the account's old subscription. The answer to asking for a code SHALL be the same for an account that is lapsed, one that is active and one that does not exist. A code SHALL expire after 15 minutes and allow 5 tries, and codes SHALL be limited per username and per address. When the new subscription's first payment succeeds, the billing service SHALL attach it to the existing account, clear the lapse, restore the plan's quota and use the new subscription's address, and SHALL NOT create an invite. After the account has been deleted, its username SHALL be an ordinary free name.
+
+#### Scenario: A customer returns
+- **WHEN** the owner of a lapsed account enters its username, enters the code sent to the old address and pays for a plan
+- **THEN** their files are as they left them, the quota is the new plan's size, uploads work, and the lapse and the deletion date no longer count
+
+#### Scenario: A wrong or expired code
+- **WHEN** the code entered is wrong, older than 15 minutes, or the fifth try has failed
+- **THEN** the checkout does not open for that account, and a new code must be asked for
+
+#### Scenario: An account that cannot be returned to
+- **WHEN** someone asks for a code for a username that is active, unknown or already deleted
+- **THEN** the page's answer is the same as for a lapsed account, and no code is sent
+
+#### Scenario: The account is deleted first
+- **WHEN** the customer comes back after the 60 days and the deletion
+- **THEN** the username is free and the ordinary checkout makes a new account with a new invite
+
+#### Scenario: A return while the deletion pass runs
+- **WHEN** a returning customer's first payment is attached during the daily deletion pass
+- **THEN** the pass sees the cleared lapse before it disables the user, and nothing is deleted
 
 ### Requirement: Deletion after the grace period
 When an account has been lapsed for 60 days without a successful payment, the billing service SHALL delete the user and the data of the namespaces they own. Before that, it SHALL email the customer at least once more, no later than 7 days before the deletion. It SHALL NOT delete an account whose subscription the provider reports as active. It SHALL record each deletion (the username, the time, the usage) in a log that survives the account. It SHALL have a dry-run mode that reports what it would delete and deletes nothing.

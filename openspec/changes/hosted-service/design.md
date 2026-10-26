@@ -145,3 +145,29 @@ to the format's threat model: the operator sees storage used, counts, approximat
 tree shape and when devices sync, and cannot see contents, names or keys. The legal pages
 are drafts from the decisions in this change; they need a qualified reader before
 launch, and Australian consumer law gives customers guarantees the terms cannot exclude.
+
+**D14. A lapsed customer returns with a code.** A cancelled Paddle subscription cannot be
+reopened, and a new checkout for the same username would fail because the account exists.
+So the checkout has a second path, "I'm returning", for an account that is lapsed and not
+yet deleted. After the deletion the name is free, and the ordinary checkout makes a new
+account.
+
+- **Proof.** The visitor enters the username. If the account is lapsed, a one-time code of
+  8 characters goes to the address on its old subscription. The answer is the same whether
+  the account is lapsed, active or unknown ("if this account can be returned to, a code was
+  sent"), so the page does not tell who has lapsed. The code lasts 15 minutes and allows 5
+  tries; codes are limited per username and per address.
+- **Why a proof at all.** Without one, anyone could attach their own address to another
+  customer's lapsed account and become the contact for its deletion warnings. They would
+  gain no access to files, which stay encrypted, but the owner of the account would not be
+  warned. The code shows control of the address already on file.
+- **After the code.** The page opens Paddle's checkout with the username and a token for the
+  verified code as custom data. When the new subscription's first payment arrives, the
+  billing Worker attaches it to the existing account: the old record is closed, the new one
+  takes the username, the lapse and the warnings are cleared, the plan's quota is set (the
+  user exists, so `set_quota` works), no invite is made, and the new subscription's address
+  replaces the old.
+- **Against the deletion pass.** The deletion pass re-reads the account's record just before
+  it disables the user, so a return that lands during a pass is not undone by it.
+- **Risk.** Whoever controls the old address can keep a lapsed account alive, at their own
+  expense. That harms nobody. The lapse email names this path, with support as a fallback.
