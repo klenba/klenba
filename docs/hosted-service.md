@@ -58,16 +58,30 @@ All commands run in the directory named, and `npm ci` comes first in each.
    custom domain on the `klenba.app` zone that the first deploy sets up, as it did for
    `api.klenba.app`.
 
-*The webhook's secret.* The public Worker checks every Paddle event's signature at
+*The webhook.* The public Worker checks every Paddle event's signature at
 `POST /paddle/webhook` with the secret of the Paddle notification destination that sends
-it, and answers 501 to a valid event until its handling is built, so Paddle keeps
-retrying it. Once the Worker is deployed:
-in Paddle (the sandbox first) add a destination for `https://pay.klenba.app/paddle/webhook`
-with the subscription and transaction events, copy its secret key, and set it, in
-`crates/klenba-billing-web`, with `npx wrangler secret put PADDLE_WEBHOOK_SECRET`. Never
-paste the key anywhere else.
+it, then reads the subscription from Paddle and acts on that: a first payment makes an
+invite with the plan's quota, and a name taken after the payment is answered with a link to
+choose another (`POST /v1/choose-name`, which answers the site's origin only). A failure is
+answered 500, so Paddle sends the event again; the rules are safe to run twice. To set it up
+(the sandbox first):
 
-*Still to come, with the Paddle sandbox:* the Paddle API key, the products,
+1. Apply the migrations that are new, `0003` and `0004` among them, from
+   `crates/klenba-billing-web`: `npx wrangler d1 migrations apply klenba-billing --remote`.
+2. In Paddle add a destination for `https://pay.klenba.app/paddle/webhook` with the
+   subscription and transaction events, copy its secret key, and set it with
+   `npx wrangler secret put PADDLE_WEBHOOK_SECRET`.
+3. Create an API key in Paddle with read access to subscriptions and customers, and set it with
+   `npx wrangler secret put PADDLE_API_KEY`.
+4. Until the real mail sender exists (task 5.3), set `MAIL_MODE = "log"` under `[vars]` in the
+   Worker's `wrangler.toml`. Emails are then written to the Worker's log, code included,
+   and not sent; the Worker refuses this against the live Paddle API
+   (`https://api.paddle.com`), so it cannot be left on by mistake in production.
+5. Deploy.
+
+Never paste a key anywhere else.
+
+*Still to come, with the Paddle sandbox:* the products
 and the checkout pages.
 
 ## The deletion Worker: dry run first

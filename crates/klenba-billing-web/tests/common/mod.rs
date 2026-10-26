@@ -12,6 +12,8 @@ use tokio::sync::OnceCell;
 
 pub struct Worker {
     pub url: String,
+    /// A stand-in for the servers the Worker calls, which says what it was asked.
+    pub world_url: String,
     log: PathBuf,
     /// Its stdin is the wrapper's: kept open for as long as the tests run.
     _miniflare: Child,
@@ -84,13 +86,16 @@ async fn start() -> Worker {
         .spawn()
         .expect("sh runs");
     let deadline = Instant::now() + Duration::from_secs(60);
-    let url = loop {
+    let (url, world_url) = loop {
         let printed = std::fs::read_to_string(&log).unwrap_or_default();
-        if let Some(url) = printed
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("ready on "))
-        {
-            break url.trim_end_matches('/').to_owned();
+        let after = |prefix: &str| {
+            printed
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(prefix))
+                .map(|url| url.trim_end_matches('/').to_owned())
+        };
+        if let (Some(url), Some(world)) = (after("ready on "), after("world on ")) {
+            break (url, world);
         }
         assert!(
             Instant::now() < deadline,
@@ -100,6 +105,7 @@ async fn start() -> Worker {
     };
     Worker {
         url,
+        world_url,
         log,
         _miniflare: miniflare,
     }

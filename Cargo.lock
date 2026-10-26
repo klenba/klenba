@@ -2152,6 +2152,7 @@ dependencies = [
  "console_error_panic_hook",
  "klenba-billing",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "worker",

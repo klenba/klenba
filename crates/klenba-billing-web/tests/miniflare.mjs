@@ -8,9 +8,90 @@
 // with the migrations the deployed one is made with.
 
 import { readFileSync, readdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 const [crate, port, storage] = process.argv.slice(2);
+ 
+// A stand-in for the two servers the Worker calls, started before Miniflare so that its
+// address can be a binding: Paddle's API (a subscription `sub_<name>` is the 500 GB monthly
+// plan, active, for the username `<name>`, and `sub_gone` is cancelled) and the klenba
+// admin API (a username that starts with `taken` has an account already). It checks the
+// bearer tokens, records what it was asked, and shows it at `/__world`.
+const PRICE_500_MONTHLY = "pri_01m5w3z6893zexx1fd60fg11ay";
+const PADDLE_KEY = "paddle-test-key";
+const PROVISIONING_TOKEN = "test-provisioning-token";
+
+const world = { invites: [], quota_calls: [], users_calls: 0 };
+
+function reply(res, status, body) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+async function body(req) {
+  let text = "";
+  for await (const chunk of req) text += chunk;
+  return text ? JSON.parse(text) : null;
+}
+
+const server = createServer(async (req, res) => {
+  const { pathname } = new URL(req.url, "http://world");
+  if (pathname === "/__world") return reply(res, 200, world);
+
+  const bearer = req.headers.authorization;
+  const isPaddle = pathname.startsWith("/subscriptions/") || pathname.startsWith("/customers/");
+  if (bearer !== `Bearer ${isPaddle ? PADDLE_KEY : PROVISIONING_TOKEN}`) {
+    return reply(res, 401, { error: "malformed", message: "no" });
+  }
+
+  let m;
+  if ((m = pathname.match(/^\/subscriptions\/sub_([a-z0-9]+)$/))) {
+    const name = m[1];
+    if (name === "missing") return reply(res, 404, { error: { code: "not_found" } });
+    const gone = name.startsWith("gone");
+    return reply(res, 200, {
+      data: {
+        id: `sub_${name}`,
+        status: gone ? "canceled" : "active",
+        customer_id: `ctm_${name}`,
+        items: [{ status: "active", quantity: 1, price: { id: PRICE_500_MONTHLY } }],
+        custom_data: { username: gone ? "gone" : name },
+        scheduled_change: null,
+        canceled_at: gone ? "2020-01-01T00:00:00Z" : null,
+      },
+    });
+  }
+  if ((m = pathname.match(/^\/customers\/ctm_([a-z0-9]+)$/))) {
+    return reply(res, 200, { data: { id: `ctm_${m[1]}`, email: `${m[1]}@example.com` } });
+  }
+  if (pathname === "/v1/admin/invites" && req.method === "POST") {
+    const request = await body(req);
+    const taken =
+      request.username.startsWith("taken") ||
+      world.invites.some((i) => i.username === request.username);
+    if (taken) {
+      return reply(res, 400, {
+        error: "malformed",
+        message: `\`${request.username}\` already has an account or a pending invite`,
+      });
+    }
+    world.invites.push({ username: request.username, quota_bytes: request.quota_bytes });
+    const code = world.invites.length.toString(16).padStart(32, "0");
+    return reply(res, 200, { code, expires_at: 1_900_000_000 });
+  }
+  if (pathname === "/v1/admin/users" && req.method === "GET") {
+    world.users_calls += 1;
+    return reply(res, 200, { users: [] });
+  }
+  if ((m = pathname.match(/^\/v1\/admin\/users\/([a-z0-9._-]+)\/quota$/)) && req.method === "PUT") {
+    world.quota_calls.push({ username: m[1], quota: (await body(req)).quota_bytes });
+    return reply(res, 404, { error: "not_found", message: "no such user yet" });
+  }
+  return reply(res, 404, { error: "not_found", message: "no route" });
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const worldUrl = `http://127.0.0.1:${server.address().port}`;
 
 const options = convertV4MiniflareOptions({
   host: "127.0.0.1",
@@ -23,7 +104,12 @@ const options = convertV4MiniflareOptions({
   compatibilityDate: "2025-09-01",
   d1Databases: { DB: "klenba-billing-test" },
   bindings: {
-    KLENBA_API_URL: "http://127.0.0.1:1",
+    KLENBA_API_URL: worldUrl,
+    KLENBA_PROVISIONING_TOKEN: PROVISIONING_TOKEN,
+    PADDLE_API_URL: worldUrl,
+    PADDLE_API_KEY: PADDLE_KEY,
+    PADDLE_PRICES: JSON.stringify({ [PRICE_500_MONTHLY]: "gb500:monthly" }),
+    MAIL_MODE: "log",
     PADDLE_WEBHOOK_SECRET: "pdl_ntfset_test_secret",
   },
 });
@@ -51,4 +137,5 @@ for (const statement of statements) {
   await db.prepare(statement).run();
 }
 
+console.log(`world on ${worldUrl}`);
 console.log(`ready on ${url}`);

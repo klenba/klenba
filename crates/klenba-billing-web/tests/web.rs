@@ -93,14 +93,6 @@ fn signed(secret: &str, ts: i64, body: &str) -> String {
 
 #[tokio::test]
 #[ignore = "needs Node.js and worker-build: run with --ignored"]
-async fn a_webhook_with_a_valid_signature_is_not_handled_yet_and_so_not_acknowledged() {
-    let response = post(Some(signed(SECRET, now(), EVENT)), EVENT).await;
-    // 501, not 200: Paddle retries what it is not told was received.
-    assert_eq!(response.status(), 501, "{}", worker().await.log_tail());
-}
-
-#[tokio::test]
-#[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn a_webhook_without_a_valid_signature_is_rejected_the_same_way() {
     let ts = now();
     let wrong_secret = signed("another", ts, EVENT);
@@ -167,4 +159,229 @@ async fn the_d1_name_requests_keep_the_names_contract() {
     let status = response.status();
     let text = response.text().await.unwrap();
     assert_eq!(status, 200, "{text}\n{}", w.log_tail());
+}
+
+fn event(kind: &str, subscription_id: Option<&str>) -> String {
+    let data = match subscription_id {
+        Some(id) if kind.starts_with("subscription.") => serde_json::json!({ "id": id }),
+        Some(id) => serde_json::json!({ "id": "txn_1", "subscription_id": id }),
+        None => serde_json::json!({ "id": "ctm_1" }),
+    };
+    serde_json::json!({
+        "event_id": format!("evt_{kind}_{}", subscription_id.unwrap_or("none")),
+        "event_type": kind,
+        "occurred_at": "2027-01-15T00:00:00Z",
+        "data": data,
+    })
+    .to_string()
+}
+
+async fn deliver(body: &str) -> u16 {
+    post(Some(signed(SECRET, now(), body)), body)
+        .await
+        .status()
+        .as_u16()
+}
+
+/// What the stand-in servers were asked.
+async fn world() -> serde_json::Value {
+    let w = worker().await;
+    client()
+        .get(format!("{}/__world", w.world_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn invites_for(world: &serde_json::Value, username: &str) -> usize {
+    world["invites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["username"] == username)
+        .count()
+}
+
+/// The Worker's console reaches the log a moment after the answer.
+async fn log_with(text: &str) -> String {
+    let w = worker().await;
+    for _ in 0..50 {
+        let log = w.log();
+        if log.contains(text) {
+            return log;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the log never said {text:?}:\n{}", w.log_tail());
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn an_event_about_no_subscription_is_acknowledged_and_does_nothing() {
+    assert_eq!(deliver(&event("customer.created", None)).await, 200);
+    assert_eq!(world().await["invites"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_first_payment_makes_one_invite_with_the_quota_however_often_it_is_reported() {
+    let body = event("transaction.completed", Some("sub_buyer1"));
+    for _ in 0..3 {
+        assert_eq!(deliver(&body).await, 200);
+    }
+    assert_eq!(
+        deliver(&event("subscription.created", Some("sub_buyer1"))).await,
+        200
+    );
+
+    let seen = world().await;
+    assert_eq!(invites_for(&seen, "buyer1"), 1);
+    let invite = seen["invites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["username"] == "buyer1")
+        .unwrap();
+    assert_eq!(invite["quota_bytes"], 500_000_000_000u64);
+
+    // The stand-in mailer logged the invite, once.
+    let log = log_with("mail (logged, not sent) to buyer1@example.com").await;
+    assert_eq!(
+        log.matches("to buyer1@example.com | Your klenba invite code")
+            .count(),
+        1
+    );
+    assert!(log.contains("klenba signup https://api.klenba.app"));
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_name_taken_after_payment_keeps_the_payment_and_lets_the_customer_choose_another() {
+    assert_eq!(
+        deliver(&event("transaction.completed", Some("sub_taken1"))).await,
+        200
+    );
+    assert_eq!(
+        deliver(&event("transaction.completed", Some("sub_taken1"))).await,
+        200
+    );
+    assert_eq!(invites_for(&world().await, "taken1"), 0);
+
+    let log = log_with("choose-name#").await;
+    assert_eq!(
+        log.matches("to taken1@example.com | Choose another klenba username")
+            .count(),
+        1,
+        "one link however often the event came"
+    );
+    let token: String = log
+        .split("choose-name#")
+        .nth(1)
+        .unwrap()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    assert_eq!(token.len(), 26);
+
+    let choose = |token: &str, username: &str| {
+        let w = worker();
+        let body = serde_json::json!({ "token": token, "username": username });
+        async move {
+            client()
+                .post(format!("{}/v1/choose-name", w.await.url))
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    // Not the payer's token, and not a name the server could have.
+    assert_eq!(choose("WRONGTOKEN", "fresh1").await.status(), 404);
+    assert_eq!(choose(&token, "Not A Name").await.status(), 400);
+    // A name that is taken too.
+    assert_eq!(choose(&token, "taken9").await.status(), 409);
+
+    let chosen = choose(&token, "fresh1").await;
+    assert_eq!(chosen.status(), 200);
+    assert_eq!(
+        chosen.headers()["access-control-allow-origin"],
+        "https://klenba.app"
+    );
+    assert_eq!(
+        chosen.json::<serde_json::Value>().await.unwrap()["status"],
+        "provisioned"
+    );
+    // Chosen again, it is the same account; another name is refused.
+    assert_eq!(choose(&token, "fresh1").await.status(), 200);
+    assert_eq!(choose(&token, "fresh2").await.status(), 409);
+
+    let seen = world().await;
+    assert_eq!(invites_for(&seen, "fresh1"), 1);
+    assert_eq!(invites_for(&seen, "fresh2"), 0);
+    let log = log_with("to taken1@example.com | Your klenba invite code").await;
+    assert_eq!(
+        log.matches("to taken1@example.com | Your klenba invite code")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn choosing_a_name_answers_a_preflight_for_the_site_only() {
+    let w = worker().await;
+    let response = client()
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{}/v1/choose-name", w.url),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    assert_eq!(
+        response.headers()["access-control-allow-origin"],
+        "https://klenba.app"
+    );
+    let get = client()
+        .get(format!("{}/v1/choose-name", w.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), 405);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn an_event_that_cannot_be_acted_on_is_a_failure_for_paddle_to_retry() {
+    // The stand-in Paddle does not know this subscription.
+    assert_eq!(
+        deliver(&event("transaction.completed", Some("sub_missing"))).await,
+        500
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_subscription_that_is_not_paid_makes_nothing() {
+    assert_eq!(
+        deliver(&event("subscription.canceled", Some("sub_gone"))).await,
+        200
+    );
+    let seen = world().await;
+    assert_eq!(invites_for(&seen, "gone"), 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn no_credential_reaches_the_log() {
+    deliver(&event("transaction.completed", Some("sub_secret"))).await;
+    log_with("event evt_transaction.completed_sub_secret").await;
+    let log = worker().await.log();
+    for secret in ["paddle-test-key", "test-provisioning-token", SECRET] {
+        assert!(!log.contains(secret), "{secret} reached the log");
+    }
 }

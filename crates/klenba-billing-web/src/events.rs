@@ -1,0 +1,124 @@
+//! What a verified Paddle event does: the services the rules need, built from the Worker's
+//! settings and secrets, and the rules run on the event's subscription. The state is always
+//! asked of Paddle (D3), so an event is only a reason to look.
+
+use klenba_billing::cloudflare::{D1Names, D1Pickups, D1Store, FetchHttp};
+use klenba_billing::http::AdminClient;
+use klenba_billing::lapse::Lapse;
+use klenba_billing::paddle::{PaddleClient, Prices, parse_event};
+use klenba_billing::payments::FirstPayment;
+use klenba_billing::returning::System;
+use klenba_billing::{Error, Result, Store};
+use worker::{Env, console_log};
+
+use crate::mailer::LogMailer;
+
+/// Everything the rules are written against, for one request.
+pub struct Services {
+    pub paddle: PaddleClient<FetchHttp>,
+    pub api: AdminClient<FetchHttp>,
+    pub store: D1Store,
+    pub pickups: D1Pickups,
+    pub names: D1Names,
+    pub mailer: LogMailer,
+    pub random: System,
+}
+
+fn setting(env: &Env, name: &str) -> Result<String> {
+    env.var(name)
+        .ok()
+        .map(|v| v.to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error(format!("{name} is not set")))
+}
+
+fn secret(env: &Env, name: &str) -> Result<String> {
+    env.secret(name)
+        .ok()
+        .map(|v| v.to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error(format!("{name} is not set")))
+}
+
+impl Services {
+    pub fn from_env(env: &Env) -> Result<Services> {
+        let prices = Prices::parse(&setting(env, "PADDLE_PRICES")?)?;
+        let paddle = FetchHttp::new(
+            &setting(env, "PADDLE_API_URL")?,
+            &secret(env, "PADDLE_API_KEY")?,
+        );
+        let api = FetchHttp::new(
+            &setting(env, "KLENBA_API_URL")?,
+            &secret(env, "KLENBA_PROVISIONING_TOKEN")?,
+        );
+        Ok(Services {
+            paddle: PaddleClient::new(paddle, prices),
+            api: AdminClient::new(api),
+            store: D1Store::new(env, "DB")?,
+            pickups: D1Pickups::new(env, "DB")?,
+            names: D1Names::new(env, "DB")?,
+            mailer: LogMailer::from_env(env),
+            random: System,
+        })
+    }
+
+    pub fn payment(
+        &self,
+    ) -> FirstPayment<
+        '_,
+        PaddleClient<FetchHttp>,
+        AdminClient<FetchHttp>,
+        D1Store,
+        D1Pickups,
+        D1Names,
+        LogMailer,
+        System,
+    > {
+        FirstPayment {
+            provider: &self.paddle,
+            api: &self.api,
+            store: &self.store,
+            pickups: &self.pickups,
+            names: &self.names,
+            mailer: &self.mailer,
+            random: &self.random,
+        }
+    }
+
+    pub fn lapse(
+        &self,
+    ) -> Lapse<'_, PaddleClient<FetchHttp>, AdminClient<FetchHttp>, LogMailer, D1Store> {
+        Lapse {
+            provider: &self.paddle,
+            api: &self.api,
+            mailer: &self.mailer,
+            store: &self.store,
+        }
+    }
+}
+
+/// Acts on a verified event at `now`. `Err` is for Paddle to retry; an event about no
+/// subscription, or one that needs nothing, is `Ok`.
+pub async fn handle(env: &Env, body: &[u8], now: i64) -> Result<()> {
+    let event = parse_event(body)?;
+    let Some(subscription_id) = event.subscription_id.as_deref() else {
+        console_log!(
+            "event {} ({}) is about no subscription",
+            event.id,
+            event.kind
+        );
+        return Ok(());
+    };
+    let services = Services::from_env(env)?;
+    let outcome = services.payment().handle(subscription_id, now).await?;
+    // The IDs and the outcome only: never an address, a name or a code.
+    console_log!(
+        "event {} ({}) on {subscription_id}: {outcome:?}",
+        event.id,
+        event.kind
+    );
+    if services.store.get(subscription_id).await?.is_some() {
+        services.lapse().reconcile(subscription_id, now).await?;
+    }
+    Ok(())
+}
