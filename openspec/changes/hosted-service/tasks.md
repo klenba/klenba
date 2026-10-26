@@ -35,8 +35,8 @@
 
 ## 6. Deletion
 
-- [ ] 6.1 The daily deletion pass, in the `klenba-billing-cron` crate (its own Worker) with no public route and the deletion token only (a test shows the public Worker's credential is refused by the delete route): for each account lapsed 60 days, re-read Paddle's state, skip active subscriptions and accounts not sent the second warning, disable, delete, and append to a log that outlives the account. Verify: tests for the four deletion scenarios against a real server. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
-- [ ] 6.2 A dry-run mode that lists and deletes nothing, and runs alone for the first month after launch. Verify: a test that dry-run on a past-due account leaves the account and the log unchanged; the deployment setting is documented. (Rules written and tested against fakes in `klenba-billing`; the Worker wiring is still to do.)
+- [ ] 6.1 The daily deletion pass, in the `klenba-billing-cron` crate (its own Worker) with no public route and the deletion token only (a test shows the public Worker's credential is refused by the delete route): for each account lapsed 60 days, re-read Paddle's state, skip active subscriptions and accounts not sent the second warning, disable, delete, and append to a log that outlives the account. Verify: tests for the four deletion scenarios against a real server. (The rules are tested in `klenba-billing`, and the Worker `klenba-billing-cron` runs them daily, with no way in and a dry run by default. Still to do: the Paddle client, so that the provider can be re-read.)
+- [ ] 6.2 A dry-run mode that lists and deletes nothing, and runs alone for the first month after launch. Verify: a test that dry-run on a past-due account leaves the account and the log unchanged; the deployment setting is documented. (Dry run is the Worker's default and is tested under Miniflare; the deployment setting is still to be documented in the runbook, 8.1.)
 
 ## 7. Pages
 

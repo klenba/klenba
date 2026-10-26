@@ -185,15 +185,17 @@ jobs:
         run: |
           cargo check -p klenba-worker --target wasm32-unknown-unknown
           cargo check -p klenba-billing-web --target wasm32-unknown-unknown
+          cargo check -p klenba-billing-cron --target wasm32-unknown-unknown
 
       # Miniflare, pinned by the crate's package-lock.json.
       - name: Install Miniflare
         working-directory: crates/klenba-worker
         run: npm ci --no-audit --no-fund
 
-      - name: Install Miniflare for the billing Worker
-        working-directory: crates/klenba-billing-web
-        run: npm ci --no-audit --no-fund
+      - name: Install Miniflare for the billing Workers
+        run: |
+          (cd crates/klenba-billing-web && npm ci --no-audit --no-fund)
+          (cd crates/klenba-billing-cron && npm ci --no-audit --no-fund)
 
       # What the tests build, built first, as the harness builds the Worker
       # (tests/common/mod.rs), so the cache below holds it.
@@ -230,6 +232,7 @@ jobs:
         run: |
           cargo test -p klenba-worker -- --ignored
           cargo test -p klenba-billing-web -- --ignored
+          cargo test -p klenba-billing-cron -- --ignored
 
       # What Miniflare and workerd said, which the tests only show in part.
       - name: Show Miniflare's errors

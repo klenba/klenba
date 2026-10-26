@@ -71,10 +71,12 @@ run cargo test --workspace
 run cargo check -p klenba-rules --target wasm32-unknown-unknown
 run cargo check -p klenba-worker --target wasm32-unknown-unknown
 run cargo check -p klenba-billing-web --target wasm32-unknown-unknown
+run cargo check -p klenba-billing-cron --target wasm32-unknown-unknown
 if printf '%s\n' "$code" | grep -Eq '^(Cargo\.(toml|lock)|crates/klenba-(worker|rules|protocol|core|api-conformance)/)'; then
     run cargo test -p klenba-worker -- --ignored
 fi
-if printf '%s\n' "$code" | grep -Eq '^(Cargo\.(toml|lock)|crates/klenba-(billing|billing-web|protocol|core)/)'; then
+if printf '%s\n' "$code" | grep -Eq '^(Cargo\.(toml|lock)|crates/klenba-(billing|billing-web|billing-cron|protocol|core)/)'; then
     run cargo test -p klenba-billing-web -- --ignored
+    run cargo test -p klenba-billing-cron -- --ignored
 fi
 echo "pre-push: every check passed" >&2

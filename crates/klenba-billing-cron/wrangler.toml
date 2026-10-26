@@ -1,0 +1,35 @@
+# The hosted service's deletion Worker (the `hosted-service` change, D7, D8 and D11). A
+# daily cron and nothing else: no route, no workers.dev address, and no fetch handler, so
+# no request can reach it. It holds the deletion token (disable and delete users) and
+# none that can create accounts or set quotas. Deployed by the owner with the wrangler
+# pinned in package.json: `npx wrangler deploy` from this directory. A client release tag
+# never deploys it.
+name = "klenba-billing-cron"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-09-01"
+workers_dev = false
+# Keep `routes` empty, and never add an `[env.*]`, which would inherit it.
+routes = []
+
+[build]
+command = "worker-build --release"
+
+[triggers]
+crons = ["0 4 * * *"]
+
+[vars]
+KLENBA_API_URL = "https://api.klenba.app"
+# It lists what it would delete and deletes nothing, unless this is exactly "false". The
+# first month after launch runs in dry-run only (tasks.md, 6.2).
+DRY_RUN = "true"
+
+# The same database as klenba-billing's: see that crate's wrangler.toml.
+[[d1_databases]]
+binding = "DB"
+database_name = "klenba-billing"
+database_id = "create-it-with-wrangler-d1-create"
+migrations_dir = "../klenba-billing/migrations"
+
+# Secrets, never written here: `npx wrangler secret put KLENBA_DELETION_TOKEN`. The
+# provider's key goes here too when the Paddle client exists (it re-reads a subscription
+# before every deletion).

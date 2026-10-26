@@ -2132,6 +2132,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "klenba-billing-cron"
+version = "0.1.8"
+dependencies = [
+ "console_error_panic_hook",
+ "klenba-billing",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "worker",
+]
+
+[[package]]
 name = "klenba-billing-web"
 version = "0.1.8"
 dependencies = [
