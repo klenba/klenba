@@ -17,6 +17,10 @@ command = "worker-build --release"
 [vars]
 # The API Worker it provisions accounts on.
 KLENBA_API_URL = "https://api.klenba.app"
+# Paddle. The sandbox first: the live account has its own API address and price IDs, and
+# going live changes both, with the API key and the webhook secret (docs/hosted-service.md).
+PADDLE_API_URL = "https://sandbox-api.paddle.com"
+PADDLE_PRICES = '{"pri_01m5w3yexvr0s19w35xjxab0y9":"gb100:monthly","pri_01m5w40d30z1ckpssxkkvfrkwt":"gb100:yearly","pri_01m5w3z6893zexx1fd60fg11ay":"gb500:monthly","pri_01m5w40wjyce2hze0aaw0f6fwd":"gb500:yearly","pri_01m5w3zkntpc8xc0xdx3zbkhsp":"tb1:monthly","pri_01m5w41dgn47jcah0r4db147yb":"tb1:yearly"}'
 
 # The records, shared with klenba-billing-cron. Create the database once, with
 # `npx wrangler d1 create klenba-billing`, put the id it prints below, then

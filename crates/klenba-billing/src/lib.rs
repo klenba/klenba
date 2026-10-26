@@ -19,6 +19,7 @@ pub mod deletion;
 pub mod http;
 pub mod lapse;
 pub mod mail;
+pub mod paddle;
 pub mod plan;
 pub mod record;
 pub mod returning;
