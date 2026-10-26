@@ -181,12 +181,18 @@ jobs:
       - name: Install worker-build
         run: command -v worker-build || cargo install --locked worker-build@0.8.7
 
-      - name: Check the Worker for WebAssembly
-        run: cargo check -p klenba-worker --target wasm32-unknown-unknown
+      - name: Check the Workers for WebAssembly
+        run: |
+          cargo check -p klenba-worker --target wasm32-unknown-unknown
+          cargo check -p klenba-billing-web --target wasm32-unknown-unknown
 
       # Miniflare, pinned by the crate's package-lock.json.
       - name: Install Miniflare
         working-directory: crates/klenba-worker
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Miniflare for the billing Worker
+        working-directory: crates/klenba-billing-web
         run: npm ci --no-audit --no-fund
 
       # What the tests build, built first, as the harness builds the Worker
@@ -220,8 +226,10 @@ jobs:
             target
           key: worker-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
 
-      - name: Test the Worker in workerd
-        run: cargo test -p klenba-worker -- --ignored
+      - name: Test the Workers in workerd
+        run: |
+          cargo test -p klenba-worker -- --ignored
+          cargo test -p klenba-billing-web -- --ignored
 
       # What Miniflare and workerd said, which the tests only show in part.
       - name: Show Miniflare's errors

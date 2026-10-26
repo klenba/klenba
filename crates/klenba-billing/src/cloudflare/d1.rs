@@ -1,0 +1,156 @@
+use serde::Deserialize;
+use worker::wasm_bindgen::JsValue;
+use worker::{D1Database, Env};
+
+use crate::plan::{Period, Plan};
+use crate::record::{DeletionEntry, Subscription};
+use crate::traits::{Error, Result, Store};
+
+/// The records in a D1 database (`migrations/`).
+pub struct D1Store {
+    db: D1Database,
+}
+
+impl D1Store {
+    /// The database bound to the Worker as `binding`.
+    pub fn new(env: &Env, binding: &str) -> Result<D1Store> {
+        let db = env.d1(binding).map_err(failed)?;
+        Ok(D1Store { db })
+    }
+}
+
+fn failed(e: worker::Error) -> Error {
+    Error(format!("the records could not be reached: {e}"))
+}
+
+fn number(n: i64) -> JsValue {
+    // D1 numbers are JavaScript numbers: exact below 2^53, far above any value kept here.
+    JsValue::from_f64(n as f64)
+}
+
+fn optional(n: Option<i64>) -> JsValue {
+    n.map_or(JsValue::NULL, number)
+}
+
+/// A row of `subscriptions`, as D1 hands it over.
+#[derive(Deserialize)]
+struct Row {
+    subscription_id: String,
+    username: String,
+    email: String,
+    plan: String,
+    period: String,
+    lapsed_at: Option<i64>,
+    lapse_warned_at: Option<i64>,
+    final_warned_at: Option<i64>,
+    last_usage_bytes: i64,
+    deleted_at: Option<i64>,
+}
+
+impl Row {
+    fn record(self) -> Result<Subscription> {
+        let unknown =
+            |what: &str, text: &str| Error(format!("a record holds an unknown {what}: {text}"));
+        Ok(Subscription {
+            plan: Plan::parse(&self.plan).ok_or_else(|| unknown("plan", &self.plan))?,
+            period: Period::parse(&self.period).ok_or_else(|| unknown("period", &self.period))?,
+            subscription_id: self.subscription_id,
+            username: self.username,
+            email: self.email,
+            lapsed_at: self.lapsed_at,
+            lapse_warned_at: self.lapse_warned_at,
+            final_warned_at: self.final_warned_at,
+            last_usage_bytes: u64::try_from(self.last_usage_bytes).unwrap_or(0),
+            deleted_at: self.deleted_at,
+        })
+    }
+}
+
+const COLUMNS: &str = "subscription_id, username, email, plan, period, lapsed_at, \
+                       lapse_warned_at, final_warned_at, last_usage_bytes, deleted_at";
+
+impl Store for D1Store {
+    async fn get(&self, subscription_id: &str) -> Result<Option<Subscription>> {
+        let row: Option<Row> = self
+            .db
+            .prepare(format!(
+                "SELECT {COLUMNS} FROM subscriptions WHERE subscription_id = ?1"
+            ))
+            .bind(&[JsValue::from_str(subscription_id)])
+            .map_err(failed)?
+            .first(None)
+            .await
+            .map_err(failed)?;
+        row.map(Row::record).transpose()
+    }
+
+    async fn put(&self, record: &Subscription) -> Result<()> {
+        let usage = i64::try_from(record.last_usage_bytes).unwrap_or(i64::MAX);
+        self.db
+            .prepare(
+                "INSERT INTO subscriptions (subscription_id, username, email, plan, period, \
+                 lapsed_at, lapse_warned_at, final_warned_at, last_usage_bytes, deleted_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                 ON CONFLICT (subscription_id) DO UPDATE SET username = excluded.username, \
+                 email = excluded.email, plan = excluded.plan, period = excluded.period, \
+                 lapsed_at = excluded.lapsed_at, lapse_warned_at = excluded.lapse_warned_at, \
+                 final_warned_at = excluded.final_warned_at, \
+                 last_usage_bytes = excluded.last_usage_bytes, deleted_at = excluded.deleted_at",
+            )
+            .bind(&[
+                JsValue::from_str(&record.subscription_id),
+                JsValue::from_str(&record.username),
+                JsValue::from_str(&record.email),
+                JsValue::from_str(record.plan.as_str()),
+                JsValue::from_str(record.period.as_str()),
+                optional(record.lapsed_at),
+                optional(record.lapse_warned_at),
+                optional(record.final_warned_at),
+                number(usage),
+                optional(record.deleted_at),
+            ])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn all(&self) -> Result<Vec<Subscription>> {
+        let result = self
+            .db
+            .prepare(format!(
+                "SELECT {COLUMNS} FROM subscriptions ORDER BY subscription_id"
+            ))
+            .all()
+            .await
+            .map_err(failed)?;
+        result
+            .results::<Row>()
+            .map_err(failed)?
+            .into_iter()
+            .map(Row::record)
+            .collect()
+    }
+
+    async fn log_deletion(&self, entry: &DeletionEntry) -> Result<()> {
+        let usage = i64::try_from(entry.usage_bytes).unwrap_or(i64::MAX);
+        self.db
+            .prepare(
+                "INSERT INTO deletion_log (username, subscription_id, deleted_at, usage_bytes, \
+                 plan) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .bind(&[
+                JsValue::from_str(&entry.username),
+                JsValue::from_str(&entry.subscription_id),
+                number(entry.deleted_at),
+                number(usage),
+                JsValue::from_str(entry.plan.as_str()),
+            ])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+}

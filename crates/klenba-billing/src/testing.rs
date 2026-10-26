@@ -70,8 +70,14 @@ impl FakeApi {
 }
 
 impl ProvisioningApi for FakeApi {
-    async fn invite(&self, username: &str) -> Result<AdminInviteResponse> {
-        self.calls.borrow_mut().push(format!("invite {username}"));
+    async fn invite(
+        &self,
+        username: &str,
+        quota_bytes: Option<u64>,
+    ) -> Result<AdminInviteResponse> {
+        self.calls
+            .borrow_mut()
+            .push(format!("invite {username} {quota_bytes:?}"));
         Ok(AdminInviteResponse {
             code: "0".repeat(32),
             expires_at: 0,
@@ -191,5 +197,142 @@ impl Store for MemStore {
         }
         self.log.borrow_mut().push(entry.clone());
         Ok(())
+    }
+}
+
+/// An [`Http`](crate::http::Http) that answers from a list, in order, and records what it
+/// was asked: method, path and body.
+#[derive(Default)]
+pub struct FakeHttp {
+    pub answers: RefCell<std::collections::VecDeque<crate::http::Response>>,
+    pub sent: RefCell<Vec<(String, String, Option<String>)>>,
+}
+
+impl crate::http::Http for FakeHttp {
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<crate::http::Response> {
+        self.sent
+            .borrow_mut()
+            .push((method.to_owned(), path.to_owned(), body));
+        self.answers
+            .borrow_mut()
+            .pop_front()
+            .ok_or_else(|| Error("no answer".into()))
+    }
+}
+
+/// What every [`Store`] must do, run against [`MemStore`] here and against D1 inside the
+/// public Worker's tests, so the two cannot drift apart.
+pub mod store_contract {
+    use super::*;
+    use crate::plan::{Period, Plan};
+
+    fn check<T: PartialEq + std::fmt::Debug>(
+        what: &str,
+        got: T,
+        want: T,
+    ) -> std::result::Result<(), String> {
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{what}: got {got:?}, wanted {want:?}"))
+        }
+    }
+
+    fn fail(e: Error) -> String {
+        e.0
+    }
+
+    /// Runs on a store with no records.
+    pub async fn run<S: Store>(store: &S) -> std::result::Result<(), String> {
+        check(
+            "an unknown record",
+            store.get("sub_a").await.map_err(fail)?,
+            None,
+        )?;
+
+        let mut a = Subscription::new(
+            "sub_a",
+            "ana",
+            "ana@example.com",
+            Plan::Gb500,
+            Period::Yearly,
+        );
+        store.put(&a).await.map_err(fail)?;
+        check(
+            "a record put",
+            store.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+
+        a.lapsed_at = Some(1_800_000_000);
+        a.lapse_warned_at = Some(1_800_000_100);
+        a.final_warned_at = Some(1_805_000_000);
+        a.last_usage_bytes = 123_456_789_012;
+        a.plan = Plan::Tb1;
+        store.put(&a).await.map_err(fail)?;
+        check(
+            "a record put again",
+            store.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+
+        let mut b = Subscription::new(
+            "sub_b",
+            "bob",
+            "bob@example.com",
+            Plan::Gb100,
+            Period::Monthly,
+        );
+        store.put(&b).await.map_err(fail)?;
+        check(
+            "all, by ID",
+            store.all().await.map_err(fail)?,
+            vec![a.clone(), b.clone()],
+        )?;
+
+        // A deleted account's name is free again: a new subscription may take it.
+        a.deleted_at = Some(1_810_000_000);
+        store.put(&a).await.map_err(fail)?;
+        let c = Subscription::new(
+            "sub_c",
+            "ana",
+            "ana@example.com",
+            Plan::Gb100,
+            Period::Monthly,
+        );
+        store.put(&c).await.map_err(fail)?;
+        check(
+            "all, with a reused name",
+            store.all().await.map_err(fail)?.len(),
+            3,
+        )?;
+        b.deleted_at = None;
+
+        store
+            .log_deletion(&DeletionEntry {
+                username: "ana".into(),
+                subscription_id: "sub_a".into(),
+                deleted_at: 1_810_000_000,
+                usage_bytes: 123_456_789_012,
+                plan: Plan::Tb1,
+            })
+            .await
+            .map_err(fail)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn the_in_memory_store_keeps_the_contract() {
+        super::store_contract::run(&super::MemStore::default())
+            .await
+            .unwrap();
     }
 }

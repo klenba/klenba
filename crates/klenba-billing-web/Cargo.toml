@@ -1,0 +1,32 @@
+[package]
+name = "klenba-billing-web"
+description = "The hosted service's public Worker: Paddle's events, the checkout pages and the daily lapse pass. Holds the provisioning token and cannot delete."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+build = "../../build/version.rs"
+
+[lib]
+# `cdylib` for `worker-build`; `rlib` so the native tests and clippy can build it.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+console_error_panic_hook = "0.1"
+klenba-billing = { workspace = true, features = ["cloudflare"] }
+serde_json = "1"
+worker = { version = "0.8.7", features = ["d1"] }
+
+[features]
+# A test-only route that runs the record store's contract inside the Worker. Built for
+# the tests, never deployed.
+test-routes = ["klenba-billing/testing"]
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

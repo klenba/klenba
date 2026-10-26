@@ -1,0 +1,30 @@
+# The hosted service's public Worker (the `hosted-service` change, D3 and D11). Deployed
+# by the owner with the wrangler pinned in package.json: `npx wrangler deploy` from this
+# directory. A client release tag never deploys it. The tests run it under Miniflare
+# instead, with the configuration in tests/miniflare.mjs.
+name = "klenba-billing"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-09-01"
+workers_dev = false
+# No route yet: its address is chosen with the checkout page (tasks.md, group 7). Keep
+# `routes` explicit, and never add an `[env.*]`, which would inherit it.
+routes = []
+
+[build]
+command = "worker-build --release"
+
+[vars]
+# The API Worker it provisions accounts on.
+KLENBA_API_URL = "https://api.klenba.app"
+
+# The records, shared with klenba-billing-cron. Create the database once, with
+# `npx wrangler d1 create klenba-billing`, put the id it prints below, then
+# `npx wrangler d1 migrations apply klenba-billing --remote`.
+[[d1_databases]]
+binding = "DB"
+database_name = "klenba-billing"
+database_id = "create-it-with-wrangler-d1-create"
+migrations_dir = "../klenba-billing/migrations"
+
+# Secrets, never written here: `npx wrangler secret put KLENBA_PROVISIONING_TOKEN`. This
+# Worker holds no token that can disable or delete a user (D8).

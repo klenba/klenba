@@ -14,6 +14,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo check -p klenba-rules --target wasm32-unknown-unknown
 cargo check -p klenba-worker --target wasm32-unknown-unknown
+cargo check -p klenba-billing-web --target wasm32-unknown-unknown
 cargo deny check
 ```
 
@@ -53,6 +54,8 @@ Crates, bottom up:
   - chunk bytes in R2;
   - a front door (`front.rs`) that routes `/v1` to the objects.
 - `klenba-client`: the `klenba` CLI and background daemon.
+- `klenba-billing`: the hosted service's rules (`openspec/changes/hosted-service`): what a subscription's state does to a quota, the lapse, and the deletion pass, written against traits (payment provider, the admin API with its two credentials, mail, records) with fakes in `testing`. Its `cloudflare` feature has the D1 records and the fetch-based admin client.
+- `klenba-billing-web`: the hosted service's public Worker, holding the provisioning token only. Its tests run it under Miniflare, like the API Worker's (`cargo test -p klenba-billing-web -- --ignored`). Deployed by the owner, never by a version tag.
 - `klenba-api-conformance`: the HTTP API's black-box suite.
 
 **Two servers, one set of rules.** Behaviour belongs in `klenba-rules`, and is tested by suites that every backend runs:

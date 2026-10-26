@@ -20,7 +20,7 @@
 
 ## 4. The billing Worker: a payment makes an account
 
-- [ ] 4.1 Create the `klenba-billing` crate (D11), the public Worker, holding the provisioning token only, with its own `wrangler.toml` (no `[env.*]` that inherits `routes`) and its storage for subscription records. Verify: it builds for wasm32 and answers a health request under Miniflare.
+- [x] 4.1 Create the `klenba-billing-web` crate (D11), the public Worker, holding the provisioning token only, with its own `wrangler.toml` (no `[env.*]` that inherits `routes`) and its storage for subscription records. Verify: it builds for wasm32 and answers a health request under Miniflare. (The D1 database is created by the owner at deploy: see the crate's wrangler.toml.)
 - [ ] 4.2 Verify Paddle's webhook signature and reject anything else. Verify: tests with a valid signature, a wrong one and none; a rejected request leaves no record.
 - [ ] 4.3 On a first payment, create the invite for the chosen username with the plan's quota (`quota_bytes` on the invite), once per payment however often the event repeats. Verify: tests for the paid, replayed and username-taken-after-payment scenarios (the last refunds).
 - [ ] 4.4 Fetch the subscription's current state from Paddle on each event and apply that, so order does not matter. Verify: a test delivering cancel before payment ends cancelled.

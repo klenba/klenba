@@ -1,0 +1,134 @@
+//! The server's admin routes over HTTP, as the two credentials of D8 reach them.
+//!
+//! [`AdminClient`] knows the routes and their answers and nothing about credentials: the
+//! [`Http`] it is given holds the server's address and the token, and sends them. So the
+//! client cannot put a token in an error or a log, and the same code serves the
+//! provisioning token in the public Worker and the deletion token in the cron Worker.
+//! Which routes each token opens is the server's rule (`docs/server.md`); a route a token
+//! does not open answers 404, and is an error here.
+
+use klenba_protocol::{
+    AdminDisabledRequest, AdminInviteRequest, AdminInviteResponse, AdminQuotaRequest, AdminUser,
+    AdminUsersResponse, ErrorBody,
+};
+use serde::de::DeserializeOwned;
+
+use crate::traits::{DeletionApi, Error, ProvisioningApi, Result};
+
+/// What came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: String,
+}
+
+/// A way to reach the server, with its address and credential built in.
+pub trait Http {
+    /// `path` starts with `/v1/`; `body` is JSON. `Err`: no answer.
+    async fn send(&self, method: &str, path: &str, body: Option<String>) -> Result<Response>;
+}
+
+pub struct AdminClient<H> {
+    pub http: H,
+}
+
+impl<H: Http> AdminClient<H> {
+    pub fn new(http: H) -> AdminClient<H> {
+        AdminClient { http }
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<Response> {
+        let response = self.http.send(method, path, body).await?;
+        if (200..300).contains(&response.status) {
+            return Ok(response);
+        }
+        Err(failed(method, path, &response))
+    }
+
+    async fn json<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<T> {
+        let response = self.call(method, path, body).await?;
+        serde_json::from_str(&response.body).map_err(|_| {
+            Error(format!(
+                "{method} {path}: an answer that is not as expected"
+            ))
+        })
+    }
+}
+
+/// The failure of a call, with the server's own message when it sent one. The message is
+/// the server's text about the request, and never holds a credential.
+fn failed(method: &str, path: &str, response: &Response) -> Error {
+    let said = serde_json::from_str::<ErrorBody>(&response.body)
+        .map(|e| format!(": {}", e.message))
+        .unwrap_or_default();
+    Error(format!(
+        "{method} {path} answered {}{said}",
+        response.status
+    ))
+}
+
+/// A username in a path: the server allows only letters, digits, `.`, `-` and `_`
+/// (`docs/server.md`), so anything else is refused here rather than put in a URL.
+fn user_path(username: &str, rest: &str) -> Result<String> {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
+    if username.is_empty() || !username.chars().all(allowed) {
+        return Err(Error("a username the server would not accept".into()));
+    }
+    Ok(format!("/v1/admin/users/{username}{rest}"))
+}
+
+fn body<T: serde::Serialize>(value: &T) -> Option<String> {
+    // These types hold strings, numbers and booleans, which always serialise.
+    Some(serde_json::to_string(value).expect("a request body serialises"))
+}
+
+impl<H: Http> ProvisioningApi for AdminClient<H> {
+    async fn invite(
+        &self,
+        username: &str,
+        quota_bytes: Option<u64>,
+    ) -> Result<AdminInviteResponse> {
+        let request = AdminInviteRequest {
+            username: username.to_owned(),
+            quota_bytes,
+        };
+        self.json("POST", "/v1/admin/invites", body(&request)).await
+    }
+
+    async fn users(&self) -> Result<Vec<AdminUser>> {
+        let answer: AdminUsersResponse = self.json("GET", "/v1/admin/users", None).await?;
+        Ok(answer.users)
+    }
+
+    async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool> {
+        let path = user_path(username, "/quota")?;
+        let request = AdminQuotaRequest { quota_bytes };
+        let response = self.http.send("PUT", &path, body(&request)).await?;
+        match response.status {
+            200..=299 => Ok(true),
+            404 => Ok(false),
+            _ => Err(failed("PUT", &path, &response)),
+        }
+    }
+}
+
+impl<H: Http> DeletionApi for AdminClient<H> {
+    async fn disable(&self, username: &str) -> Result<()> {
+        let path = user_path(username, "/disabled")?;
+        let request = AdminDisabledRequest { disabled: true };
+        self.call("PUT", &path, body(&request)).await.map(|_| ())
+    }
+
+    async fn delete(&self, username: &str) -> Result<()> {
+        let path = user_path(username, "")?;
+        self.call("DELETE", &path, None).await.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests;

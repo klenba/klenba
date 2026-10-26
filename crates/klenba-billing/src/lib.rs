@@ -13,7 +13,10 @@
 // The Workers run on one thread, so the futures need not be `Send`.
 #![allow(async_fn_in_trait)]
 
+#[cfg(feature = "cloudflare")]
+pub mod cloudflare;
 pub mod deletion;
+pub mod http;
 pub mod lapse;
 pub mod plan;
 pub mod record;

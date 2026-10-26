@@ -47,7 +47,10 @@ pub trait Provider {
 /// The admin routes the public part may use: the provisioning token (D8). It can create
 /// accounts and set quotas, and cannot disable or delete.
 pub trait ProvisioningApi {
-    async fn invite(&self, username: &str) -> Result<AdminInviteResponse>;
+    /// An invite whose account is created with `quota_bytes`: a quota cannot be set on a
+    /// user who does not exist yet.
+    async fn invite(&self, username: &str, quota_bytes: Option<u64>)
+    -> Result<AdminInviteResponse>;
     async fn users(&self) -> Result<Vec<AdminUser>>;
     /// `Ok(false)`: no such user yet, as with an invite not yet used to sign up.
     async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool>;
