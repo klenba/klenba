@@ -9,7 +9,7 @@ use klenba_protocol::{AdminInviteResponse, AdminUser};
 
 use crate::record::{DeletionEntry, NameRequest, Pickup, ReturnCode, Subscription};
 use crate::traits::{
-    Checkout, Codes, DeletionApi, Error, Invited, Mailer, NameRequests, Pickups, Provider,
+    Checkout, Codes, DeletionApi, Error, Invited, Mailer, NameRequests, Notice, Pickups, Provider,
     ProviderSub, ProvisioningApi, Result, Store,
 };
 
@@ -396,7 +396,50 @@ impl Store for MemStore {
     }
 
     async fn put(&self, record: &Subscription) -> Result<()> {
-        self.insert(record.clone());
+        let mut record = record.clone();
+        let mut records = self.records.borrow_mut();
+        if let Some(kept) = records.get(&record.subscription_id) {
+            record.lapse_warned_at = kept.lapse_warned_at;
+            record.final_warned_at = kept.final_warned_at;
+        }
+        records.insert(record.subscription_id.clone(), record);
+        Ok(())
+    }
+
+    async fn claim_notice(&self, id: &str, notice: Notice, at: i64) -> Result<bool> {
+        let mut records = self.records.borrow_mut();
+        let Some(record) = records.get_mut(id) else {
+            return Ok(false);
+        };
+        let slot = match notice {
+            Notice::LapseBegan => &mut record.lapse_warned_at,
+            Notice::FinalWarning => &mut record.final_warned_at,
+        };
+        if slot.is_some() {
+            return Ok(false);
+        }
+        *slot = Some(at);
+        Ok(true)
+    }
+
+    async fn release_notice(&self, id: &str, notice: Notice, at: i64) -> Result<()> {
+        if let Some(record) = self.records.borrow_mut().get_mut(id) {
+            let slot = match notice {
+                Notice::LapseBegan => &mut record.lapse_warned_at,
+                Notice::FinalWarning => &mut record.final_warned_at,
+            };
+            if *slot == Some(at) {
+                *slot = None;
+            }
+        }
+        Ok(())
+    }
+
+    async fn clear_notices(&self, id: &str) -> Result<()> {
+        if let Some(record) = self.records.borrow_mut().get_mut(id) {
+            record.lapse_warned_at = None;
+            record.final_warned_at = None;
+        }
         Ok(())
     }
 
@@ -483,13 +526,81 @@ pub mod store_contract {
         )?;
 
         a.lapsed_at = Some(1_800_000_000);
-        a.lapse_warned_at = Some(1_800_000_100);
-        a.final_warned_at = Some(1_805_000_000);
         a.last_usage_bytes = 123_456_789_012;
         a.plan = Plan::Tb1;
         store.put(&a).await.map_err(fail)?;
         check(
             "a record put again",
+            store.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+
+        // A notice is claimed once, by one caller, and a put cannot undo the claim.
+        let lapse = Notice::LapseBegan;
+        check(
+            "the first claim",
+            store
+                .claim_notice("sub_a", lapse, 1_800_000_100)
+                .await
+                .map_err(fail)?,
+            true,
+        )?;
+        check(
+            "a second claim",
+            store
+                .claim_notice("sub_a", lapse, 1_800_000_200)
+                .await
+                .map_err(fail)?,
+            false,
+        )?;
+        check(
+            "a claim of an unknown record",
+            store
+                .claim_notice("sub_none", lapse, 1)
+                .await
+                .map_err(fail)?,
+            false,
+        )?;
+        store.put(&a).await.map_err(fail)?;
+        a.lapse_warned_at = Some(1_800_000_100);
+        check(
+            "a put after a claim",
+            store.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+        // Another claim's release does not take this one back; this one's does.
+        store
+            .release_notice("sub_a", lapse, 7)
+            .await
+            .map_err(fail)?;
+        check(
+            "a release of another time",
+            store.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+        store
+            .release_notice("sub_a", lapse, 1_800_000_100)
+            .await
+            .map_err(fail)?;
+        a.lapse_warned_at = None;
+        check(
+            "a release",
+            store.get("sub_a").await.map_err(fail)?,
+            Some(a.clone()),
+        )?;
+        for notice in [lapse, Notice::FinalWarning] {
+            check(
+                "a claim after a release",
+                store
+                    .claim_notice("sub_a", notice, 1_805_000_000)
+                    .await
+                    .map_err(fail)?,
+                true,
+            )?;
+        }
+        store.clear_notices("sub_a").await.map_err(fail)?;
+        check(
+            "the notices cleared",
             store.get("sub_a").await.map_err(fail)?,
             Some(a.clone()),
         )?;

@@ -4,7 +4,7 @@ use worker::{D1Database, Env};
 
 use crate::plan::{Period, Plan};
 use crate::record::{DeletionEntry, Subscription};
-use crate::traits::{Error, Result, Store};
+use crate::traits::{Error, Notice, Result, Store};
 
 /// The records in a D1 database (`migrations/`).
 pub struct D1Store {
@@ -68,6 +68,14 @@ impl Row {
 
 const COLUMNS: &str = "subscription_id, username, email, plan, period, lapsed_at, \
                        lapse_warned_at, final_warned_at, last_usage_bytes, deleted_at";
+
+/// The column that holds when a notice was sent.
+fn column(notice: Notice) -> &'static str {
+    match notice {
+        Notice::LapseBegan => "lapse_warned_at",
+        Notice::FinalWarning => "final_warned_at",
+    }
+}
 
 impl Store for D1Store {
     async fn live_by_username(&self, username: &str) -> Result<Option<Subscription>> {
@@ -146,6 +154,7 @@ impl Store for D1Store {
 
     async fn put(&self, record: &Subscription) -> Result<()> {
         let usage = i64::try_from(record.last_usage_bytes).unwrap_or(i64::MAX);
+        // The notice times are not in the update: only the claims below change them.
         self.db
             .prepare(
                 "INSERT INTO subscriptions (subscription_id, username, email, plan, period, \
@@ -153,8 +162,7 @@ impl Store for D1Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
                  ON CONFLICT (subscription_id) DO UPDATE SET username = excluded.username, \
                  email = excluded.email, plan = excluded.plan, period = excluded.period, \
-                 lapsed_at = excluded.lapsed_at, lapse_warned_at = excluded.lapse_warned_at, \
-                 final_warned_at = excluded.final_warned_at, \
+                 lapsed_at = excluded.lapsed_at, \
                  last_usage_bytes = excluded.last_usage_bytes, deleted_at = excluded.deleted_at",
             )
             .bind(&[
@@ -169,6 +177,58 @@ impl Store for D1Store {
                 number(usage),
                 optional(record.deleted_at),
             ])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn claim_notice(&self, subscription_id: &str, notice: Notice, at: i64) -> Result<bool> {
+        let column = column(notice);
+        // The update takes only a row whose notice is not yet noted, and `changes` says
+        // whether this call is the one that noted it.
+        let result = self
+            .db
+            .prepare(format!(
+                "UPDATE subscriptions SET {column} = ?2 \
+                 WHERE subscription_id = ?1 AND {column} IS NULL"
+            ))
+            .bind(&[JsValue::from_str(subscription_id), number(at)])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        let changes = result
+            .meta()
+            .map_err(failed)?
+            .and_then(|meta| meta.changes)
+            .ok_or_else(|| Error("the records did not say whether a notice was claimed".into()))?;
+        Ok(changes > 0)
+    }
+
+    async fn release_notice(&self, subscription_id: &str, notice: Notice, at: i64) -> Result<()> {
+        let column = column(notice);
+        self.db
+            .prepare(format!(
+                "UPDATE subscriptions SET {column} = NULL \
+                 WHERE subscription_id = ?1 AND {column} = ?2"
+            ))
+            .bind(&[JsValue::from_str(subscription_id), number(at)])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn clear_notices(&self, subscription_id: &str) -> Result<()> {
+        self.db
+            .prepare(
+                "UPDATE subscriptions SET lapse_warned_at = NULL, final_warned_at = NULL \
+                 WHERE subscription_id = ?1",
+            )
+            .bind(&[JsValue::from_str(subscription_id)])
             .map_err(failed)?
             .run()
             .await

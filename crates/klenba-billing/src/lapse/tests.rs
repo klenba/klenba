@@ -323,3 +323,85 @@ fn the_deletion_date_and_the_last_warning_are_60_and_53_days_after_the_lapse() {
     assert_eq!(deletion_date(NOW), NOW + 60 * DAY);
     assert_eq!(final_warning_due(NOW), NOW + 53 * DAY);
 }
+
+/// A provider that, as the first event asks it about the subscription, lets a second event
+/// run to its end: the first then goes on with the record it read before the second began,
+/// as two events handled at the same moment do.
+struct AnotherEventFirst<'a> {
+    world: &'a World,
+    answered: std::cell::Cell<bool>,
+}
+
+impl Provider for AnotherEventFirst<'_> {
+    async fn subscription(&self, id: &str) -> Result<ProviderSub> {
+        if !self.answered.replace(true) {
+            self.world.lapse().reconcile(id, NOW).await?;
+        }
+        self.world.provider.subscription(id).await
+    }
+
+    async fn checkout(&self, id: &str) -> Result<crate::traits::Checkout> {
+        self.world.provider.checkout(id).await
+    }
+}
+
+#[tokio::test]
+async fn two_events_handled_at_once_send_the_lapse_notice_once() {
+    let w = World::new();
+    w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
+    let provider = AnotherEventFirst {
+        world: &w,
+        answered: std::cell::Cell::new(false),
+    };
+    let first = Lapse {
+        provider: &provider,
+        api: &w.api,
+        mailer: &w.mailer,
+        store: &w.store,
+    };
+    first.reconcile(ID, NOW).await.unwrap();
+
+    assert_eq!(
+        *w.mailer.sent.borrow(),
+        [format!("lapse ana@example.com {}", NOW + 60 * DAY)],
+        "one notice, not one per event"
+    );
+    assert_eq!(w.store.record(ID).lapse_warned_at, Some(NOW));
+}
+
+#[tokio::test]
+async fn a_notice_that_could_not_be_sent_is_sent_by_the_next_event() {
+    let w = World::new();
+    w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
+    *w.mailer.down.borrow_mut() = true;
+    assert!(w.lapse().reconcile(ID, NOW).await.is_err());
+    assert_eq!(
+        w.store.record(ID).lapse_warned_at,
+        None,
+        "the claim is given back"
+    );
+
+    *w.mailer.down.borrow_mut() = false;
+    w.lapse().reconcile(ID, NOW + 1).await.unwrap();
+    w.lapse().reconcile(ID, NOW + 2).await.unwrap();
+    assert_eq!(w.mailer.sent.borrow().len(), 1);
+}
+
+#[tokio::test]
+async fn a_payment_after_a_lapse_lets_the_next_lapse_be_noticed_again() {
+    let w = World::new();
+    w.provider(Plan::Gb500, Status::Cancelled { effective_at: NOW });
+    w.lapse().reconcile(ID, NOW).await.unwrap();
+    w.provider(Plan::Gb500, Status::Active);
+    w.lapse().reconcile(ID, NOW + DAY).await.unwrap();
+    assert_eq!(w.store.record(ID).lapse_warned_at, None);
+
+    w.provider(
+        Plan::Gb500,
+        Status::Cancelled {
+            effective_at: NOW + 2 * DAY,
+        },
+    );
+    w.lapse().reconcile(ID, NOW + 2 * DAY).await.unwrap();
+    assert_eq!(w.mailer.sent.borrow().len(), 2);
+}

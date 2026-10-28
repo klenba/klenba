@@ -136,6 +136,15 @@ pub trait Codes {
     async fn forget(&self, requests_before: i64, codes_before: i64) -> Result<()>;
 }
 
+/// The emails that must reach a customer once, however many events or passes see the lapse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    /// The lapse began.
+    LapseBegan,
+    /// The last warning before the deletion.
+    FinalWarning,
+}
+
 /// The records.
 pub trait Store {
     /// The subscription that holds `username` and has not been deleted, if any.
@@ -153,7 +162,19 @@ pub trait Store {
     async fn claim(&self, record: &Subscription) -> Result<bool>;
     /// Drops a record that never became an account, so that its username is free.
     async fn release(&self, subscription_id: &str) -> Result<()>;
+    /// Keeps `record`. The notice times (`lapse_warned_at`, `final_warned_at`) of a record
+    /// that exists are left as they are, whatever `record` holds: they change only through
+    /// [`Store::claim_notice`], [`Store::release_notice`] and [`Store::clear_notices`], so
+    /// that a record read earlier and put later cannot undo a claim made in between.
     async fn put(&self, record: &Subscription) -> Result<()>;
+    /// Notes that `notice` is being sent at `at`, only if it has not been: `true` if this
+    /// call noted it. In one step, so that two events handled at once send it once.
+    async fn claim_notice(&self, subscription_id: &str, notice: Notice, at: i64) -> Result<bool>;
+    /// Takes back a claim made at `at`, after the email could not be sent, so that the next
+    /// event or pass tries again.
+    async fn release_notice(&self, subscription_id: &str, notice: Notice, at: i64) -> Result<()>;
+    /// Forgets both notices, when a payment ends a lapse and a later one starts afresh.
+    async fn clear_notices(&self, subscription_id: &str) -> Result<()>;
     /// Every record, deleted ones too.
     async fn all(&self) -> Result<Vec<Subscription>>;
     /// Appends to the deletion log, which is never rewritten.

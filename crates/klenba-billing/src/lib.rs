@@ -33,7 +33,7 @@ pub mod testing;
 pub use plan::{Period, Plan};
 pub use record::{DeletionEntry, NameRequest, Pickup, ReturnCode, Subscription};
 pub use traits::{
-    Checkout, Codes, DeletionApi, Error, Invited, Mailer, Pickups, Provider, ProviderSub,
+    Checkout, Codes, DeletionApi, Error, Invited, Mailer, Notice, Pickups, Provider, ProviderSub,
     ProvisioningApi, Result, Status, Store,
 };
 
