@@ -212,7 +212,7 @@ async fn checkout_status(mut req: Request, env: &Env) -> Result<Response> {
     let services = match events::Services::from_env(env) {
         Ok(services) => services,
         Err(e) => {
-            console_error!("answering a returning customer failed: {e}");
+            console_error!("checking a payment's status failed: {e}");
             return status(500, "error");
         }
     };
@@ -230,7 +230,7 @@ async fn checkout_status(mut req: Request, env: &Env) -> Result<Response> {
         Ok(Landing::Expired) => status(200, "expired"),
         Ok(Landing::NameTaken) => status(200, "name_taken"),
         Err(e) => {
-            console_error!("answering a returning customer failed: {e}");
+            console_error!("checking a payment's status failed: {e}");
             status(500, "error")
         }
     }
