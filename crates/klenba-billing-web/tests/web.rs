@@ -277,7 +277,11 @@ async fn a_name_taken_after_payment_keeps_the_payment_and_lets_the_customer_choo
         1,
         "one link however often the event came"
     );
+    // The log is shared by every test: the link after this customer's own mail.
     let token: String = log
+        .split("to taken1@example.com | Choose another klenba username")
+        .nth(1)
+        .unwrap()
         .split("choose-name#")
         .nth(1)
         .unwrap()
@@ -384,4 +388,133 @@ async fn no_credential_reaches_the_log() {
     for secret in ["paddle-test-key", "test-provisioning-token", SECRET] {
         assert!(!log.contains(secret), "{secret} reached the log");
     }
+}
+
+async fn ask(path: &str, body: serde_json::Value) -> reqwest::Response {
+    client()
+        .post(format!("{}{path}", worker().await.url))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn answer(path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    let response = ask(path, body).await;
+    let code = response.status().as_u16();
+    (code, response.json().await.unwrap())
+}
+
+async fn username_is(name: &str) -> String {
+    let (code, body) = answer("/v1/username", serde_json::json!({ "username": name })).await;
+    assert_eq!(code, 200, "{name}: {body}");
+    body["status"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_username_is_checked_against_the_records_and_the_server() {
+    assert_eq!(username_is("fresh9").await, "free");
+    assert_eq!(username_is("Not A Name").await, "invalid");
+    assert_eq!(username_is("inuse").await, "taken", "a user the server has");
+
+    // A customer who has paid holds the name, though the server has no such user yet.
+    assert_eq!(
+        deliver(&event("transaction.completed", Some("sub_payer1"))).await,
+        200
+    );
+    assert_eq!(username_is("payer1").await, "taken");
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_username_check_answers_the_site_only() {
+    let w = worker().await;
+    let response = ask("/v1/username", serde_json::json!({ "username": "fresh8" })).await;
+    assert_eq!(
+        response.headers()["access-control-allow-origin"],
+        "https://klenba.app"
+    );
+    assert_eq!(response.headers()["cache-control"], "no-store");
+
+    let preflight = client()
+        .request(reqwest::Method::OPTIONS, format!("{}/v1/username", w.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), 204);
+    let get = client()
+        .get(format!("{}/v1/username", w.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), 405);
+    let (code, _) = answer("/v1/username", serde_json::json!({ "nope": 1 })).await;
+    assert_eq!(code, 400);
+}
+
+async fn landing_of(transaction: &str) -> (u16, serde_json::Value) {
+    answer(
+        "/v1/checkout/status",
+        serde_json::json!({ "transaction_id": transaction }),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_page_after_paying_waits_for_the_events_then_shows_the_code_once() {
+    // Paddle has made no subscription yet, and has no such transaction.
+    let (code, body) = landing_of("txn_pending1").await;
+    assert_eq!((code, body["status"].as_str()), (200, Some("pending")));
+    assert_eq!(landing_of("txn_missing").await.0, 500);
+
+    // The subscription exists and the events have not been handled.
+    let (_, body) = landing_of("txn_landed1").await;
+    assert_eq!(body["status"], "pending");
+
+    assert_eq!(
+        deliver(&event("transaction.completed", Some("sub_landed1"))).await,
+        200
+    );
+    let (code, body) = landing_of("txn_landed1").await;
+    assert_eq!(code, 200);
+    assert_eq!(body["status"], "code");
+    assert_eq!(body["code"].as_str().unwrap().len(), 32);
+    assert_eq!(body["expires_at"], 1_900_000_000u64);
+
+    for _ in 0..2 {
+        let (_, again) = landing_of("txn_landed1").await;
+        assert_eq!(again["status"], "already_shown");
+        assert!(again.get("code").is_none());
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_page_after_paying_says_when_the_name_was_taken() {
+    assert_eq!(
+        deliver(&event("transaction.completed", Some("sub_taken3"))).await,
+        200
+    );
+    let (code, body) = landing_of("txn_taken3").await;
+    assert_eq!((code, body["status"].as_str()), (200, Some("name_taken")));
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_status_takes_only_a_transaction_id_and_keeps_it_out_of_the_log() {
+    for bad in ["", "sub_landed1", "txn_../x", "txn_A", "txn_a b"] {
+        assert_eq!(landing_of(bad).await.0, 400, "{bad:?}");
+    }
+    let w = worker().await;
+    let response = ask(
+        "/v1/checkout/status",
+        serde_json::json!({ "transaction_id": "txn_logcheck1" }),
+    )
+    .await;
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    // The Worker's console reaches the log a moment after the answer.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!w.log().contains("txn_logcheck1"));
 }

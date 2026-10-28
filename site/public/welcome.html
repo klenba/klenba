@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Welcome: klenba</title>
+<meta name="description" content="Your klenba invite code.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="/">klenba</a>
+<nav aria-label="Main">
+<a href="/pricing">Pricing</a>
+<a href="/install">Install</a>
+<a href="/privacy">Privacy</a>
+<a href="/contact">Contact</a>
+</nav>
+</header>
+<main>
+<h1>Thank you</h1>
+<p id="waiting" class="lede" aria-live="polite">Setting up your account. This takes a few seconds.</p>
+
+<section id="code-box" hidden>
+<p class="lede">Your account is ready. This is your invite code:</p>
+<code class="code" id="code"></code>
+<p class="note"><strong>This page shows the code once.</strong> Copy it now. We have also emailed it to the address you paid with. It works once, until <span id="expires"></span>.</p>
+<h2>Sign up</h2>
+<ol>
+<li>Install klenba: see <a href="/install">how to install</a>.</li>
+<li>Run this, and enter the code when it asks:
+<pre><code>klenba signup https://api.klenba.app</code></pre></li>
+<li>klenba asks for a password, then shows you <strong>24 recovery words</strong>. Write them down on paper and keep them somewhere safe. They are the only way back into your account if you forget your password, and nobody at klenba can recover your account for you.</li>
+</ol>
+</section>
+
+<section id="shown" hidden>
+<p class="lede">The code was already shown.</p>
+<p>We emailed it to the address you paid with. If it does not arrive, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
+</section>
+
+<section id="taken" hidden>
+<p class="lede">Your payment went through, but the username you chose was taken a moment before.</p>
+<p>You do not need to pay again. We emailed you a link to choose another username. If it does not arrive, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
+</section>
+
+<section id="expired" hidden>
+<p class="lede">Your invite ended before it was used.</p>
+<p>Write to <a href="mailto:support@klenba.app">support@klenba.app</a> and we will make a new one.</p>
+</section>
+
+<section id="trouble" hidden>
+<p class="lede" id="trouble-text">This is taking longer than it should.</p>
+<p>Your payment is safe. We will email the invite code to the address you paid with. If it does not arrive, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
+</section>
+</main>
+<footer>
+<nav aria-label="Legal">
+<a href="/terms">Terms of service</a>
+<a href="/privacy">Privacy policy</a>
+<a href="/refunds">Refund policy</a>
+<a href="/contact">Contact</a>
+</nav>
+<p>klenba is operated by Yuri Tománek, Australia.</p>
+</footer>
+<script>
+var BILLING = "https://pay.klenba.app";
+var TRIES = 45;
+var transaction = location.hash.slice(1);
+
+function show(id) {
+  document.getElementById("waiting").hidden = true;
+  document.getElementById(id).hidden = false;
+}
+
+function trouble(text) {
+  if (text) document.getElementById("trouble-text").textContent = text;
+  show("trouble");
+}
+
+function ask(left) {
+  fetch(BILLING + "/v1/checkout/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transaction_id: transaction })
+  }).then(function (response) {
+    if (!response.ok) throw new Error("status " + response.status);
+    return response.json();
+  }).then(function (body) {
+    if (body.status === "code") {
+      document.getElementById("code").textContent = body.code;
+      document.getElementById("expires").textContent =
+        new Date(body.expires_at * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+      show("code-box");
+    } else if (body.status === "already_shown") {
+      show("shown");
+    } else if (body.status === "name_taken") {
+      show("taken");
+    } else if (body.status === "expired") {
+      show("expired");
+    } else if (left > 0) {
+      setTimeout(function () { ask(left - 1); }, 2000);
+    } else {
+      trouble();
+    }
+  }).catch(function () {
+    if (left > 0) setTimeout(function () { ask(left - 1); }, 4000);
+    else trouble();
+  });
+}
+
+if (/^txn_[a-z0-9]+$/.test(transaction)) {
+  ask(TRIES);
+} else {
+  trouble("This page needs the link you were sent to after paying.");
+}
+</script>
+</body>
+</html>

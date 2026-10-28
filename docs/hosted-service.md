@@ -66,7 +66,7 @@ choose another (`POST /v1/choose-name`, which answers the site's origin only). A
 answered 500, so Paddle sends the event again; the rules are safe to run twice. To set it up
 (the sandbox first):
 
-1. Apply the migrations that are new, `0003` and `0004` among them, from
+1. Apply the migrations that are new, `0003` to `0005` among them, from
    `crates/klenba-billing-web`: `npx wrangler d1 migrations apply klenba-billing --remote`.
 2. In Paddle add a destination for `https://pay.klenba.app/paddle/webhook` with the
    subscription and transaction events, copy its secret key, and set it with
@@ -80,6 +80,13 @@ answered 500, so Paddle sends the event again; the rules are safe to run twice. 
 5. Deploy.
 
 Never paste a key anywhere else.
+
+*The checkout pages.* `site/public/checkout.html` and `welcome.html` are served by `site`
+with the other pages (`npx wrangler@4.145.0 deploy` in `site`), at `klenba.app/checkout`.
+They are not linked and carry `noindex`, so a sandbox checkout is not on the public site's
+menus. They hold the sandbox's client-side token and prices; a test checks the prices
+against `klenba-billing-web`'s `PADDLE_PRICES`. Going live changes the token, the
+environment and the prices in the page together with the Worker's settings.
 
 *Still to come, with the Paddle sandbox:* the products
 and the checkout pages.

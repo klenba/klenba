@@ -15,8 +15,10 @@ const [crate, port, storage] = process.argv.slice(2);
  
 // A stand-in for the two servers the Worker calls, started before Miniflare so that its
 // address can be a binding: Paddle's API (a subscription `sub_<name>` is the 500 GB monthly
-// plan, active, for the username `<name>`, and `sub_gone` is cancelled) and the klenba
-// admin API (a username that starts with `taken` has an account already). It checks the
+// plan, active, for the username `<name>`, and `sub_gone` is cancelled; a transaction
+// `txn_<name>` started `sub_<name>`, `txn_pending…` has started none yet and `txn_missing`
+// is unknown) and the klenba admin API (a username that starts with `taken` has an account
+// already, and `inuse` is a user). It checks the
 // bearer tokens, records what it was asked, and shows it at `/__world`.
 const PRICE_500_MONTHLY = "pri_01m5w3z6893zexx1fd60fg11ay";
 const PADDLE_KEY = "paddle-test-key";
@@ -40,7 +42,10 @@ const server = createServer(async (req, res) => {
   if (pathname === "/__world") return reply(res, 200, world);
 
   const bearer = req.headers.authorization;
-  const isPaddle = pathname.startsWith("/subscriptions/") || pathname.startsWith("/customers/");
+  const isPaddle =
+    pathname.startsWith("/subscriptions/") ||
+    pathname.startsWith("/customers/") ||
+    pathname.startsWith("/transactions/");
   if (bearer !== `Bearer ${isPaddle ? PADDLE_KEY : PROVISIONING_TOKEN}`) {
     return reply(res, 401, { error: "malformed", message: "no" });
   }
@@ -62,6 +67,12 @@ const server = createServer(async (req, res) => {
       },
     });
   }
+  if ((m = pathname.match(/^\/transactions\/txn_([a-z0-9]+)$/))) {
+    const name = m[1];
+    if (name === "missing") return reply(res, 404, { error: { code: "not_found" } });
+    const subscription_id = name.startsWith("pending") ? null : `sub_${name}`;
+    return reply(res, 200, { data: { id: `txn_${name}`, subscription_id } });
+  }
   if ((m = pathname.match(/^\/customers\/ctm_([a-z0-9]+)$/))) {
     return reply(res, 200, { data: { id: `ctm_${m[1]}`, email: `${m[1]}@example.com` } });
   }
@@ -82,7 +93,8 @@ const server = createServer(async (req, res) => {
   }
   if (pathname === "/v1/admin/users" && req.method === "GET") {
     world.users_calls += 1;
-    return reply(res, 200, { users: [] });
+    const inuse = { username: "inuse", disabled: false, usage_bytes: 0, quota_bytes: null, devices: 1 };
+    return reply(res, 200, { users: [inuse] });
   }
   if ((m = pathname.match(/^\/v1\/admin\/users\/([a-z0-9._-]+)\/quota$/)) && req.method === "PUT") {
     world.quota_calls.push({ username: m[1], quota: (await body(req)).quota_bytes });

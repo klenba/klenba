@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::http::{Http, Response};
 use crate::plan::{Period, Plan};
-use crate::traits::{Checkout, Error, Provider, ProviderSub, Result, Status};
+use crate::traits::{Checkout, Error, Provider, ProviderSub, Result, Status, Transactions};
 
 /// Which price is which plan, in the form the Worker's `PADDLE_PRICES` setting has:
 /// `{"pri_…": "gb500:monthly", …}`. Sandbox and live have different IDs, so this is
@@ -70,6 +70,12 @@ pub fn parse_event(body: &[u8]) -> Result<Event> {
         kind: envelope.event_type,
         subscription_id,
     })
+}
+
+/// Whether `id` has the form of a Paddle transaction ID, for a caller to refuse what is not
+/// before it asks Paddle anything.
+pub fn is_transaction_id(id: &str) -> bool {
+    is_paddle_id(id, "txn_")
 }
 
 /// An ID Paddle made: its prefix, then lowercase letters and digits. Checked before it is
@@ -143,6 +149,18 @@ impl<H: Http> Provider for PaddleClient<H> {
             username: custom("username"),
             return_token: custom("return_token"),
         })
+    }
+}
+
+impl<H: Http> Transactions for PaddleClient<H> {
+    async fn subscription_of(&self, transaction_id: &str) -> Result<Option<String>> {
+        if !is_paddle_id(transaction_id, "txn_") {
+            return Err(Error("not a Paddle transaction ID".into()));
+        }
+        let transaction = self.get(&format!("/transactions/{transaction_id}")).await?;
+        Ok(text(&transaction, "subscription_id")
+            .filter(|id| is_paddle_id(id, "sub_"))
+            .map(str::to_owned))
     }
 }
 

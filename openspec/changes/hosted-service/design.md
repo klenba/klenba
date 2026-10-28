@@ -109,6 +109,14 @@ shows the terms (D6, lost key), and opens Paddle's hosted checkout with the user
 custom data. The post-checkout page asks the billing Worker for the code by the checkout's
 ID and shows it once.
 
+The username check asks the records first (every customer who has paid holds a name) and then
+the server's users, and it is a courtesy: a name taken in the minutes after is the case D15
+handles. It tells anyone whether a name is in use, which the checkout needs; it is not rate
+limited at launch. The transaction's ID reaches the post-checkout page in the address's
+fragment and the Worker in a request body, so no server's address log has it, and the answers
+are `no-store`. Both pages are unlinked and `noindex` until launch, and carry the sandbox
+token and prices, which change with the Worker's settings when the service goes live.
+
 ## Risks / Trade-offs
 
 - **The billing service holds credentials.** The provisioning token in the public Worker can create accounts and set quotas, so a leak gives away free storage (bounded by the quotas it sets, and visible in usage) but deletes nothing. The deletion token sits in a Worker with no public route, so reaching it takes a flaw in Cloudflare's cron path or the owner's deploy, not a request. The admin token is in neither.

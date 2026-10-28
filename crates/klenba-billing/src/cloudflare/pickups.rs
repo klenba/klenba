@@ -81,6 +81,28 @@ impl Pickups for D1Pickups {
         Ok(())
     }
 
+    async fn claim_shown(&self, subscription_id: &str, at: i64) -> Result<bool> {
+        // Only a pickup whose code has not been shown, and `changes` says whether this
+        // call is the one that noted it. `put` does not name the column, so it keeps it.
+        let result = self
+            .db
+            .prepare(
+                "UPDATE invite_pickups SET shown_at = ?2 \
+                 WHERE subscription_id = ?1 AND shown_at IS NULL",
+            )
+            .bind(&[JsValue::from_str(subscription_id), number(at)])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        let changes = result
+            .meta()
+            .map_err(failed)?
+            .and_then(|meta| meta.changes)
+            .ok_or_else(|| Error("the pickups did not say whether a claim was kept".into()))?;
+        Ok(changes > 0)
+    }
+
     async fn forget_before(&self, before: i64) -> Result<()> {
         self.db
             .prepare("DELETE FROM invite_pickups WHERE expires_at < ?1")

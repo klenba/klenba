@@ -13,6 +13,7 @@
 // The Workers run on one thread, so the futures need not be `Send`.
 #![allow(async_fn_in_trait)]
 
+pub mod checkout;
 #[cfg(feature = "cloudflare")]
 pub mod cloudflare;
 pub mod deletion;
@@ -34,7 +35,7 @@ pub use plan::{Period, Plan};
 pub use record::{DeletionEntry, NameRequest, Pickup, ReturnCode, Subscription};
 pub use traits::{
     Checkout, Codes, DeletionApi, Error, Invited, Mailer, Notice, Pickups, Provider, ProviderSub,
-    ProvisioningApi, Result, Status, Store,
+    ProvisioningApi, Result, Status, Store, Transactions,
 };
 
 /// Seconds in a day.

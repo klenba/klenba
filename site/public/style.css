@@ -73,3 +73,17 @@ footer { border-top: 1px solid var(--line); padding-top: 1.25rem; padding-bottom
 footer nav { margin-bottom: 0.75rem; }
 .updated { color: var(--muted); font-size: 0.93rem; }
 @media (max-width: 30rem) { h1 { font-size: 1.7rem; } }
+form fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 0.75rem 1rem 0.5rem; margin: 0 0 1rem; background: var(--surface); }
+form legend { padding: 0 0.4rem; color: var(--muted); font-size: 0.93rem; }
+form label.choice { display: block; margin: 0 0 0.4rem; cursor: pointer; }
+form label.field { display: block; font-weight: 600; margin: 1.25rem 0 0.35rem; }
+form input[type="text"] { width: 100%; max-width: 22rem; font: inherit; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); }
+form input:focus-visible, button.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.button { border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+button.button:disabled { opacity: 0.5; cursor: not-allowed; }
+.status { min-height: 1.65rem; margin: 0.4rem 0 0; color: var(--muted); }
+.status.bad { color: #b3261e; }
+.status.good { color: var(--accent); }
+:root[data-theme="dark"] .status.bad { color: #f2a29b; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .status.bad { color: #f2a29b; } }
+.code { display: block; font-size: 1.15rem; padding: 1rem; word-break: break-all; user-select: all; }

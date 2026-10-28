@@ -3,9 +3,10 @@
 //! accounts away but cannot delete one (D8).
 //!
 //! It answers a health request, checks the signature of Paddle's events and acts on them
-//! (a first payment makes an invite, a changed state changes the quota), and takes a
-//! customer's choice of another name when theirs was taken after they paid. The pages and
-//! the daily lapse pass are tasks 7 and 5.2; the rules they run are in `klenba-billing`.
+//! (a first payment makes an invite, a changed state changes the quota), and answers the
+//! pages at klenba.app: whether a username is free, what the page after paying shows (the
+//! invite code, once), and a customer's choice of another name when theirs was taken after
+//! they paid. The daily lapse pass is task 5.2; the rules are in `klenba-billing`.
 
 #![cfg_attr(
     not(test),
@@ -15,6 +16,8 @@
 mod events;
 mod mailer;
 
+use klenba_billing::checkout::{Availability, Landing, availability};
+use klenba_billing::paddle::is_transaction_id;
 use klenba_billing::payments::Chosen;
 use klenba_billing::signature;
 use serde::Deserialize;
@@ -33,6 +36,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         "/health" => Response::from_json(&serde_json::json!({ "status": "ok", "version": COMMIT })),
         "/paddle/webhook" => webhook(req, &env).await,
         "/v1/choose-name" => choose_name(req, &env).await,
+        "/v1/username" => username(req, &env).await,
+        "/v1/checkout/status" => checkout_status(req, &env).await,
         #[cfg(feature = "test-routes")]
         "/__test/store" => test_routes::store_contract(&env).await,
         #[cfg(feature = "test-routes")]
@@ -61,7 +66,7 @@ async fn webhook(mut req: Request, env: &Env) -> Result<Response> {
     };
     let header = req.headers().get("Paddle-Signature")?;
     let body = req.bytes().await?;
-    let now = i64::try_from(Date::now().as_millis() / 1_000).unwrap_or(i64::MAX);
+    let now = now();
     match signature::verify(&secret.to_string(), header.as_deref(), &body, now) {
         Ok(()) => match events::handle(env, &body, now).await {
             Ok(()) => Response::ok("ok"),
@@ -78,8 +83,7 @@ async fn webhook(mut req: Request, env: &Env) -> Result<Response> {
     }
 }
 
-/// The page that lets a customer choose another name lives at klenba.app and calls this
-/// Worker from there, so this is the one origin it answers.
+/// The pages that call this Worker live at klenba.app, so this is the one origin it answers.
 const PAGE_ORIGIN: &str = "https://klenba.app";
 
 /// What a request to choose another name carries.
@@ -89,26 +93,53 @@ struct ChooseRequest {
     username: String,
 }
 
+#[derive(Deserialize)]
+struct UsernameRequest {
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct StatusRequest {
+    transaction_id: String,
+}
+
 fn with_cors(mut response: Response) -> Result<Response> {
     let headers = response.headers_mut();
     headers.set("Access-Control-Allow-Origin", PAGE_ORIGIN)?;
     headers.set("Access-Control-Allow-Methods", "POST, OPTIONS")?;
     headers.set("Access-Control-Allow-Headers", "Content-Type")?;
     headers.set("Vary", "Origin")?;
+    // Some answers carry a code that is shown once: nothing keeps a copy.
+    headers.set("Cache-Control", "no-store")?;
     Ok(response)
 }
 
+fn reply(code: u16, body: &serde_json::Value) -> Result<Response> {
+    with_cors(Response::from_json(body)?.with_status(code))
+}
+
 fn status(code: u16, status: &str) -> Result<Response> {
-    with_cors(Response::from_json(&serde_json::json!({ "status": status }))?.with_status(code))
+    reply(code, &serde_json::json!({ "status": status }))
+}
+
+/// The answer to what is not a POST: a preflight for the pages' origin, or a refusal.
+fn not_a_post(req: &Request) -> Result<Option<Response>> {
+    match req.method() {
+        Method::Options => Ok(Some(with_cors(Response::empty()?.with_status(204))?)),
+        Method::Post => Ok(None),
+        _ => Ok(Some(Response::error("method not allowed", 405)?)),
+    }
+}
+
+fn now() -> i64 {
+    i64::try_from(Date::now().as_millis() / 1_000).unwrap_or(i64::MAX)
 }
 
 /// A customer whose name was taken after they paid chooses another, with the token in
 /// their email (D15). The answers say what happened and nothing else.
 async fn choose_name(mut req: Request, env: &Env) -> Result<Response> {
-    match req.method() {
-        Method::Options => return with_cors(Response::empty()?.with_status(204)),
-        Method::Post => {}
-        _ => return Response::error("method not allowed", 405),
+    if let Some(answer) = not_a_post(&req)? {
+        return Ok(answer);
     }
     let Ok(body) = req.json::<ChooseRequest>().await else {
         return status(400, "invalid");
@@ -120,10 +151,9 @@ async fn choose_name(mut req: Request, env: &Env) -> Result<Response> {
             return status(500, "error");
         }
     };
-    let now = i64::try_from(Date::now().as_millis() / 1_000).unwrap_or(i64::MAX);
     match services
         .payment()
-        .choose(&body.token, &body.username, now)
+        .choose(&body.token, &body.username, now())
         .await
     {
         Ok(Chosen::Provisioned) => status(200, "provisioned"),
@@ -134,6 +164,73 @@ async fn choose_name(mut req: Request, env: &Env) -> Result<Response> {
         Ok(Chosen::NotPaid) => status(409, "not_paid"),
         Err(e) => {
             console_error!("choosing a name failed: {e}");
+            status(500, "error")
+        }
+    }
+}
+
+/// The checkout page asks whether a name can be chosen, before the customer pays (D12). The
+/// answer is a courtesy: a name taken in the minutes after is handled when the payment lands.
+async fn username(mut req: Request, env: &Env) -> Result<Response> {
+    if let Some(answer) = not_a_post(&req)? {
+        return Ok(answer);
+    }
+    let Ok(body) = req.json::<UsernameRequest>().await else {
+        return status(400, "invalid");
+    };
+    let services = match events::Services::from_env(env) {
+        Ok(services) => services,
+        Err(e) => {
+            console_error!("checking a name failed: {e}");
+            return status(500, "error");
+        }
+    };
+    match availability(&services.store, &services.api, &body.username).await {
+        Ok(Availability::Free) => status(200, "free"),
+        Ok(Availability::Taken) => status(200, "taken"),
+        Ok(Availability::Invalid) => status(200, "invalid"),
+        Err(e) => {
+            console_error!("checking a name failed: {e}");
+            status(500, "error")
+        }
+    }
+}
+
+/// The page a customer returns to after paying asks what to show (D12): the invite code, once,
+/// or that the payment is still being handled, or that the name was taken. The transaction's
+/// ID travels in the body and never in an address, so no log or history keeps it.
+async fn checkout_status(mut req: Request, env: &Env) -> Result<Response> {
+    if let Some(answer) = not_a_post(&req)? {
+        return Ok(answer);
+    }
+    let Ok(body) = req.json::<StatusRequest>().await else {
+        return status(400, "invalid");
+    };
+    if !is_transaction_id(&body.transaction_id) {
+        return status(400, "invalid");
+    }
+    let services = match events::Services::from_env(env) {
+        Ok(services) => services,
+        Err(e) => {
+            console_error!("answering a returning customer failed: {e}");
+            return status(500, "error");
+        }
+    };
+    match services
+        .returning()
+        .landing(&body.transaction_id, now())
+        .await
+    {
+        Ok(Landing::Pending) => status(200, "pending"),
+        Ok(Landing::Code { code, expires_at }) => reply(
+            200,
+            &serde_json::json!({ "status": "code", "code": code, "expires_at": expires_at }),
+        ),
+        Ok(Landing::AlreadyShown) => status(200, "already_shown"),
+        Ok(Landing::Expired) => status(200, "expired"),
+        Ok(Landing::NameTaken) => status(200, "name_taken"),
+        Err(e) => {
+            console_error!("answering a returning customer failed: {e}");
             status(500, "error")
         }
     }

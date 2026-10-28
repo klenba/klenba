@@ -377,3 +377,35 @@ fn what_is_not_an_event_is_an_error() {
         assert!(parse_event(bad).is_err());
     }
 }
+
+#[tokio::test]
+async fn a_transaction_names_the_subscription_it_started_once_there_is_one() {
+    let paddle = client(vec![
+        (
+            200,
+            json!({ "data": { "id": "txn_01abc", "subscription_id": null } }),
+        ),
+        (
+            200,
+            json!({ "data": { "id": "txn_01abc", "subscription_id": "sub_01abc" } }),
+        ),
+    ]);
+    assert_eq!(paddle.subscription_of("txn_01abc").await.unwrap(), None);
+    assert_eq!(
+        paddle.subscription_of("txn_01abc").await.unwrap(),
+        Some("sub_01abc".to_owned())
+    );
+    assert_eq!(
+        paddle.http.sent.borrow()[0],
+        ("GET".to_owned(), "/transactions/txn_01abc".to_owned(), None)
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_id_that_is_not_paddles_is_never_put_in_a_path() {
+    let paddle = client(vec![]);
+    for id in ["", "txn_", "txn_../x", "sub_01abc", "txn_AB", "txn_a/b?c"] {
+        assert!(paddle.subscription_of(id).await.is_err(), "{id:?}");
+    }
+    assert!(paddle.http.sent.borrow().is_empty());
+}

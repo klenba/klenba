@@ -10,7 +10,7 @@ use klenba_protocol::{AdminInviteResponse, AdminUser};
 use crate::record::{DeletionEntry, NameRequest, Pickup, ReturnCode, Subscription};
 use crate::traits::{
     Checkout, Codes, DeletionApi, Error, Invited, Mailer, NameRequests, Notice, Pickups, Provider,
-    ProviderSub, ProvisioningApi, Result, Store,
+    ProviderSub, ProvisioningApi, Result, Store, Transactions,
 };
 
 #[derive(Default)]
@@ -66,6 +66,8 @@ pub struct FakeApi {
     pub invite_expires: RefCell<i64>,
     /// Making an invite fails while this is set.
     pub invite_down: RefCell<bool>,
+    /// Listing the users fails while this is set.
+    pub users_down: RefCell<bool>,
 }
 
 impl FakeApi {
@@ -112,6 +114,9 @@ impl ProvisioningApi for FakeApi {
     }
 
     async fn users(&self) -> Result<Vec<AdminUser>> {
+        if *self.users_down.borrow() {
+            return Err(Error("the users cannot be listed".into()));
+        }
         Ok(self.users.borrow().clone())
     }
 
@@ -326,6 +331,8 @@ impl NameRequests for MemNames {
 #[derive(Default)]
 pub struct MemPickups {
     pub pickups: RefCell<BTreeMap<String, Pickup>>,
+    /// When each code was shown: a pickup put again keeps it.
+    pub shown: RefCell<BTreeMap<String, i64>>,
     /// Keeping a pickup fails while this is set.
     pub down: RefCell<bool>,
 }
@@ -345,13 +352,49 @@ impl Pickups for MemPickups {
         Ok(())
     }
 
+    async fn claim_shown(&self, subscription_id: &str, at: i64) -> Result<bool> {
+        if !self.pickups.borrow().contains_key(subscription_id) {
+            return Ok(false);
+        }
+        let mut shown = self.shown.borrow_mut();
+        if shown.contains_key(subscription_id) {
+            return Ok(false);
+        }
+        shown.insert(subscription_id.to_owned(), at);
+        Ok(true)
+    }
+
     async fn forget_before(&self, before: i64) -> Result<()> {
-        self.pickups
+        let mut pickups = self.pickups.borrow_mut();
+        pickups.retain(|_, p| p.expires_at >= before);
+        self.shown
             .borrow_mut()
-            .retain(|_, p| p.expires_at >= before);
+            .retain(|id, _| pickups.contains_key(id));
         Ok(())
     }
 }
+
+/// What the provider says of transactions: the subscription each started, if it has.
+#[derive(Default)]
+pub struct FakeTransactions {
+    pub started: RefCell<BTreeMap<String, Option<String>>>,
+    /// Calls fail while this is set.
+    pub down: RefCell<bool>,
+}
+
+impl Transactions for FakeTransactions {
+    async fn subscription_of(&self, transaction_id: &str) -> Result<Option<String>> {
+        if *self.down.borrow() {
+            return Err(Error("the provider is down".into()));
+        }
+        self.started
+            .borrow()
+            .get(transaction_id)
+            .cloned()
+            .ok_or_else(|| Error(format!("the provider knows no {transaction_id}")))
+    }
+}
+
 #[derive(Default)]
 pub struct MemStore {
     pub records: RefCell<BTreeMap<String, Subscription>>,
@@ -936,6 +979,28 @@ pub mod pickups_contract {
         )?;
 
         pickups.put(&pickup("sub_b", 1_000)).await.map_err(fail)?;
+        // The code is shown once, and a pickup put again does not show it again.
+        check(
+            "a claim of an unknown pickup",
+            pickups.claim_shown("sub_none", 1).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "the first claim to show",
+            pickups.claim_shown("sub_a", 1_400).await.map_err(fail)?,
+            true,
+        )?;
+        check(
+            "a second claim to show",
+            pickups.claim_shown("sub_a", 1_450).await.map_err(fail)?,
+            false,
+        )?;
+        pickups.put(&a).await.map_err(fail)?;
+        check(
+            "a claim after a put",
+            pickups.claim_shown("sub_a", 1_460).await.map_err(fail)?,
+            false,
+        )?;
         pickups.forget_before(1_500).await.map_err(fail)?;
         check(
             "an ended invite forgotten",

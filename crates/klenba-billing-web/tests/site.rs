@@ -1,0 +1,99 @@
+//! The site's checkout pages and the Worker's settings agree: the prices the page opens are
+//! the prices the Worker reads, and the terms are on the page above the button that pays.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+fn page(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../site/public")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn price_ids(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("pri_") {
+        let id: String = rest[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        rest = &rest[at + id.len()..];
+        found.insert(id);
+    }
+    found
+}
+
+#[test]
+fn the_checkout_opens_exactly_the_prices_the_worker_reads() {
+    let wrangler =
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("wrangler.toml"))
+            .unwrap();
+    let line = wrangler
+        .lines()
+        .find(|l| l.starts_with("PADDLE_PRICES"))
+        .expect("PADDLE_PRICES is set");
+    let worker = price_ids(line);
+    assert_eq!(worker.len(), 6);
+    assert_eq!(price_ids(&page("checkout.html")), worker);
+}
+
+#[test]
+fn the_terms_are_on_the_checkout_above_the_button_that_pays() {
+    let html = page("checkout.html");
+    let button = html.find("id=\"pay\"").expect("a pay button");
+    for words in [
+        "Lost keys cannot be recovered",
+        "read-only",
+        "After 60 days without a successful payment",
+        "Deleted data leaves our backups within 14 days",
+        "merchant of record",
+    ] {
+        let at = html
+            .find(words)
+            .unwrap_or_else(|| panic!("the page lacks {words:?}"));
+        assert!(at < button, "{words:?} comes after the button");
+    }
+}
+
+#[test]
+fn the_checkout_says_what_the_pricing_page_says_about_losing_files() {
+    let pricing = page("pricing.html");
+    let checkout = page("checkout.html");
+    for sentence in [
+        "Your files are encrypted so that we cannot read them. If you lose your password and your 24-word recovery key, your files are gone for good.",
+        "After 60 days without a successful payment, your account and all of its data are deleted. Deletion cannot be undone. If you pay again before then, your plan returns.",
+        "It is removed from live storage at once.",
+    ] {
+        assert!(pricing.contains(sentence), "pricing: {sentence}");
+        assert!(checkout.contains(sentence), "checkout: {sentence}");
+    }
+}
+
+#[test]
+fn the_page_after_paying_gives_the_signup_command_and_the_recovery_words_warning() {
+    let html = page("welcome.html");
+    assert!(html.contains("klenba signup https://api.klenba.app"));
+    assert!(html.contains("24 recovery words"));
+    assert!(html.contains("shows the code once"));
+}
+
+#[test]
+fn neither_page_is_for_search_engines_yet() {
+    for name in ["checkout.html", "welcome.html"] {
+        assert!(
+            page(name).contains(r#"<meta name="robots" content="noindex">"#),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_transaction_id_is_kept_in_the_fragment_and_sent_in_a_body() {
+    let checkout = page("checkout.html");
+    let welcome = page("welcome.html");
+    assert!(checkout.contains(r#"location.href = "/welcome#" +"#));
+    assert!(welcome.contains("location.hash"));
+    assert!(!welcome.contains("?txn") && !welcome.contains("search"));
+}

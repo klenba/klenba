@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Subscribe: klenba</title>
+<meta name="description" content="Choose a klenba plan and a username, then pay through Paddle.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="/">klenba</a>
+<nav aria-label="Main">
+<a href="/pricing">Pricing</a>
+<a href="/install">Install</a>
+<a href="/privacy">Privacy</a>
+<a href="/contact">Contact</a>
+</nav>
+</header>
+<main>
+<h1>Subscribe</h1>
+<p class="lede">Choose a plan and a username. You pay through Paddle, and your invite code appears on the next page.</p>
+
+<form id="form" novalidate>
+<fieldset>
+<legend>Plan</legend>
+<label class="choice"><input type="radio" name="plan" value="gb100"> 100 GB</label>
+<label class="choice"><input type="radio" name="plan" value="gb500" checked> 500 GB</label>
+<label class="choice"><input type="radio" name="plan" value="tb1"> 1 TB</label>
+</fieldset>
+
+<fieldset>
+<legend>Billing</legend>
+<label class="choice"><input type="radio" name="period" value="monthly" checked> Monthly</label>
+<label class="choice"><input type="radio" name="period" value="yearly"> Yearly: two months free</label>
+</fieldset>
+<p id="total" aria-live="polite"></p>
+
+<label class="field" for="username">Username</label>
+<input type="text" id="username" name="username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" aria-describedby="username-status">
+<p id="username-status" class="status" aria-live="polite"></p>
+
+<h2>Before you pay</h2>
+<ul>
+<li><strong>Lost keys cannot be recovered.</strong> Your files are encrypted so that we cannot read them. If you lose your password and your 24-word recovery key, your files are gone for good.</li>
+<li><strong>If you stop paying, your files stay yours for a while.</strong> When a subscription ends, or a payment fails and the payment provider stops retrying, your account becomes read-only: you can still download everything, and you cannot upload. We email you, with the date your data will be deleted. After 60 days without a successful payment, your account and all of its data are deleted. Deletion cannot be undone. If you pay again before then, your plan returns.</li>
+<li><strong>Deleted data leaves our backups within 14 days.</strong> It is removed from live storage at once.</li>
+</ul>
+<p>Payments are handled by Paddle, who sells the subscription to you as the merchant of record. See the <a href="/terms">terms</a>, the <a href="/privacy">privacy policy</a> and the <a href="/refunds">refund policy</a>.</p>
+
+<label class="choice"><input type="checkbox" id="agree"> I have read the above, and I accept the <a href="/terms">terms</a>.</label>
+<p><button type="submit" class="button" id="pay" disabled>Continue to payment</button></p>
+<p id="problem" class="status bad" role="alert"></p>
+</form>
+</main>
+<footer>
+<nav aria-label="Legal">
+<a href="/terms">Terms of service</a>
+<a href="/privacy">Privacy policy</a>
+<a href="/refunds">Refund policy</a>
+<a href="/contact">Contact</a>
+</nav>
+<p>klenba is operated by Yuri Tománek, Australia.</p>
+</footer>
+<script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>
+<script>
+// Sandbox: a test token and test prices, so no real money moves. Going live changes these
+// with the billing Worker's settings (docs/hosted-service.md).
+var PADDLE_TOKEN = "test_cd23d0e713a8c164f94a00a9002";
+var PADDLE_ENVIRONMENT = "sandbox";
+var BILLING = "https://pay.klenba.app";
+var PRICES = {
+  gb100: { monthly: "pri_01m5w3yexvr0s19w35xjxab0y9", yearly: "pri_01m5w40d30z1ckpssxkkvfrkwt" },
+  gb500: { monthly: "pri_01m5w3z6893zexx1fd60fg11ay", yearly: "pri_01m5w40wjyce2hze0aaw0f6fwd" },
+  tb1: { monthly: "pri_01m5w3zkntpc8xc0xdx3zbkhsp", yearly: "pri_01m5w41dgn47jcah0r4db147yb" }
+};
+var COST = { gb100: [6, 60], gb500: [15, 150], tb1: [27, 270] };
+
+var form = document.getElementById("form");
+var nameInput = document.getElementById("username");
+var nameStatus = document.getElementById("username-status");
+var agree = document.getElementById("agree");
+var pay = document.getElementById("pay");
+var problem = document.getElementById("problem");
+var total = document.getElementById("total");
+var nameFree = false;
+var asked = 0;
+var timer = null;
+
+function chosen(group) {
+  return form.elements[group].value;
+}
+
+function showTotal() {
+  var cost = COST[chosen("plan")];
+  total.textContent = chosen("period") === "yearly" ? "$" + cost[1] + " a year" : "$" + cost[0] + " a month";
+}
+
+function refresh() {
+  pay.disabled = !(nameFree && agree.checked && window.Paddle);
+}
+
+function say(text, kind) {
+  nameStatus.textContent = text;
+  nameStatus.className = "status" + (kind ? " " + kind : "");
+}
+
+// Asks the billing Worker whether a name can be chosen: "free", "taken" or "invalid".
+function check(name) {
+  return fetch(BILLING + "/v1/username", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: name })
+  }).then(function (response) {
+    if (!response.ok) throw new Error("check failed");
+    return response.json();
+  }).then(function (body) { return body.status; });
+}
+
+function checkSoon() {
+  nameFree = false;
+  refresh();
+  clearTimeout(timer);
+  var name = nameInput.value.trim();
+  if (!name) { say(""); return; }
+  say("Checking…");
+  var mine = ++asked;
+  timer = setTimeout(function () {
+    check(name).then(function (status) {
+      if (mine !== asked) return;
+      nameFree = status === "free";
+      if (status === "free") say("This username is available.", "good");
+      else if (status === "taken") say("This username is taken. Choose another.", "bad");
+      else say("Use lowercase letters, digits, dots, dashes and underscores.", "bad");
+      refresh();
+    }).catch(function () {
+      if (mine !== asked) return;
+      say("Could not check the username. Try again in a moment.", "bad");
+    });
+  }, 400);
+}
+
+nameInput.addEventListener("input", checkSoon);
+agree.addEventListener("change", refresh);
+form.addEventListener("change", showTotal);
+
+form.addEventListener("submit", function (event) {
+  event.preventDefault();
+  problem.textContent = "";
+  var name = nameInput.value.trim();
+  pay.disabled = true;
+  // Once more, now: the name may have been taken since it was checked.
+  check(name).then(function (status) {
+    if (status !== "free") {
+      nameFree = false;
+      say("This username was just taken. Choose another.", "bad");
+      refresh();
+      return;
+    }
+    Paddle.Checkout.open({
+      items: [{ priceId: PRICES[chosen("plan")][chosen("period")], quantity: 1 }],
+      customData: { username: name }
+    });
+    pay.disabled = false;
+  }).catch(function () {
+    problem.textContent = "Something went wrong. Try again in a moment, or write to support@klenba.app.";
+    pay.disabled = false;
+  });
+});
+
+window.addEventListener("load", function () {
+  if (!window.Paddle) {
+    problem.textContent = "The payment form could not load. Reload the page, or write to support@klenba.app.";
+    return;
+  }
+  Paddle.Environment.set(PADDLE_ENVIRONMENT);
+  Paddle.Initialize({
+    token: PADDLE_TOKEN,
+    eventCallback: function (event) {
+      // The transaction's ID goes in the address's fragment, which no server or log sees.
+      if (event.name === "checkout.completed" && event.data && event.data.transaction_id) {
+        location.href = "/welcome#" + event.data.transaction_id;
+      }
+    }
+  });
+  refresh();
+});
+
+showTotal();
+</script>
+</body>
+</html>

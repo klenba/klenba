@@ -57,6 +57,14 @@ pub trait Provider {
     async fn checkout(&self, subscription_id: &str) -> Result<Checkout>;
 }
 
+/// What the payment provider says of a transaction, which is all the page a customer
+/// returns to has to go by.
+pub trait Transactions {
+    /// The subscription the transaction started, or `None` while the provider has not made
+    /// it yet: the customer can be back before the provider's events are.
+    async fn subscription_of(&self, transaction_id: &str) -> Result<Option<String>>;
+}
+
 /// What asking for an invite came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invited {
@@ -114,6 +122,10 @@ pub trait Pickups {
     async fn get(&self, subscription_id: &str) -> Result<Option<Pickup>>;
     /// Keeps `pickup`, replacing the subscription's other.
     async fn put(&self, pickup: &Pickup) -> Result<()>;
+    /// Notes that the code is being shown on the page the customer returns to, only if it
+    /// has not been: `true` if this call noted it. In one step, so that a page opened twice
+    /// shows it once. A pickup that is put again keeps what was noted.
+    async fn claim_shown(&self, subscription_id: &str, at: i64) -> Result<bool>;
     /// Drops the pickups whose invite ended before `before`.
     async fn forget_before(&self, before: i64) -> Result<()>;
 }

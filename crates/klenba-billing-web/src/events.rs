@@ -2,6 +2,7 @@
 //! settings and secrets, and the rules run on the event's subscription. The state is always
 //! asked of Paddle (D3), so an event is only a reason to look.
 
+use klenba_billing::checkout::Return;
 use klenba_billing::cloudflare::{D1Names, D1Pickups, D1Store, FetchHttp};
 use klenba_billing::http::AdminClient;
 use klenba_billing::lapse::Lapse;
@@ -82,6 +83,15 @@ impl Services {
             names: &self.names,
             mailer: &self.mailer,
             random: &self.random,
+        }
+    }
+
+    /// The page a customer returns to after paying.
+    pub fn returning(&self) -> Return<'_, PaddleClient<FetchHttp>, D1Pickups, D1Names> {
+        Return {
+            transactions: &self.paddle,
+            pickups: &self.pickups,
+            names: &self.names,
         }
     }
 
