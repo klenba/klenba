@@ -638,3 +638,147 @@ async fn an_event_that_arrives_while_another_makes_the_invite_leaves_the_name_al
         1
     );
 }
+
+/// The mailer, as the first event waits on it: a second event for the same payment runs to
+/// its end before the mail goes, as the events of one purchase do when they arrive together.
+struct AnotherEventWhileMailing<'a> {
+    world: &'a World,
+    answered: std::cell::Cell<bool>,
+    second: std::cell::RefCell<Option<Result<Outcome>>>,
+}
+
+impl AnotherEventWhileMailing<'_> {
+    async fn meanwhile(&self) {
+        if !self.answered.replace(true) {
+            *self.second.borrow_mut() = Some(self.world.payment().handle(ID, NOW).await);
+        }
+    }
+}
+
+impl Mailer for AnotherEventWhileMailing<'_> {
+    async fn lapse_began(&self, to: &Subscription, deletes_on: i64) -> Result<()> {
+        self.world.mailer.lapse_began(to, deletes_on).await
+    }
+
+    async fn final_warning(&self, to: &Subscription, deletes_on: i64) -> Result<()> {
+        self.world.mailer.final_warning(to, deletes_on).await
+    }
+
+    async fn return_code(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()> {
+        self.world.mailer.return_code(to, code, expires_at).await
+    }
+
+    async fn invite(&self, to: &Subscription, code: &str, expires_at: i64) -> Result<()> {
+        self.meanwhile().await;
+        self.world.mailer.invite(to, code, expires_at).await
+    }
+
+    async fn name_taken(&self, to: &str, token: &str) -> Result<()> {
+        self.meanwhile().await;
+        self.world.mailer.name_taken(to, token).await
+    }
+}
+
+fn payment_through<'a>(
+    w: &'a World,
+    mailer: &'a AnotherEventWhileMailing<'a>,
+) -> FirstPayment<
+    'a,
+    FakeProvider,
+    FakeApi,
+    MemStore,
+    MemPickups,
+    MemNames,
+    AnotherEventWhileMailing<'a>,
+    FakeRandom,
+> {
+    FirstPayment {
+        provider: &w.provider,
+        api: &w.api,
+        store: &w.store,
+        pickups: &w.pickups,
+        names: &w.names,
+        mailer,
+        random: &w.random,
+    }
+}
+
+fn while_mailing(w: &World) -> AnotherEventWhileMailing<'_> {
+    AnotherEventWhileMailing {
+        world: w,
+        answered: std::cell::Cell::new(false),
+        second: std::cell::RefCell::new(None),
+    }
+}
+
+#[tokio::test]
+async fn events_that_arrive_while_the_invite_is_mailed_do_not_mail_it_again() {
+    let w = World::new();
+    let mailer = while_mailing(&w);
+    assert_eq!(
+        payment_through(&w, &mailer).handle(ID, NOW).await.unwrap(),
+        Outcome::Provisioned
+    );
+    // The second could not tell the mail was on its way, and said so, so that it is sent
+    // again; it did not send the mail itself.
+    assert!(mailer.second.borrow().as_ref().unwrap().is_err());
+    assert_eq!(w.mails().len(), 1, "one mail, not one per event");
+
+    assert_eq!(
+        w.payment().handle(ID, NOW + 30).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.mails().len(), 1);
+}
+
+#[tokio::test]
+async fn events_that_arrive_while_the_name_link_is_mailed_do_not_mail_it_again() {
+    let w = World::new();
+    w.api.add_user("ana", 0, None);
+    let mailer = while_mailing(&w);
+    assert_eq!(
+        payment_through(&w, &mailer).handle(ID, NOW).await.unwrap(),
+        Outcome::NameTaken
+    );
+    assert!(mailer.second.borrow().as_ref().unwrap().is_err());
+    assert_eq!(w.mails().len(), 1, "one link, not one per event");
+
+    assert_eq!(
+        w.payment().handle(ID, NOW + 30).await.unwrap(),
+        Outcome::NameTaken
+    );
+    assert_eq!(w.mails().len(), 1);
+}
+
+#[tokio::test]
+async fn an_invite_mail_whose_sender_was_cut_off_is_sent_again_after_a_wait_not_before() {
+    let w = World::new();
+    w.payment().handle(ID, NOW).await.unwrap();
+    assert_eq!(w.mails().len(), 1);
+    // As if the Worker was cut off after the mail went and before it was noted as sent.
+    w.pickups
+        .pickups
+        .borrow_mut()
+        .get_mut(ID)
+        .unwrap()
+        .mailed_at = None;
+    w.pickups.mailing.borrow_mut().insert(ID.to_owned(), NOW);
+
+    assert!(w.payment().handle(ID, NOW + 60).await.is_err());
+    assert_eq!(
+        w.mails().len(),
+        1,
+        "the other delivery may still be sending"
+    );
+
+    assert_eq!(
+        w.payment().handle(ID, NOW + 6 * 60).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.mails().len(), 2, "it did not go, as far as anyone knows");
+    assert_eq!(
+        w.payment().handle(ID, NOW + 7 * 60).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.mails().len(), 2);
+}

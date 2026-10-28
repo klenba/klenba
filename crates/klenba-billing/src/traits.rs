@@ -115,6 +115,18 @@ pub trait NameRequests {
     /// step, so that the same event handled twice at once makes one request and one token.
     async fn claim(&self, request: &NameRequest) -> Result<bool>;
     async fn mark_mailed(&self, subscription_id: &str, at: i64) -> Result<()>;
+    /// Notes that the link is being mailed at `at`, unless another delivery is: `true` if
+    /// this call noted it. A note made before `stale_before` belongs to a delivery that died
+    /// (or was cut off before it recorded the mail as sent), and is taken over. In one step,
+    /// so that the events of one purchase, which arrive together, send one mail.
+    async fn claim_mailing(
+        &self,
+        subscription_id: &str,
+        at: i64,
+        stale_before: i64,
+    ) -> Result<bool>;
+    /// Gives the claim back, after the mail could not be sent, so that the next event tries.
+    async fn release_mailing(&self, subscription_id: &str) -> Result<()>;
 }
 
 /// The invites made for first payments, kept until mailed and shown.
@@ -126,6 +138,19 @@ pub trait Pickups {
     /// has not been: `true` if this call noted it. In one step, so that a page opened twice
     /// shows it once. A pickup that is put again keeps what was noted.
     async fn claim_shown(&self, subscription_id: &str, at: i64) -> Result<bool>;
+    /// Notes that the invite is being mailed at `at`, unless another delivery is: `true` if
+    /// this call noted it. A note made before `stale_before` belongs to a delivery that died
+    /// (or was cut off before it recorded the mail as sent), and is taken over. In one step,
+    /// so that the events of one purchase, which arrive together, send one mail.
+    /// Only a pickup not yet mailed can be claimed.
+    async fn claim_mailing(
+        &self,
+        subscription_id: &str,
+        at: i64,
+        stale_before: i64,
+    ) -> Result<bool>;
+    /// Gives the claim back, after the mail could not be sent, so that the next event tries.
+    async fn release_mailing(&self, subscription_id: &str) -> Result<()>;
     /// Drops the pickups whose invite ended before `before`.
     async fn forget_before(&self, before: i64) -> Result<()>;
 }

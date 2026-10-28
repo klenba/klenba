@@ -103,6 +103,49 @@ impl Pickups for D1Pickups {
         Ok(changes > 0)
     }
 
+    async fn claim_mailing(
+        &self,
+        subscription_id: &str,
+        at: i64,
+        stale_before: i64,
+    ) -> Result<bool> {
+        // As with an invite: the update takes the row only if the invite is not yet
+        // mailed and no one is mailing it, and `changes` says whether this call is the one.
+        let result = self
+            .db
+            .prepare(
+                "UPDATE invite_pickups SET mailing_at = ?2 \
+                 WHERE subscription_id = ?1 AND mailed_at IS NULL \
+                 AND (mailing_at IS NULL OR mailing_at < ?3)",
+            )
+            .bind(&[
+                JsValue::from_str(subscription_id),
+                number(at),
+                number(stale_before),
+            ])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        let changes = result
+            .meta()
+            .map_err(failed)?
+            .and_then(|meta| meta.changes)
+            .ok_or_else(|| Error("the records did not say whether a mailing was claimed".into()))?;
+        Ok(changes > 0)
+    }
+
+    async fn release_mailing(&self, subscription_id: &str) -> Result<()> {
+        self.db
+            .prepare("UPDATE invite_pickups SET mailing_at = NULL WHERE subscription_id = ?1")
+            .bind(&[JsValue::from_str(subscription_id)])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
     async fn forget_before(&self, before: i64) -> Result<()> {
         self.db
             .prepare("DELETE FROM invite_pickups WHERE expires_at < ?1")

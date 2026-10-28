@@ -69,8 +69,9 @@ pub struct FirstPayment<'a, P, A, S, K, N, M, R> {
     pub random: &'a R,
 }
 
-/// How long a delivery that is making an invite is waited for before another takes over.
-const INVITE_CLAIM_SECS: i64 = 5 * 60;
+/// How long a delivery that is making an invite or sending a mail is waited for before another
+/// takes over.
+const CLAIM_SECS: i64 = 5 * 60;
 
 /// How far the steps got.
 enum Step {
@@ -189,11 +190,7 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
                 // Only one delivery asks the server for the invite. Another that finds the
                 // server refusing the name could not tell the invite just made for this
                 // payment from a stranger's account, and would give the name away.
-                if !self
-                    .store
-                    .claim_invite(id, now, now - INVITE_CLAIM_SECS)
-                    .await?
-                {
+                if !self.store.claim_invite(id, now, now - CLAIM_SECS).await? {
                     return Err(Error(
                         "another delivery of this payment is making the invite".into(),
                     ));
@@ -215,9 +212,23 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
         };
 
         if pickup.mailed_at.is_none() {
-            self.mailer
+            // The events of one purchase arrive together, and each would send the mail.
+            if !self
+                .pickups
+                .claim_mailing(id, now, now - CLAIM_SECS)
+                .await?
+            {
+                return self.mailed_by_another(id).await.map(|()| Step::Done);
+            }
+            if let Err(e) = self
+                .mailer
                 .invite(record, &pickup.code, pickup.expires_at)
-                .await?;
+                .await
+            {
+                // If this fails too, the claim goes stale and a later delivery takes it.
+                let _ = self.pickups.release_mailing(id).await;
+                return Err(e);
+            }
             self.pickups
                 .put(&Pickup {
                     mailed_at: Some(now),
@@ -268,15 +279,34 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
     }
 
     async fn send_link(&self, request: &NameRequest, now: i64) -> Result<()> {
+        let id = &request.subscription_id;
         if request.mailed_at.is_none() {
-            self.mailer
-                .name_taken(&request.email, &request.token)
-                .await?;
-            self.names
-                .mark_mailed(&request.subscription_id, now)
-                .await?;
+            if !self.names.claim_mailing(id, now, now - CLAIM_SECS).await? {
+                let sent = self
+                    .names
+                    .get(id)
+                    .await?
+                    .is_some_and(|r| r.mailed_at.is_some());
+                return if sent { Ok(()) } else { Err(busy()) };
+            }
+            if let Err(e) = self.mailer.name_taken(&request.email, &request.token).await {
+                let _ = self.names.release_mailing(id).await;
+                return Err(e);
+            }
+            self.names.mark_mailed(id, now).await?;
         }
         Ok(())
+    }
+
+    /// The claim to mail the invite was not won: fine if the mail has gone, and otherwise an
+    /// error, so that the provider sends the event again once the other delivery is done.
+    async fn mailed_by_another(&self, id: &str) -> Result<()> {
+        let sent = self
+            .pickups
+            .get(id)
+            .await?
+            .is_some_and(|p| p.mailed_at.is_some());
+        if sent { Ok(()) } else { Err(busy()) }
     }
 }
 
@@ -292,3 +322,7 @@ fn paid(state: &ProviderSub, now: i64) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+fn busy() -> Error {
+    Error("another delivery of this payment is sending its mail".into())
+}

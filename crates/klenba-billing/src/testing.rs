@@ -295,6 +295,8 @@ impl Codes for MemCodes {
 #[derive(Default)]
 pub struct MemNames {
     pub requests: RefCell<BTreeMap<String, NameRequest>>,
+    /// When each link began to be mailed.
+    pub mailing: RefCell<BTreeMap<String, i64>>,
 }
 
 impl NameRequests for MemNames {
@@ -326,6 +328,25 @@ impl NameRequests for MemNames {
         }
         Ok(())
     }
+
+    async fn claim_mailing(&self, id: &str, at: i64, stale_before: i64) -> Result<bool> {
+        let free = self
+            .requests
+            .borrow()
+            .get(id)
+            .is_some_and(|r| r.mailed_at.is_none());
+        let mut mailing = self.mailing.borrow_mut();
+        if !free || mailing.get(id).is_some_and(|began| *began >= stale_before) {
+            return Ok(false);
+        }
+        mailing.insert(id.to_owned(), at);
+        Ok(true)
+    }
+
+    async fn release_mailing(&self, id: &str) -> Result<()> {
+        self.mailing.borrow_mut().remove(id);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -333,6 +354,8 @@ pub struct MemPickups {
     pub pickups: RefCell<BTreeMap<String, Pickup>>,
     /// When each code was shown: a pickup put again keeps it.
     pub shown: RefCell<BTreeMap<String, i64>>,
+    /// When each code began to be mailed: a pickup put again keeps it.
+    pub mailing: RefCell<BTreeMap<String, i64>>,
     /// Keeping a pickup fails while this is set.
     pub down: RefCell<bool>,
 }
@@ -364,10 +387,32 @@ impl Pickups for MemPickups {
         Ok(true)
     }
 
+    async fn claim_mailing(&self, id: &str, at: i64, stale_before: i64) -> Result<bool> {
+        let free = self
+            .pickups
+            .borrow()
+            .get(id)
+            .is_some_and(|p| p.mailed_at.is_none());
+        let mut mailing = self.mailing.borrow_mut();
+        if !free || mailing.get(id).is_some_and(|began| *began >= stale_before) {
+            return Ok(false);
+        }
+        mailing.insert(id.to_owned(), at);
+        Ok(true)
+    }
+
+    async fn release_mailing(&self, id: &str) -> Result<()> {
+        self.mailing.borrow_mut().remove(id);
+        Ok(())
+    }
+
     async fn forget_before(&self, before: i64) -> Result<()> {
         let mut pickups = self.pickups.borrow_mut();
         pickups.retain(|_, p| p.expires_at >= before);
         self.shown
+            .borrow_mut()
+            .retain(|id, _| pickups.contains_key(id));
+        self.mailing
             .borrow_mut()
             .retain(|id, _| pickups.contains_key(id));
         Ok(())
@@ -1059,6 +1104,47 @@ pub mod pickups_contract {
             pickups.claim_shown("sub_a", 1_460).await.map_err(fail)?,
             false,
         )?;
+        // A mail is claimed by one caller at a time, only while it is not sent: an old claim
+        // is taken over, a given-back one is free, and a mail already sent is not claimed.
+        let claim = |at: i64, stale_before: i64| pickups.claim_mailing("sub_b", at, stale_before);
+        check(
+            "a mailing claim of an unknown record",
+            pickups
+                .claim_mailing("sub_none", 1, 0)
+                .await
+                .map_err(fail)?,
+            false,
+        )?;
+        check(
+            "a mailing claim of a mail sent",
+            pickups
+                .claim_mailing("sub_a", 1_000, 0)
+                .await
+                .map_err(fail)?,
+            false,
+        )?;
+        check(
+            "the first mailing claim",
+            claim(1_000, 0).await.map_err(fail)?,
+            true,
+        )?;
+        check(
+            "a second mailing claim",
+            claim(1_010, 900).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "a stale mailing claim",
+            claim(2_000, 1_500).await.map_err(fail)?,
+            true,
+        )?;
+        pickups.release_mailing("sub_b").await.map_err(fail)?;
+        check(
+            "a mailing claim after a release",
+            claim(2_010, 1_500).await.map_err(fail)?,
+            true,
+        )?;
+        pickups.release_mailing("sub_b").await.map_err(fail)?;
         pickups.forget_before(1_500).await.map_err(fail)?;
         check(
             "an ended invite forgotten",
@@ -1171,6 +1257,41 @@ pub mod names_contract {
             names.get("sub_b").await.map_err(fail)?,
             Some(b),
         )?;
+        // A mail is claimed by one caller at a time, only while it is not sent: an old claim
+        // is taken over, a given-back one is free, and a mail already sent is not claimed.
+        let claim = |at: i64, stale_before: i64| names.claim_mailing("sub_b", at, stale_before);
+        check(
+            "a mailing claim of an unknown record",
+            names.claim_mailing("sub_none", 1, 0).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "a mailing claim of a mail sent",
+            names.claim_mailing("sub_a", 1_000, 0).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "the first mailing claim",
+            claim(1_000, 0).await.map_err(fail)?,
+            true,
+        )?;
+        check(
+            "a second mailing claim",
+            claim(1_010, 900).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "a stale mailing claim",
+            claim(2_000, 1_500).await.map_err(fail)?,
+            true,
+        )?;
+        names.release_mailing("sub_b").await.map_err(fail)?;
+        check(
+            "a mailing claim after a release",
+            claim(2_010, 1_500).await.map_err(fail)?,
+            true,
+        )?;
+        names.release_mailing("sub_b").await.map_err(fail)?;
         names.mark_mailed("sub_none", 1).await.map_err(fail)?;
         Ok(())
     }

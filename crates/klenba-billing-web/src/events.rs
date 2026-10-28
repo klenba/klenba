@@ -10,7 +10,7 @@ use klenba_billing::paddle::{PaddleClient, Prices, parse_event};
 use klenba_billing::payments::FirstPayment;
 use klenba_billing::returning::System;
 use klenba_billing::{Error, Result, Store};
-use worker::{Env, console_log};
+use worker::{Date, Env, console_log};
 
 use crate::mailer::EmailMailer;
 
@@ -119,13 +119,16 @@ pub async fn handle(env: &Env, body: &[u8], now: i64) -> Result<()> {
         );
         return Ok(());
     };
+    let began = Date::now().as_millis();
     let services = Services::from_env(env)?;
     let outcome = services.payment().handle(subscription_id, now).await?;
-    // The IDs and the outcome only: never an address, a name or a code.
+    // The IDs, the outcome and how long it took (Paddle gives an endpoint five seconds):
+    // never an address, a name or a code.
     console_log!(
-        "event {} ({}) on {subscription_id}: {outcome:?}",
+        "event {} ({}) on {subscription_id}: {outcome:?} in {} ms",
         event.id,
-        event.kind
+        event.kind,
+        Date::now().as_millis() - began
     );
     if services.store.get(subscription_id).await?.is_some() {
         services.lapse().reconcile(subscription_id, now).await?;
