@@ -184,6 +184,48 @@ impl Store for D1Store {
         Ok(())
     }
 
+    async fn claim_invite(
+        &self,
+        subscription_id: &str,
+        at: i64,
+        stale_before: i64,
+    ) -> Result<bool> {
+        // As with a notice: the update takes the row only if no one is making the invite,
+        // and `changes` says whether this call is the one that is.
+        let result = self
+            .db
+            .prepare(
+                "UPDATE subscriptions SET inviting_at = ?2 \
+                 WHERE subscription_id = ?1 AND (inviting_at IS NULL OR inviting_at < ?3)",
+            )
+            .bind(&[
+                JsValue::from_str(subscription_id),
+                number(at),
+                number(stale_before),
+            ])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        let changes = result
+            .meta()
+            .map_err(failed)?
+            .and_then(|meta| meta.changes)
+            .ok_or_else(|| Error("the records did not say whether an invite was claimed".into()))?;
+        Ok(changes > 0)
+    }
+
+    async fn release_invite(&self, subscription_id: &str) -> Result<()> {
+        self.db
+            .prepare("UPDATE subscriptions SET inviting_at = NULL WHERE subscription_id = ?1")
+            .bind(&[JsValue::from_str(subscription_id)])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
     async fn claim_notice(&self, subscription_id: &str, notice: Notice, at: i64) -> Result<bool> {
         let column = column(notice);
         // The update takes only a row whose notice is not yet noted, and `changes` says

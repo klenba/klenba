@@ -66,7 +66,7 @@ choose another (`POST /v1/choose-name`, which answers the site's origin only). A
 answered 500, so Paddle sends the event again; the rules are safe to run twice. To set it up
 (the sandbox first):
 
-1. Apply the migrations that are new, `0003` to `0005` among them, from
+1. Apply the migrations that are new, `0003` to `0006` among them, from
    `crates/klenba-billing-web`: `npx wrangler d1 migrations apply klenba-billing --remote`.
 2. In Paddle add a destination for `https://pay.klenba.app/paddle/webhook` with the
    subscription and transaction events, copy its secret key, and set it with

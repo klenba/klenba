@@ -187,6 +187,15 @@ pub trait Store {
     async fn release_notice(&self, subscription_id: &str, notice: Notice, at: i64) -> Result<()>;
     /// Forgets both notices, when a payment ends a lapse and a later one starts afresh.
     async fn clear_notices(&self, subscription_id: &str) -> Result<()>;
+    /// Notes that the subscription's invite is being made at `at`, unless another delivery
+    /// is making it: `true` if this call noted it. A note made before `stale_before` belongs
+    /// to a delivery that died, and is taken over. In one step, so that two events handled at
+    /// once ask the server for one invite, and a refusal from the server means a stranger
+    /// has the name, not that the other event has just made the invite.
+    async fn claim_invite(&self, subscription_id: &str, at: i64, stale_before: i64)
+    -> Result<bool>;
+    /// Gives the claim back, after the invite could not be made, so that the next event tries.
+    async fn release_invite(&self, subscription_id: &str) -> Result<()>;
     /// Every record, deleted ones too.
     async fn all(&self) -> Result<Vec<Subscription>>;
     /// Appends to the deletion log, which is never rewritten.

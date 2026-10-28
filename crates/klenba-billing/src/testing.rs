@@ -398,6 +398,8 @@ impl Transactions for FakeTransactions {
 #[derive(Default)]
 pub struct MemStore {
     pub records: RefCell<BTreeMap<String, Subscription>>,
+    /// When each subscription's invite began to be made.
+    pub inviting: RefCell<BTreeMap<String, i64>>,
     pub log: RefCell<Vec<DeletionEntry>>,
     /// Appending to the log fails while this is set.
     pub log_down: RefCell<bool>,
@@ -435,6 +437,8 @@ impl Store for MemStore {
 
     async fn release(&self, id: &str) -> Result<()> {
         self.records.borrow_mut().remove(id);
+        // The claim is a column of the record, and goes with it.
+        self.inviting.borrow_mut().remove(id);
         Ok(())
     }
 
@@ -483,6 +487,23 @@ impl Store for MemStore {
             record.lapse_warned_at = None;
             record.final_warned_at = None;
         }
+        Ok(())
+    }
+
+    async fn claim_invite(&self, id: &str, at: i64, stale_before: i64) -> Result<bool> {
+        if !self.records.borrow().contains_key(id) {
+            return Ok(false);
+        }
+        let mut inviting = self.inviting.borrow_mut();
+        if inviting.get(id).is_some_and(|began| *began >= stale_before) {
+            return Ok(false);
+        }
+        inviting.insert(id.to_owned(), at);
+        Ok(true)
+    }
+
+    async fn release_invite(&self, id: &str) -> Result<()> {
+        self.inviting.borrow_mut().remove(id);
         Ok(())
     }
 
@@ -577,6 +598,43 @@ pub mod store_contract {
             store.get("sub_a").await.map_err(fail)?,
             Some(a.clone()),
         )?;
+
+        // An invite is claimed by one caller at a time; a claim that is old is taken over, a
+        // given-back one is free, and a put does not touch it.
+        let claim = |at: i64, stale_before: i64| store.claim_invite("sub_a", at, stale_before);
+        check(
+            "the first invite claim",
+            claim(1_000, 0).await.map_err(fail)?,
+            true,
+        )?;
+        check(
+            "a second invite claim",
+            claim(1_010, 900).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "an invite claim of an unknown record",
+            store.claim_invite("sub_none", 1, 0).await.map_err(fail)?,
+            false,
+        )?;
+        store.put(&a).await.map_err(fail)?;
+        check(
+            "an invite claim after a put",
+            claim(1_020, 900).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "a stale invite claim",
+            claim(2_000, 1_500).await.map_err(fail)?,
+            true,
+        )?;
+        store.release_invite("sub_a").await.map_err(fail)?;
+        check(
+            "an invite claim after a release",
+            claim(2_010, 1_500).await.map_err(fail)?,
+            true,
+        )?;
+        store.release_invite("sub_a").await.map_err(fail)?;
 
         // A notice is claimed once, by one caller, and a put cannot undo the claim.
         let lapse = Notice::LapseBegan;

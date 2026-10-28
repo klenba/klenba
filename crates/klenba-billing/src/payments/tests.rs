@@ -554,3 +554,87 @@ async fn two_customers_get_two_invites() {
     );
     assert_eq!(w.mails().len(), 2);
 }
+
+/// The server, as the first event waits on it for an invite: the invite is made, and a
+/// second event for the same payment runs to its end before the first hears the answer, as
+/// two events that arrive in the same second do.
+struct AnotherEventWhileInviting<'a> {
+    world: &'a World,
+    answered: std::cell::Cell<bool>,
+    second: std::cell::RefCell<Option<Result<Outcome>>>,
+}
+
+impl ProvisioningApi for AnotherEventWhileInviting<'_> {
+    async fn invite(&self, username: &str, quota_bytes: Option<u64>) -> Result<Invited> {
+        let made = self.world.api.invite(username, quota_bytes).await?;
+        if !self.answered.replace(true) {
+            *self.second.borrow_mut() = Some(self.world.payment().handle(ID, NOW).await);
+        }
+        Ok(made)
+    }
+
+    async fn users(&self) -> Result<Vec<klenba_protocol::AdminUser>> {
+        self.world.api.users().await
+    }
+
+    async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool> {
+        self.world.api.set_quota(username, quota_bytes).await
+    }
+}
+
+#[tokio::test]
+async fn an_event_that_arrives_while_another_makes_the_invite_leaves_the_name_alone() {
+    let w = World::new();
+    let api = AnotherEventWhileInviting {
+        world: &w,
+        answered: std::cell::Cell::new(false),
+        second: std::cell::RefCell::new(None),
+    };
+    let first = FirstPayment {
+        provider: &w.provider,
+        api: &api,
+        store: &w.store,
+        pickups: &w.pickups,
+        names: &w.names,
+        mailer: &w.mailer,
+        random: &w.random,
+    };
+    assert_eq!(first.handle(ID, NOW).await.unwrap(), Outcome::Provisioned);
+
+    // The second event could not tell the invite was being made, and said so, so that the
+    // provider sends it again; it did not take the invite's own name for a stranger's.
+    assert!(api.second.borrow().as_ref().unwrap().is_err());
+    assert!(w.store.get(ID).await.unwrap().is_some(), "the name is kept");
+    assert!(
+        w.names.get(ID).await.unwrap().is_none(),
+        "no request for another name"
+    );
+    assert_eq!(
+        w.api
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("invite"))
+            .count(),
+        1,
+        "one invite"
+    );
+    assert_eq!(w.mailer.sent.borrow().len(), 1, "one mail, with the code");
+    assert!(w.mailer.sent.borrow()[0].starts_with("invite ana@example.com"));
+
+    // Sent again, it finds the work done.
+    assert_eq!(
+        w.payment().handle(ID, NOW).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.mailer.sent.borrow().len(), 1);
+    assert_eq!(
+        w.api
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c.starts_with("invite"))
+            .count(),
+        1
+    );
+}

@@ -69,6 +69,9 @@ pub struct FirstPayment<'a, P, A, S, K, N, M, R> {
     pub random: &'a R,
 }
 
+/// How long a delivery that is making an invite is waited for before another takes over.
+const INVITE_CLAIM_SECS: i64 = 5 * 60;
+
 /// How far the steps got.
 enum Step {
     Done,
@@ -183,22 +186,29 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
         let pickup = match self.pickups.get(id).await? {
             Some(pickup) => pickup,
             None => {
-                let quota = Some(record.plan.quota_bytes());
-                match self.api.invite(&record.username, quota).await? {
-                    Invited::Created(invite) => {
-                        let pickup = Pickup {
-                            subscription_id: id.clone(),
-                            username: record.username.clone(),
-                            code: invite.code,
-                            expires_at: invite.expires_at,
-                            mailed_at: None,
-                        };
-                        self.pickups.put(&pickup).await?;
-                        pickup
-                    }
-                    Invited::Taken => {
+                // Only one delivery asks the server for the invite. Another that finds the
+                // server refusing the name could not tell the invite just made for this
+                // payment from a stranger's account, and would give the name away.
+                if !self
+                    .store
+                    .claim_invite(id, now, now - INVITE_CLAIM_SECS)
+                    .await?
+                {
+                    return Err(Error(
+                        "another delivery of this payment is making the invite".into(),
+                    ));
+                }
+                match self.make_invite(record).await {
+                    Ok(Some(pickup)) => pickup,
+                    Ok(None) => {
                         self.store.release(id).await?;
                         return Ok(Step::Taken);
+                    }
+                    Err(e) => {
+                        // If this fails too, the claim goes stale and the next delivery
+                        // after that takes it over.
+                        let _ = self.store.release_invite(id).await;
+                        return Err(e);
                     }
                 }
             }
@@ -216,6 +226,26 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
                 .await?;
         }
         Ok(Step::Done)
+    }
+
+    /// Asks the server for the invite and keeps its code; `None` if the name has an account
+    /// or an invite already.
+    async fn make_invite(&self, record: &Subscription) -> Result<Option<Pickup>> {
+        let quota = Some(record.plan.quota_bytes());
+        match self.api.invite(&record.username, quota).await? {
+            Invited::Created(invite) => {
+                let pickup = Pickup {
+                    subscription_id: record.subscription_id.clone(),
+                    username: record.username.clone(),
+                    code: invite.code,
+                    expires_at: invite.expires_at,
+                    mailed_at: None,
+                };
+                self.pickups.put(&pickup).await?;
+                Ok(Some(pickup))
+            }
+            Invited::Taken => Ok(None),
+        }
     }
 
     /// Keeps a request for another name, if the payment has none, and sends its link.
