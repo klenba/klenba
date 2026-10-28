@@ -62,9 +62,9 @@ fn the_checkout_says_what_the_pricing_page_says_about_losing_files() {
     let pricing = page("pricing.html");
     let checkout = page("checkout.html");
     for sentence in [
-        "Your files are encrypted so that we cannot read them. If you lose your password and your 24-word recovery key, your files are gone for good.",
-        "After 60 days without a successful payment, your account and all of its data are deleted. Deletion cannot be undone. If you pay again before then, your plan returns.",
-        "It is removed from live storage at once.",
+        "Your files are encrypted so that we cannot read them. If you lose both your password and your 24-word recovery key, your files are gone for good.",
+        "After 60 days without a successful payment, your account and all of its data are deleted, and this cannot be undone. If you pay again before then, your plan comes back.",
+        "It is removed from live storage straight away.",
     ] {
         assert!(pricing.contains(sentence), "pricing: {sentence}");
         assert!(checkout.contains(sentence), "checkout: {sentence}");

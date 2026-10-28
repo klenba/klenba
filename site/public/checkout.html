@@ -21,7 +21,7 @@
 </header>
 <main>
 <h1>Subscribe</h1>
-<p class="lede">Choose a plan and a username. You pay through Paddle, and your invite code appears on the next page.</p>
+<p class="lede">Pick a plan and a username, then pay through Paddle. Your invite code appears on the next page.</p>
 
 <form id="form" novalidate>
 <fieldset>
@@ -34,23 +34,23 @@
 <fieldset>
 <legend>Billing</legend>
 <label class="choice"><input type="radio" name="period" value="monthly" checked> Monthly</label>
-<label class="choice"><input type="radio" name="period" value="yearly"> Yearly: two months free</label>
+<label class="choice"><input type="radio" name="period" value="yearly"> Yearly (two months free)</label>
 </fieldset>
 <p id="total" aria-live="polite"></p>
 
-<label class="field" for="username">Username</label>
+<label class="field" for="username">Choose a username</label>
 <input type="text" id="username" name="username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" aria-describedby="username-status">
 <p id="username-status" class="status" aria-live="polite"></p>
 
 <h2>Before you pay</h2>
 <ul>
-<li><strong>Lost keys cannot be recovered.</strong> Your files are encrypted so that we cannot read them. If you lose your password and your 24-word recovery key, your files are gone for good.</li>
-<li><strong>If you stop paying, your files stay yours for a while.</strong> When a subscription ends, or a payment fails and the payment provider stops retrying, your account becomes read-only: you can still download everything, and you cannot upload. We email you, with the date your data will be deleted. After 60 days without a successful payment, your account and all of its data are deleted. Deletion cannot be undone. If you pay again before then, your plan returns.</li>
-<li><strong>Deleted data leaves our backups within 14 days.</strong> It is removed from live storage at once.</li>
+<li><strong>Lost keys cannot be recovered.</strong> Your files are encrypted so that we cannot read them. If you lose both your password and your 24-word recovery key, your files are gone for good.</li>
+<li><strong>If you stop paying, you have 60 days to come back.</strong> When your subscription ends, or a payment fails and Paddle stops retrying, your account becomes read-only: you can download everything, but you cannot upload. We email you the date your data will be deleted. After 60 days without a successful payment, your account and all of its data are deleted, and this cannot be undone. If you pay again before then, your plan comes back.</li>
+<li><strong>Deleted data leaves our backups within 14 days.</strong> It is removed from live storage straight away.</li>
 </ul>
-<p>Payments are handled by Paddle, who sells the subscription to you as the merchant of record. See the <a href="/terms">terms</a>, the <a href="/privacy">privacy policy</a> and the <a href="/refunds">refund policy</a>.</p>
+<p>Paddle takes your payment and sells the subscription to you as the merchant of record. See the <a href="/terms">terms</a>, the <a href="/privacy">privacy policy</a> and the <a href="/refunds">refund policy</a>.</p>
 
-<label class="choice"><input type="checkbox" id="agree"> I have read the above, and I accept the <a href="/terms">terms</a>.</label>
+<label class="choice"><input type="checkbox" id="agree"> I have read the above and accept the <a href="/terms">terms</a>.</label>
 <p><button type="submit" class="button" id="pay" disabled>Continue to payment</button></p>
 <p id="problem" class="status bad" role="alert"></p>
 </form>
@@ -131,13 +131,13 @@ function checkSoon() {
     check(name).then(function (status) {
       if (mine !== asked) return;
       nameFree = status === "free";
-      if (status === "free") say("This username is available.", "good");
-      else if (status === "taken") say("This username is taken. Choose another.", "bad");
-      else say("Use lowercase letters, digits, dots, dashes and underscores.", "bad");
+      if (status === "free") say("That username is available.", "good");
+      else if (status === "taken") say("That username is taken. Try another.", "bad");
+      else say("A username can use lowercase letters, digits, dots, dashes and underscores.", "bad");
       refresh();
     }).catch(function () {
       if (mine !== asked) return;
-      say("Could not check the username. Try again in a moment.", "bad");
+      say("The username could not be checked. Please try again in a moment.", "bad");
     });
   }, 400);
 }
@@ -155,7 +155,7 @@ form.addEventListener("submit", function (event) {
   check(name).then(function (status) {
     if (status !== "free") {
       nameFree = false;
-      say("This username was just taken. Choose another.", "bad");
+      say("Someone has just taken that username. Please choose another.", "bad");
       refresh();
       return;
     }
@@ -165,14 +165,14 @@ form.addEventListener("submit", function (event) {
     });
     pay.disabled = false;
   }).catch(function () {
-    problem.textContent = "Something went wrong. Try again in a moment, or write to support@klenba.app.";
+    problem.textContent = "Something went wrong. Please try again in a moment, or write to support@klenba.app.";
     pay.disabled = false;
   });
 });
 
 window.addEventListener("load", function () {
   if (!window.Paddle) {
-    problem.textContent = "The payment form could not load. Reload the page, or write to support@klenba.app.";
+    problem.textContent = "The payment form did not load. Please reload the page, or write to support@klenba.app.";
     return;
   }
   Paddle.Environment.set(PADDLE_ENVIRONMENT);
