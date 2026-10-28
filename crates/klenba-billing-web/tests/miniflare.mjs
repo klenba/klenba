@@ -24,7 +24,7 @@ const PRICE_500_MONTHLY = "pri_01m5w3z6893zexx1fd60fg11ay";
 const PADDLE_KEY = "paddle-test-key";
 const PROVISIONING_TOKEN = "test-provisioning-token";
 
-const world = { invites: [], quota_calls: [], users_calls: 0 };
+const world = { invites: [], quota_calls: [], users_calls: 0, mail: [] };
 
 function reply(res, status, body) {
   res.writeHead(status, { "content-type": "application/json" });
@@ -40,6 +40,14 @@ async function body(req) {
 const server = createServer(async (req, res) => {
   const { pathname } = new URL(req.url, "http://world");
   if (pathname === "/__world") return reply(res, 200, world);
+  // The mail the stand-in mailbox below was handed. A recipient that starts with `bounce`
+  // is refused, as Cloudflare refuses an address it will not send to.
+  if (pathname === "/__mail") {
+    const message = await body(req);
+    if (message.to.startsWith("bounce")) return reply(res, 422, {});
+    world.mail.push(message);
+    return reply(res, 200, {});
+  }
 
   const bearer = req.headers.authorization;
   const isPaddle =
@@ -105,9 +113,39 @@ const server = createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const worldUrl = `http://127.0.0.1:${server.address().port}`;
 
+// Cloudflare Email Service's binding, as the Worker calls it (`env.EMAIL.send(message)`): a
+// second Worker whose `send` hands the message to the stand-in server and answers with a
+// message ID, or throws an error that has a `code`, as the real one does.
+const mailbox = {
+  name: "mailbox",
+  compatibilityDate: "2025-09-01",
+  modules: true,
+  script: `
+    import { WorkerEntrypoint } from "cloudflare:workers";
+    export class Mailbox extends WorkerEntrypoint {
+      async send(message) {
+        const sent = await fetch(this.env.WORLD + "/__mail", {
+          method: "POST",
+          body: JSON.stringify(message),
+        });
+        if (!sent.ok) {
+          const error = new Error("not sent");
+          error.code = "E_RECIPIENT_NOT_ALLOWED";
+          throw error;
+        }
+        return { messageId: "<test@klenba.app>" };
+      }
+    }
+    export default { fetch() { return new Response("no"); } };
+  `,
+  bindings: { WORLD: worldUrl },
+};
+
 const options = convertV4MiniflareOptions({
   host: "127.0.0.1",
   port: Number(port),
+  workers: [{
+  name: "billing",
   modulesRoot: `${crate}/build`,
   modules: [
     { type: "ESModule", path: `${crate}/build/index.js` },
@@ -121,9 +159,11 @@ const options = convertV4MiniflareOptions({
     PADDLE_API_URL: worldUrl,
     PADDLE_API_KEY: PADDLE_KEY,
     PADDLE_PRICES: JSON.stringify({ [PRICE_500_MONTHLY]: "gb500:monthly" }),
-    MAIL_MODE: "log",
+    MAIL_FROM: "noreply@klenba.app",
     PADDLE_WEBHOOK_SECRET: "pdl_ntfset_test_secret",
   },
+  serviceBindings: { EMAIL: { name: "mailbox", entrypoint: "Mailbox" } },
+  }, mailbox],
 });
 // Miniflare 5's own setting: the converter has no equivalent for it.
 options.resourcePersistencePath = storage;
@@ -131,7 +171,7 @@ options.resourcePersistencePath = storage;
 const mf = new Miniflare(options);
 const url = await mf.ready;
 
-const db = await mf.getD1Database("DB");
+const db = await mf.getD1Database("DB", "billing");
 const migrations = `${crate}/../klenba-billing/migrations`;
 const migration = readdirSync(migrations)
   .filter((name) => name.endsWith(".sql"))

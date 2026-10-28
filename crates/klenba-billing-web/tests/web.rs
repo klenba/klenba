@@ -205,6 +205,18 @@ fn invites_for(world: &serde_json::Value, username: &str) -> usize {
         .count()
 }
 
+/// What the stand-in for Email Service was handed for `address`, whose subject starts with
+/// `subject`. The Worker sends before it answers, so there is nothing to wait for.
+async fn mail_to(address: &str, subject: &str) -> Vec<serde_json::Value> {
+    world().await["mail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["to"] == address && m["subject"].as_str().unwrap().starts_with(subject))
+        .cloned()
+        .collect()
+}
+
 /// The Worker's console reaches the log a moment after the answer.
 async fn log_with(text: &str) -> String {
     let w = worker().await;
@@ -247,14 +259,39 @@ async fn a_first_payment_makes_one_invite_with_the_quota_however_often_it_is_rep
         .unwrap();
     assert_eq!(invite["quota_bytes"], 500_000_000_000u64);
 
-    // The stand-in mailer logged the invite, once.
-    let log = log_with("mail (logged, not sent) to buyer1@example.com").await;
-    assert_eq!(
-        log.matches("to buyer1@example.com | Your klenba invite code")
-            .count(),
-        1
+    // The invite was handed to Email Service once, and written as a plain message from the
+    // sending address, with replies to the support mailbox.
+    let mail = mail_to("buyer1@example.com", "Your klenba invite code").await;
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0]["from"]["email"], "noreply@klenba.app");
+    assert_eq!(mail[0]["from"]["name"], "klenba");
+    assert_eq!(mail[0]["replyTo"], "support@klenba.app");
+    assert!(
+        mail[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("klenba signup https://api.klenba.app")
     );
-    assert!(log.contains("klenba signup https://api.klenba.app"));
+    assert!(mail[0].get("html").is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_mail_that_cannot_be_sent_fails_the_event_so_paddle_tries_again_and_the_log_names_no_address()
+ {
+    assert_eq!(
+        deliver(&event("transaction.completed", Some("sub_bounce1"))).await,
+        500
+    );
+    // The stand-in is reached by a call between Workers, which keeps an error's message and
+    // drops its `code`, so only the real binding shows Cloudflare's code (task 5.3's delivery
+    // test); what is proven here is that the failure is reported and holds no address.
+    let log = log_with("sending mail failed: ").await;
+    assert!(
+        !log.contains("bounce1@example.com"),
+        "an address reached the log"
+    );
+    assert!(mail_to("bounce1@example.com", "").await.is_empty());
 }
 
 #[tokio::test]
@@ -270,17 +307,10 @@ async fn a_name_taken_after_payment_keeps_the_payment_and_lets_the_customer_choo
     );
     assert_eq!(invites_for(&world().await, "taken1"), 0);
 
-    let log = log_with("choose-name#").await;
-    assert_eq!(
-        log.matches("to taken1@example.com | Choose another klenba username")
-            .count(),
-        1,
-        "one link however often the event came"
-    );
-    // The log is shared by every test: the link after this customer's own mail.
-    let token: String = log
-        .split("to taken1@example.com | Choose another klenba username")
-        .nth(1)
+    let links = mail_to("taken1@example.com", "Choose another klenba username").await;
+    assert_eq!(links.len(), 1, "one link however often the event came");
+    let token: String = links[0]["text"]
+        .as_str()
         .unwrap()
         .split("choose-name#")
         .nth(1)
@@ -325,10 +355,10 @@ async fn a_name_taken_after_payment_keeps_the_payment_and_lets_the_customer_choo
     let seen = world().await;
     assert_eq!(invites_for(&seen, "fresh1"), 1);
     assert_eq!(invites_for(&seen, "fresh2"), 0);
-    let log = log_with("to taken1@example.com | Your klenba invite code").await;
     assert_eq!(
-        log.matches("to taken1@example.com | Your klenba invite code")
-            .count(),
+        mail_to("taken1@example.com", "Your klenba invite code")
+            .await
+            .len(),
         1
     );
 }

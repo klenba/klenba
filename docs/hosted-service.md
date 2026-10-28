@@ -71,15 +71,32 @@ answered 500, so Paddle sends the event again; the rules are safe to run twice. 
 2. In Paddle add a destination for `https://pay.klenba.app/paddle/webhook` with the
    subscription and transaction events, copy its secret key, and set it with
    `npx wrangler secret put PADDLE_WEBHOOK_SECRET`.
-3. Create an API key in Paddle with read access to subscriptions and customers, and set it with
+3. Create an API key in Paddle with read access to subscriptions, customers and transactions
+   (without the last, the page after paying fails with a 403), and set it with
    `npx wrangler secret put PADDLE_API_KEY`.
-4. Until the real mail sender exists (task 5.3), set `MAIL_MODE = "log"` under `[vars]` in the
-   Worker's `wrangler.toml`. Emails are then written to the Worker's log, code included,
-   and not sent; the Worker refuses this against the live Paddle API
-   (`https://api.paddle.com`), so it cannot be left on by mistake in production.
+4. Set up the sender (below). Until it works, the Worker fails each event that needs a mail,
+   and Paddle sends it again.
 5. Deploy.
 
 Never paste a key anywhere else.
+
+*Email.* The invite and the warnings go out through Cloudflare Email Service's `send_email`
+binding (`EMAIL` in `crates/klenba-billing-web/wrangler.toml`), from `MAIL_FROM`
+(`noreply@klenba.app`), with replies to `support@klenba.app`. There is no key to set. It needs the
+Workers Paid plan, and `klenba.app` on Cloudflare DNS. Email Service was in beta when this
+was written, so test delivery before you rely on it:
+
+1. In the Cloudflare dashboard, under Compute, Email Service, Email Sending, choose
+   **Onboard Domain** and pick `klenba.app`. It adds SPF, DKIM and DMARC records on the
+   `cf-bounce` subdomain, which do not touch the MX records that Email Routing uses for
+   `support@klenba.app`. Records usually take 5 to 15 minutes to spread.
+2. Deploy `klenba-billing-web` and make a sandbox purchase with an address you can read.
+   Do it for a Gmail, an Outlook and a self-hosted address, and look in the spam folder too.
+   If any lands in spam or is refused, reopen D9.
+3. A new account starts with a daily sending quota that Cloudflare does not publish and
+   raises over time; a refusal appears in the Worker's log as
+   `sending mail failed: E_DAILY_LIMIT_EXCEEDED`. The code is all the log keeps of a failure:
+   never an address.
 
 *The checkout pages.* `site/public/checkout.html` and `welcome.html` are served by `site`
 with the other pages (`npx wrangler@4.145.0 deploy` in `site`), at `klenba.app/checkout`.

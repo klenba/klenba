@@ -21,9 +21,15 @@ KLENBA_API_URL = "https://api.klenba.app"
 # going live changes both, with the API key and the webhook secret (docs/hosted-service.md).
 PADDLE_API_URL = "https://sandbox-api.paddle.com"
 PADDLE_PRICES = '{"pri_01m5w3yexvr0s19w35xjxab0y9":"gb100:monthly","pri_01m5w40d30z1ckpssxkkvfrkwt":"gb100:yearly","pri_01m5w3z6893zexx1fd60fg11ay":"gb500:monthly","pri_01m5w40wjyce2hze0aaw0f6fwd":"gb500:yearly","pri_01m5w3zkntpc8xc0xdx3zbkhsp":"tb1:monthly","pri_01m5w41dgn47jcah0r4db147yb":"tb1:yearly"}'
-# Emails go to the Worker's log, not to anyone, until real sending exists (task 5.3); remove
-# this line then. The Worker refuses it against the live Paddle API.
-MAIL_MODE = "log"
+# The address the invite and the warnings come from: on a domain onboarded to Cloudflare
+# Email Service (docs/hosted-service.md). Replies go to support@klenba.app.
+MAIL_FROM = "noreply@klenba.app"
+
+# Sends the emails through Cloudflare Email Service, which needs the Workers Paid plan: no
+# further vendor or secret (D9). Sending fails, and Paddle retries the event, until the
+# domain is onboarded.
+[[send_email]]
+name = "EMAIL"
 
 # The records, shared with klenba-billing-cron. Create the database once, with
 # `npx wrangler d1 create klenba-billing`, put the id it prints below, then

@@ -12,7 +12,7 @@ use klenba_billing::returning::System;
 use klenba_billing::{Error, Result, Store};
 use worker::{Env, console_log};
 
-use crate::mailer::LogMailer;
+use crate::mailer::EmailMailer;
 
 /// Everything the rules are written against, for one request.
 pub struct Services {
@@ -21,7 +21,7 @@ pub struct Services {
     pub store: D1Store,
     pub pickups: D1Pickups,
     pub names: D1Names,
-    pub mailer: LogMailer,
+    pub mailer: EmailMailer,
     pub random: System,
 }
 
@@ -58,7 +58,7 @@ impl Services {
             store: D1Store::new(env, "DB")?,
             pickups: D1Pickups::new(env, "DB")?,
             names: D1Names::new(env, "DB")?,
-            mailer: LogMailer::from_env(env),
+            mailer: EmailMailer::from_env(env),
             random: System,
         })
     }
@@ -72,7 +72,7 @@ impl Services {
         D1Store,
         D1Pickups,
         D1Names,
-        LogMailer,
+        EmailMailer,
         System,
     > {
         FirstPayment {
@@ -97,7 +97,7 @@ impl Services {
 
     pub fn lapse(
         &self,
-    ) -> Lapse<'_, PaddleClient<FetchHttp>, AdminClient<FetchHttp>, LogMailer, D1Store> {
+    ) -> Lapse<'_, PaddleClient<FetchHttp>, AdminClient<FetchHttp>, EmailMailer, D1Store> {
         Lapse {
             provider: &self.paddle,
             api: &self.api,
