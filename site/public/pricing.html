@@ -52,5 +52,18 @@
 </nav>
 <p>klenba is operated by Yuri Tománek, Australia.</p>
 </footer>
+<script>
+// A payment link from Paddle comes back here with ?_ptxn=…; only then is Paddle's script
+// loaded, so an ordinary visit contacts no one else. Sandbox: a test token, no real money.
+if (new URLSearchParams(location.search).has("_ptxn")) {
+  var paddle = document.createElement("script");
+  paddle.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
+  paddle.onload = function () {
+    Paddle.Environment.set("sandbox");
+    Paddle.Initialize({ token: "test_cd23d0e713a8c164f94a00a9002" });
+  };
+  document.head.appendChild(paddle);
+}
+</script>
 </body>
 </html>
