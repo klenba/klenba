@@ -145,3 +145,23 @@ fn the_name_taken_mail_keeps_the_payment_and_carries_the_token_after_a_hash() {
     );
     assert!(!m.body.contains('<'));
 }
+
+/// Written with `\` line continuations, a message keeps no indentation of the source: the
+/// return code's once came with nine spaces before every line.
+#[test]
+fn no_message_is_indented_or_spaced_out_by_the_source() {
+    let who = customer();
+    let messages = [
+        lapse_message(&who, 1_800_000_000),
+        final_warning_message(&who, 1_800_000_000),
+        return_code_message(&who, "ABCDEFGH"),
+        invite_message("ana@example.com", "ana", "0123", 1_800_000_000),
+        name_taken_message("ana@example.com", "TOKEN"),
+    ];
+    for message in messages {
+        for line in message.body.lines() {
+            assert!(!line.starts_with(' '), "{}: {line:?}", message.subject);
+            assert!(!line.contains("  "), "{}: {line:?}", message.subject);
+        }
+    }
+}

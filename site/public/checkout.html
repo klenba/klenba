@@ -25,6 +25,12 @@
 
 <form id="form" novalidate>
 <fieldset>
+<legend>Your account</legend>
+<label class="choice"><input type="radio" name="mode" value="new" checked> New account</label>
+<label class="choice"><input type="radio" name="mode" value="return"> I'm returning</label>
+</fieldset>
+
+<fieldset>
 <legend>Plan</legend>
 <label class="choice"><input type="radio" name="plan" value="gb100"> 100 GB</label>
 <label class="choice"><input type="radio" name="plan" value="gb500" checked> 500 GB</label>
@@ -38,9 +44,23 @@
 </fieldset>
 <p id="total" aria-live="polite"></p>
 
+<div id="new-box">
 <label class="field" for="username">Choose a username</label>
 <input type="text" id="username" name="username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" aria-describedby="username-status">
 <p id="username-status" class="status" aria-live="polite"></p>
+</div>
+
+<div id="return-box" hidden>
+<p>Your subscription ended and your account has not been deleted yet. Enter your username and we email a code to the address on the account, to show it is yours. Pay again and your files and uploads are back as you left them.</p>
+<label class="field" for="return-username">Your username</label>
+<input type="text" id="return-username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64">
+<p><button type="button" class="button" id="send-code">Email me a code</button></p>
+<p id="sent-status" class="status" aria-live="polite"></p>
+<label class="field" for="return-code">The code</label>
+<input type="text" id="return-code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16">
+<p><button type="button" class="button" id="check-code">Check the code</button></p>
+<p id="code-status" class="status" aria-live="polite"></p>
+</div>
 
 <h2>Before you pay</h2>
 <ul>
@@ -85,7 +105,15 @@ var agree = document.getElementById("agree");
 var pay = document.getElementById("pay");
 var problem = document.getElementById("problem");
 var total = document.getElementById("total");
+var newBox = document.getElementById("new-box");
+var returnBox = document.getElementById("return-box");
+var returnName = document.getElementById("return-username");
+var returnCode = document.getElementById("return-code");
+var sentStatus = document.getElementById("sent-status");
+var codeStatus = document.getElementById("code-status");
 var nameFree = false;
+// The token of a code entered right, which the payment carries to show the account is theirs.
+var returnToken = null;
 var asked = 0;
 var timer = null;
 
@@ -98,9 +126,75 @@ function showTotal() {
   total.textContent = chosen("period") === "yearly" ? "$" + cost[1] + " a year" : "$" + cost[0] + " a month";
 }
 
-function refresh() {
-  pay.disabled = !(nameFree && agree.checked && window.Paddle);
+function returning() {
+  return chosen("mode") === "return";
 }
+
+function refresh() {
+  var ready = returning() ? returnToken !== null : nameFree;
+  pay.disabled = !(ready && agree.checked && window.Paddle);
+}
+
+function showMode() {
+  newBox.hidden = returning();
+  returnBox.hidden = !returning();
+  refresh();
+}
+
+function post(path, body) {
+  return fetch(BILLING + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  }).then(function (response) {
+    if (response.status >= 500 || response.status === 400) throw new Error(path + " failed");
+    return response.json().then(function (answer) { return { status: response.status, body: answer }; });
+  });
+}
+
+function sayAbout(element, text, kind) {
+  element.textContent = text;
+  element.className = "status" + (kind ? " " + kind : "");
+}
+
+// The same words whether or not the account can be returned to: the page does not say who has lapsed.
+document.getElementById("send-code").addEventListener("click", function () {
+  returnToken = null;
+  refresh();
+  sayAbout(codeStatus, "");
+  var name = returnName.value.trim();
+  if (!name) { sayAbout(sentStatus, "Enter your username first.", "bad"); return; }
+  sayAbout(sentStatus, "Sending…");
+  post("/v1/return/ask", { username: name }).then(function () {
+    sayAbout(sentStatus, "If this account can be returned to, a code is on its way to the email address on it. It works for 15 minutes. Ask again if it does not arrive.");
+  }).catch(function () {
+    sayAbout(sentStatus, "The code could not be asked for. Please try again in a moment.", "bad");
+  });
+});
+
+document.getElementById("check-code").addEventListener("click", function () {
+  returnToken = null;
+  refresh();
+  var name = returnName.value.trim();
+  var code = returnCode.value.trim();
+  if (!name || !code) { sayAbout(codeStatus, "Enter your username and the code.", "bad"); return; }
+  sayAbout(codeStatus, "Checking…");
+  post("/v1/return/check", { username: name, code: code }).then(function (answer) {
+    if (answer.status === 200 && answer.body.token) {
+      returnToken = answer.body.token;
+      sayAbout(codeStatus, "That is the right code. You can continue to payment.", "good");
+    } else {
+      sayAbout(codeStatus, "That code did not work: it may be wrong, out of date or already used. Ask for a new one.", "bad");
+    }
+    refresh();
+  }).catch(function () {
+    sayAbout(codeStatus, "The code could not be checked. Please try again in a moment.", "bad");
+  });
+});
+
+// A token is for one username: changing it, or the code, means checking again.
+returnName.addEventListener("input", function () { returnToken = null; sayAbout(codeStatus, ""); refresh(); });
+returnCode.addEventListener("input", function () { returnToken = null; refresh(); });
 
 function say(text, kind) {
   nameStatus.textContent = text;
@@ -145,10 +239,20 @@ function checkSoon() {
 nameInput.addEventListener("input", checkSoon);
 agree.addEventListener("change", refresh);
 form.addEventListener("change", showTotal);
+form.elements.mode.forEach(function (radio) { radio.addEventListener("change", showMode); });
 
 form.addEventListener("submit", function (event) {
   event.preventDefault();
   problem.textContent = "";
+  if (returning()) {
+    // The account exists, so its name is taken: the code is what lets this payment join it.
+    if (returnToken === null) return;
+    Paddle.Checkout.open({
+      items: [{ priceId: PRICES[chosen("plan")][chosen("period")], quantity: 1 }],
+      customData: { username: returnName.value.trim(), return_token: returnToken }
+    });
+    return;
+  }
   var name = nameInput.value.trim();
   pay.disabled = true;
   // Once more, now: the name may have been taken since it was checked.
@@ -189,6 +293,7 @@ window.addEventListener("load", function () {
 });
 
 showTotal();
+showMode();
 </script>
 </body>
 </html>

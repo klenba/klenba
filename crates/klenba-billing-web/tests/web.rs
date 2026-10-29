@@ -688,3 +688,182 @@ async fn a_payment_on_day_twenty_ends_the_lapse() {
     assert!(kept["lapsed_at"].is_null(), "{kept}");
     assert!(kept["lapse_warned_at"].is_null(), "{kept}");
 }
+
+// ---- A returning customer (D14) ----------------------------------------------------------
+
+async fn asked_for_a_code(username: &str) -> (u16, serde_json::Value) {
+    answer(
+        "/v1/return/ask",
+        serde_json::json!({ "username": username }),
+    )
+    .await
+}
+
+/// The code in the mail a returning customer was sent: the one line of 8 symbols.
+async fn code_sent_to(address: &str) -> String {
+    let mail = mail_to(address, "Your klenba code to return to your account").await;
+    assert_eq!(mail.len(), 1, "one mail with a code");
+    mail[0]["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find(|l| l.len() == 8 && l.chars().all(|c| c.is_ascii_alphanumeric()))
+        .expect("a line that is the code")
+        .to_owned()
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn asking_for_a_code_is_answered_alike_for_every_name_and_mails_only_a_lapsed_one() {
+    seed(
+        "sub_goneask1",
+        "haveask1",
+        "haveask1@example.com",
+        Some(now() - 5 * DAY),
+    )
+    .await;
+    seed("sub_activeask2", "haveask2", "haveask2@example.com", None).await;
+
+    let lapsed = asked_for_a_code("haveask1").await;
+    assert_eq!(lapsed.0, 200);
+    for name in ["haveask2", "nobodyask3", "Not A Name", ""] {
+        assert_eq!(
+            asked_for_a_code(name).await,
+            lapsed,
+            "{name:?} is answered as a lapsed account is"
+        );
+    }
+    let sent = |address: &str| {
+        let address = address.to_owned();
+        async move {
+            mail_to(&address, "Your klenba code to return to your account")
+                .await
+                .len()
+        }
+    };
+    assert_eq!(sent("haveask1@example.com").await, 1);
+    assert_eq!(sent("haveask2@example.com").await, 0, "an active account");
+    let (code, _) = answer("/v1/return/ask", serde_json::json!({ "nope": 1 })).await;
+    assert_eq!(code, 400);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn only_the_right_code_gives_a_token() {
+    seed(
+        "sub_gonecode4",
+        "havecode4",
+        "havecode4@example.com",
+        Some(now() - 5 * DAY),
+    )
+    .await;
+    asked_for_a_code("havecode4").await;
+    let code = code_sent_to("havecode4@example.com").await;
+    let check = |entered: String| async move {
+        answer(
+            "/v1/return/check",
+            serde_json::json!({ "username": "havecode4", "code": entered }),
+        )
+        .await
+    };
+    let (refused, body) = check("AAAAAAAA".to_owned()).await;
+    assert_eq!((refused, body["status"].as_str()), (403, Some("refused")));
+    // Entered in lower case and with a hyphen, as the page lets a customer type it.
+    let typed = format!("{}-{}", &code[..4], &code[4..]).to_lowercase();
+    let (verified, body) = check(typed).await;
+    assert_eq!((verified, body["status"].as_str()), (200, Some("verified")));
+    assert_eq!(body["token"].as_str().unwrap().len(), 26);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_returning_customer_who_pays_gets_their_account_back_without_an_invite() {
+    seed(
+        "sub_goneret1",
+        "haveret1",
+        "haveret1@example.com",
+        Some(now() - 20 * DAY),
+    )
+    .await;
+    asked_for_a_code("haveret1").await;
+    let code = code_sent_to("haveret1@example.com").await;
+    let (_, body) = answer(
+        "/v1/return/check",
+        serde_json::json!({ "username": "haveret1", "code": code }),
+    )
+    .await;
+    let token = body["token"].as_str().unwrap().to_owned();
+
+    // The checkout carried the username and the token, and the new subscription is paid.
+    let w = worker().await;
+    let told = client()
+        .post(format!("{}/__token", w.world_url))
+        .json(&serde_json::json!({ "name": "retpay1", "username": "haveret1", "token": token }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(told.status(), 200);
+    assert_eq!(
+        deliver(&event("subscription.created", Some("sub_retpay1"))).await,
+        200
+    );
+
+    let kept = record("sub_retpay1").await;
+    assert_eq!(kept["username"], "haveret1");
+    assert_eq!(kept["email"], "retpay1@example.com", "the new address");
+    assert!(kept["lapsed_at"].is_null(), "the lapse is cleared: {kept}");
+    assert!(kept["attached_at"].is_i64(), "{kept}");
+    assert!(record("sub_goneret1").await.is_null(), "one record");
+
+    let seen = world().await;
+    assert!(
+        seen["quota_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["username"] == "haveret1" && c["quota"] == 500_000_000_000u64),
+        "the new plan's quota: {}",
+        seen["quota_calls"]
+    );
+    assert_eq!(invites_for(&seen, "haveret1"), 0, "no invite");
+    let invite = mail_to("retpay1@example.com", "Your klenba invite code").await;
+    assert!(invite.is_empty(), "no invite mail");
+
+    // The token was used up: the same payment handled again changes nothing.
+    assert_eq!(
+        deliver(&event("subscription.created", Some("sub_retpay1"))).await,
+        200
+    );
+    assert_eq!(invites_for(&world().await, "haveret1"), 0);
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_return_routes_answer_the_site_only_and_keep_nothing_in_a_cache() {
+    let w = worker().await;
+    for path in ["/v1/return/ask", "/v1/return/check"] {
+        let response = ask(
+            path,
+            serde_json::json!({ "username": "nobody", "code": "AAAAAAAA" }),
+        )
+        .await;
+        assert_eq!(
+            response.headers()["access-control-allow-origin"],
+            "https://klenba.app",
+            "{path}"
+        );
+        assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
+        let preflight = client()
+            .request(reqwest::Method::OPTIONS, format!("{}{path}", w.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), 204, "{path}");
+        let get = client()
+            .get(format!("{}{path}", w.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get.status(), 405, "{path}");
+    }
+}

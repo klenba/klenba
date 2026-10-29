@@ -19,6 +19,7 @@ mod mailer;
 use klenba_billing::checkout::{Availability, Landing, availability};
 use klenba_billing::paddle::is_transaction_id;
 use klenba_billing::payments::Chosen;
+use klenba_billing::returning::{Asked, Checked};
 use klenba_billing::signature;
 use serde::Deserialize;
 use worker::{
@@ -39,6 +40,8 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         "/v1/choose-name" => choose_name(req, &env).await,
         "/v1/username" => username(req, &env).await,
         "/v1/checkout/status" => checkout_status(req, &env).await,
+        "/v1/return/ask" => return_ask(req, &env).await,
+        "/v1/return/check" => return_check(req, &env).await,
         #[cfg(feature = "test-routes")]
         "/__test/store" => test_routes::store_contract(&env).await,
         #[cfg(feature = "test-routes")]
@@ -130,6 +133,17 @@ struct ChooseRequest {
 #[derive(Deserialize)]
 struct UsernameRequest {
     username: String,
+}
+
+#[derive(Deserialize)]
+struct ReturnAsk {
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct ReturnCheck {
+    username: String,
+    code: String,
 }
 
 #[derive(Deserialize)]
@@ -225,6 +239,68 @@ async fn username(mut req: Request, env: &Env) -> Result<Response> {
         Ok(Availability::Invalid) => status(200, "invalid"),
         Err(e) => {
             console_error!("checking a name failed: {e}");
+            status(500, "error")
+        }
+    }
+}
+
+/// "I'm returning" (D14): a code is sent to the address on a lapsed account. The answer is
+/// the same for a lapsed account, an active one, a name nobody has, and a limit reached, so
+/// the page cannot be used to find out who has lapsed; a code that could not be sent is
+/// logged and answered the same.
+async fn return_ask(mut req: Request, env: &Env) -> Result<Response> {
+    if let Some(answer) = not_a_post(&req)? {
+        return Ok(answer);
+    }
+    let Ok(body) = req.json::<ReturnAsk>().await else {
+        return status(400, "invalid");
+    };
+    let services = match events::Services::from_env(env) {
+        Ok(services) => services,
+        Err(e) => {
+            console_error!("asking for a return code failed: {e}");
+            return status(500, "error");
+        }
+    };
+    match services.return_code().ask(&body.username, now()).await {
+        Ok(Asked::Failed(e)) => console_error!("sending a return code failed: {e}"),
+        Ok(Asked::Sent | Asked::NotEligible | Asked::Limited) => {}
+        Err(e) => {
+            console_error!("asking for a return code failed: {e}");
+            return status(500, "error");
+        }
+    }
+    status(200, "asked")
+}
+
+/// The code entered: the token the checkout carries, or a refusal that does not say whether
+/// the code was wrong, old or spent.
+async fn return_check(mut req: Request, env: &Env) -> Result<Response> {
+    if let Some(answer) = not_a_post(&req)? {
+        return Ok(answer);
+    }
+    let Ok(body) = req.json::<ReturnCheck>().await else {
+        return status(400, "invalid");
+    };
+    let services = match events::Services::from_env(env) {
+        Ok(services) => services,
+        Err(e) => {
+            console_error!("checking a return code failed: {e}");
+            return status(500, "error");
+        }
+    };
+    match services
+        .return_code()
+        .check(&body.username, &body.code, now())
+        .await
+    {
+        Ok(Checked::Verified(token)) => reply(
+            200,
+            &serde_json::json!({ "status": "verified", "token": token }),
+        ),
+        Ok(Checked::Refused) => status(403, "refused"),
+        Err(e) => {
+            console_error!("checking a return code failed: {e}");
             status(500, "error")
         }
     }

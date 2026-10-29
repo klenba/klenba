@@ -97,3 +97,34 @@ fn the_transaction_id_is_kept_in_the_fragment_and_sent_in_a_body() {
     assert!(welcome.contains("location.hash"));
     assert!(!welcome.contains("?txn") && !welcome.contains("search"));
 }
+
+#[test]
+fn the_checkout_has_the_returning_path_that_the_emails_tell_a_customer_to_choose() {
+    use klenba_billing::plan::{Period, Plan};
+    use klenba_billing::{Subscription, mail};
+
+    let customer = Subscription::new(
+        "sub_1",
+        "ana",
+        "ana@example.com",
+        Plan::Gb100,
+        Period::Monthly,
+    );
+    let notices = [
+        mail::lapse_message(&customer, 1_800_000_000),
+        mail::final_warning_message(&customer, 1_800_000_000),
+    ];
+    let html = page("checkout.html");
+    for notice in notices {
+        assert!(
+            notice.body.contains("choose \"I'm returning\""),
+            "{}",
+            notice.subject
+        );
+    }
+    assert!(html.contains("I'm returning"), "the page keeps the words");
+    // The page calls the routes the Worker has, and carries the token the payment attaches by.
+    for needed in ["/v1/return/ask", "/v1/return/check", "return_token"] {
+        assert!(html.contains(needed), "{needed}");
+    }
+}

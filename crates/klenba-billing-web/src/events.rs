@@ -8,7 +8,7 @@ use klenba_billing::http::AdminClient;
 use klenba_billing::lapse::Lapse;
 use klenba_billing::paddle::{PaddleClient, Prices, parse_event};
 use klenba_billing::payments::{FirstPayment, Outcome};
-use klenba_billing::returning::System;
+use klenba_billing::returning::{Returning, System};
 use klenba_billing::{Error, Result, Store};
 use worker::{Date, Env, console_log};
 
@@ -96,6 +96,16 @@ impl Services {
             transactions: &self.paddle,
             pickups: &self.pickups,
             names: &self.names,
+        }
+    }
+
+    /// The codes a returning customer is sent and enters (D14).
+    pub fn return_code(&self) -> Returning<'_, D1Codes, D1Store, EmailMailer, System> {
+        Returning {
+            codes: &self.codes,
+            store: &self.store,
+            mailer: &self.mailer,
+            random: &self.random,
         }
     }
 

@@ -62,7 +62,7 @@ All commands run in the directory named, and `npm ci` comes first in each.
 `POST /paddle/webhook` with the secret of the Paddle notification destination that sends
 it, then reads the subscription from Paddle and acts on that: a first payment makes an
 invite with the plan's quota, and a name taken after the payment is answered with a link to
-choose another (`POST /v1/choose-name`, which answers the site's origin only). A failure is
+choose another (`POST /v1/choose-name`, which answers the site's origin only). A lapsed customer returns with a code: `POST /v1/return/ask` mails one to the address on the account, and `POST /v1/return/check` takes it and gives the token that the checkout carries, so their first payment is attached to the account and makes no invite. A failure is
 answered 500, so Paddle sends the event again; the rules are safe to run twice. To set it up
 (the sandbox first):
 

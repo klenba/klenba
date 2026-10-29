@@ -25,7 +25,7 @@ const PRICE_500_MONTHLY = "pri_01m5w3z6893zexx1fd60fg11ay";
 const PADDLE_KEY = "paddle-test-key";
 const PROVISIONING_TOKEN = "test-provisioning-token";
 
-const world = { invites: [], quota_calls: [], users_calls: 0, subscription_reads: {}, mail: [] };
+const world = { invites: [], quota_calls: [], users_calls: 0, subscription_reads: {}, tokens: {}, mail: [] };
 
 function reply(res, status, body) {
   res.writeHead(status, { "content-type": "application/json" });
@@ -43,6 +43,13 @@ const server = createServer(async (req, res) => {
   if (pathname === "/__world") return reply(res, 200, world);
   // The daily cron trigger, run now; a record put in the database for it to find; and a
   // record as the database holds it.
+  // What the checkout of a subscription carried: the username and the token of a verified
+  // return code, for a returning customer.
+  if (pathname === "/__token" && req.method === "POST") {
+    const r = await body(req);
+    world.tokens[r.name] = { username: r.username, token: r.token };
+    return reply(res, 200, {});
+  }
   if (pathname === "/__run") {
     await (await mf.getWorker("billing")).scheduled({ cron: "0 3 * * *" });
     return reply(res, 200, {});
@@ -94,7 +101,10 @@ const server = createServer(async (req, res) => {
         status: gone ? "canceled" : "active",
         customer_id: `ctm_${name}`,
         items: [{ status: "active", quantity: 1, price: { id: PRICE_500_MONTHLY } }],
-        custom_data: { username: gone ? "gone" : name },
+        custom_data: {
+          username: world.tokens[name]?.username ?? (gone ? "gone" : name),
+          return_token: world.tokens[name]?.token,
+        },
         scheduled_change: null,
         canceled_at: gone ? "2020-01-01T00:00:00Z" : null,
       },
@@ -136,6 +146,11 @@ const server = createServer(async (req, res) => {
   }
   if ((m = pathname.match(/^\/v1\/admin\/users\/([a-z0-9._-]+)\/quota$/)) && req.method === "PUT") {
     world.quota_calls.push({ username: m[1], quota: (await body(req)).quota_bytes });
+    // A user whose name starts with `have` has an account; any other has none yet.
+    if (m[1].startsWith("have")) {
+      res.writeHead(204);
+      return res.end();
+    }
     return reply(res, 404, { error: "not_found", message: "no such user yet" });
   }
   return reply(res, 404, { error: "not_found", message: "no route" });
