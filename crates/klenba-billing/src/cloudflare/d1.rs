@@ -45,6 +45,7 @@ struct Row {
     final_warned_at: Option<i64>,
     last_usage_bytes: i64,
     deleted_at: Option<i64>,
+    attached_at: Option<i64>,
 }
 
 impl Row {
@@ -62,12 +63,13 @@ impl Row {
             final_warned_at: self.final_warned_at,
             last_usage_bytes: u64::try_from(self.last_usage_bytes).unwrap_or(0),
             deleted_at: self.deleted_at,
+            attached_at: self.attached_at,
         })
     }
 }
 
 const COLUMNS: &str = "subscription_id, username, email, plan, period, lapsed_at, \
-                       lapse_warned_at, final_warned_at, last_usage_bytes, deleted_at";
+                       lapse_warned_at, final_warned_at, last_usage_bytes, deleted_at, attached_at";
 
 /// The column that holds when a notice was sent.
 fn column(notice: Notice) -> &'static str {
@@ -150,6 +152,40 @@ impl Store for D1Store {
             .await
             .map_err(failed)?;
         Ok(())
+    }
+
+    async fn attach(&self, old_id: &str, new: &Subscription, at: i64) -> Result<bool> {
+        // One statement, so that it is all or nothing. The guard on the new ID is there because
+        // changing a key to one that exists is an error, not no change.
+        let result = self
+            .db
+            .prepare(
+                "UPDATE subscriptions SET subscription_id = ?2, email = ?3, plan = ?4, \
+                 period = ?5, lapsed_at = NULL, lapse_warned_at = NULL, final_warned_at = NULL, \
+                 inviting_at = NULL, attached_at = ?6 \
+                 WHERE subscription_id = ?1 AND username = ?7 AND deleted_at IS NULL \
+                 AND lapsed_at IS NOT NULL \
+                 AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE subscription_id = ?2)",
+            )
+            .bind(&[
+                JsValue::from_str(old_id),
+                JsValue::from_str(&new.subscription_id),
+                JsValue::from_str(&new.email),
+                JsValue::from_str(new.plan.as_str()),
+                JsValue::from_str(new.period.as_str()),
+                number(at),
+                JsValue::from_str(&new.username),
+            ])
+            .map_err(failed)?
+            .run()
+            .await
+            .map_err(failed)?;
+        let changes = result
+            .meta()
+            .map_err(failed)?
+            .and_then(|meta| meta.changes)
+            .ok_or_else(|| Error("the records did not say whether an attach was kept".into()))?;
+        Ok(changes > 0)
     }
 
     async fn put(&self, record: &Subscription) -> Result<()> {

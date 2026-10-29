@@ -16,15 +16,15 @@
 //! [`NameRequest`] with a token they hold is kept and mailed as a link, and
 //! [`FirstPayment::choose`] takes the token and a new name through the same steps.
 //!
-//! A returning customer's payment is not handled here: it attaches to an existing account
-//! (D14), and the handler says so rather than make a second one.
+//! A returning customer's payment makes no invite: with the token of a verified code (D14), it
+//! attaches to the lapsed account it names ([`Store::attach`]) and restores the plan's quota.
 
 use crate::http::is_username;
 use crate::record::{NameRequest, Pickup, Subscription};
-use crate::returning::{Random, random_symbols};
+use crate::returning::{Random, Returning, random_symbols};
 use crate::traits::{
-    Error, Invited, Mailer, NameRequests, Pickups, Provider, ProviderSub, ProvisioningApi, Result,
-    Status, Store,
+    Checkout, Codes, Error, Invited, Mailer, NameRequests, Pickups, Provider, ProviderSub,
+    ProvisioningApi, Result, Status, Store,
 };
 
 /// How many symbols a name token has: 130 bits.
@@ -40,6 +40,9 @@ pub enum Outcome {
     /// The name was taken before the payment made an account. The payment stands, and the
     /// customer has been sent a link to choose another.
     NameTaken,
+    /// A returning customer's payment was attached to their lapsed account (D14): its quota is
+    /// the new plan's, and no invite was made.
+    Returned,
 }
 
 /// What choosing a name came to.
@@ -59,7 +62,7 @@ pub enum Chosen {
     NotPaid,
 }
 
-pub struct FirstPayment<'a, P, A, S, K, N, M, R> {
+pub struct FirstPayment<'a, P, A, S, K, N, M, R, C> {
     pub provider: &'a P,
     pub api: &'a A,
     pub store: &'a S,
@@ -67,6 +70,8 @@ pub struct FirstPayment<'a, P, A, S, K, N, M, R> {
     pub names: &'a N,
     pub mailer: &'a M,
     pub random: &'a R,
+    /// The verified return codes, for a returning customer's token.
+    pub codes: &'a C,
 }
 
 /// How long a delivery that is making an invite or sending a mail is waited for before another
@@ -79,8 +84,16 @@ enum Step {
     Taken,
 }
 
-impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: Mailer, R: Random>
-    FirstPayment<'_, P, A, S, K, N, M, R>
+impl<
+    P: Provider,
+    A: ProvisioningApi,
+    S: Store,
+    K: Pickups,
+    N: NameRequests,
+    M: Mailer,
+    R: Random,
+    C: Codes,
+> FirstPayment<'_, P, A, S, K, N, M, R, C>
 {
     /// Handles an event about `subscription_id`, at `now` (unix seconds). Safe to call
     /// again for the same subscription after any result, and from two places at once.
@@ -91,6 +104,9 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
         }
 
         if let Some(record) = self.store.get(subscription_id).await? {
+            if record.attached_at.is_some() {
+                return self.restore(&record, now).await;
+            }
             return match self.finish(&record, now).await? {
                 Step::Done => Ok(Outcome::Provisioned),
                 Step::Taken => {
@@ -108,10 +124,8 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
         }
 
         let checkout = self.provider.checkout(subscription_id).await?;
-        if checkout.return_token.is_some() {
-            return Err(Error(
-                "a returning customer's payment is not handled yet".into(),
-            ));
+        if let Some(outcome) = self.attach(subscription_id, &checkout, &state, now).await? {
+            return Ok(outcome);
         }
         let username = checkout
             .username
@@ -161,6 +175,83 @@ impl<P: Provider, A: ProvisioningApi, S: Store, K: Pickups, N: NameRequests, M: 
     }
 
     /// Claims the name with a record and carries on from there.
+    /// A returning customer's first payment (D14), if it is one that can be attached: the
+    /// checkout carries the token of a verified code for a username, and that username is held by
+    /// a lapsed record. `None` for anything else, which is then an ordinary first payment: a
+    /// token that has expired, or an account that was deleted since, leaves the name to be
+    /// made or taken again like any other.
+    async fn attach(
+        &self,
+        subscription_id: &str,
+        checkout: &Checkout,
+        state: &ProviderSub,
+        now: i64,
+    ) -> Result<Option<Outcome>> {
+        let (Some(token), Some(username)) = (
+            checkout.return_token.as_deref(),
+            checkout.username.as_deref().filter(|n| is_username(n)),
+        ) else {
+            return Ok(None);
+        };
+        if !self.returning().holds(username, token, now).await? {
+            return Ok(None);
+        }
+        let Some(old) = self.store.live_by_username(username).await? else {
+            return Ok(None);
+        };
+        if old.lapsed_at.is_none() {
+            return Ok(None);
+        }
+        let new = Subscription::new(
+            subscription_id,
+            username,
+            &checkout.email,
+            state.plan,
+            state.period,
+        );
+        if !self.store.attach(&old.subscription_id, &new, now).await? {
+            // Another delivery of this payment attached it first, or the account changed.
+            return match self.store.get(subscription_id).await? {
+                Some(record) if record.attached_at.is_some() => {
+                    Ok(Some(self.restore(&record, now).await?))
+                }
+                _ => Ok(None),
+            };
+        }
+        let Some(record) = self.store.get(subscription_id).await? else {
+            return Err(Error("the attached record is not there".into()));
+        };
+        Ok(Some(self.restore(&record, now).await?))
+    }
+
+    /// The rest of an attach, from wherever it got to: the plan's quota on the account, then the
+    /// token used up. Safe to run again. An account that was never made (the earlier invite was
+    /// not used) is made as for a first payment.
+    async fn restore(&self, record: &Subscription, now: i64) -> Result<Outcome> {
+        let quota = Some(record.plan.quota_bytes());
+        if self.api.set_quota(&record.username, quota).await? {
+            self.returning().spend(&record.username).await?;
+            return Ok(Outcome::Returned);
+        }
+        match self.finish(record, now).await? {
+            Step::Done => Ok(Outcome::Provisioned),
+            Step::Taken => {
+                self.name_needed(&record.subscription_id, &record.email, now)
+                    .await?;
+                Ok(Outcome::NameTaken)
+            }
+        }
+    }
+
+    fn returning(&self) -> Returning<'_, C, S, M, R> {
+        Returning {
+            codes: self.codes,
+            store: self.store,
+            mailer: self.mailer,
+            random: self.random,
+        }
+    }
+
     async fn provision(
         &self,
         subscription_id: &str,

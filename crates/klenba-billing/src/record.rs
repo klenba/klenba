@@ -28,6 +28,9 @@ pub struct Subscription {
     pub last_usage_bytes: u64,
     /// When the account was deleted. A deleted record is kept, and acted on no more.
     pub deleted_at: Option<i64>,
+    /// When a returning customer's new subscription took over this record's account (D14).
+    /// The account exists, so no invite is made for it.
+    pub attached_at: Option<i64>,
 }
 
 impl Subscription {
@@ -49,6 +52,7 @@ impl Subscription {
             final_warned_at: None,
             last_usage_bytes: 0,
             deleted_at: None,
+            attached_at: None,
         }
     }
 }

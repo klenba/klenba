@@ -3,7 +3,7 @@
 //! asked of Paddle (D3), so an event is only a reason to look.
 
 use klenba_billing::checkout::Return;
-use klenba_billing::cloudflare::{D1Names, D1Pickups, D1Store, FetchHttp};
+use klenba_billing::cloudflare::{D1Codes, D1Names, D1Pickups, D1Store, FetchHttp};
 use klenba_billing::http::AdminClient;
 use klenba_billing::lapse::Lapse;
 use klenba_billing::paddle::{PaddleClient, Prices, parse_event};
@@ -21,6 +21,7 @@ pub struct Services {
     pub store: D1Store,
     pub pickups: D1Pickups,
     pub names: D1Names,
+    pub codes: D1Codes,
     pub mailer: EmailMailer,
     pub random: System,
 }
@@ -58,6 +59,7 @@ impl Services {
             store: D1Store::new(env, "DB")?,
             pickups: D1Pickups::new(env, "DB")?,
             names: D1Names::new(env, "DB")?,
+            codes: D1Codes::new(env, "DB")?,
             mailer: EmailMailer::from_env(env),
             random: System,
         })
@@ -74,6 +76,7 @@ impl Services {
         D1Names,
         EmailMailer,
         System,
+        D1Codes,
     > {
         FirstPayment {
             provider: &self.paddle,
@@ -83,6 +86,7 @@ impl Services {
             names: &self.names,
             mailer: &self.mailer,
             random: &self.random,
+            codes: &self.codes,
         }
     }
 
@@ -143,7 +147,7 @@ pub async fn handle(env: &Env, body: &[u8], now: i64) -> Result<()> {
     // invite carries the plan's quota, so there is nothing to put right; reading both
     // servers again made the first delivery of a purchase run past Paddle's five seconds.
     // A change after that arrives as an event of its own, and the daily pass puts it right.
-    let just_made = first && outcome == Outcome::Provisioned;
+    let just_made = first && matches!(outcome, Outcome::Provisioned | Outcome::Returned);
     if !just_made && services.store.get(subscription_id).await?.is_some() {
         services.lapse().reconcile(subscription_id, now).await?;
     }

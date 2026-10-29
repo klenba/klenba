@@ -1,7 +1,7 @@
 use super::*;
 use crate::plan::{Period, Plan};
 use crate::testing::{
-    FakeApi, FakeMailer, FakeProvider, FakeRandom, MemNames, MemPickups, MemStore,
+    FakeApi, FakeMailer, FakeProvider, FakeRandom, MemCodes, MemNames, MemPickups, MemStore,
 };
 use crate::traits::{Checkout, ProviderSub};
 
@@ -15,6 +15,7 @@ struct World {
     store: MemStore,
     pickups: MemPickups,
     names: MemNames,
+    codes: MemCodes,
     random: FakeRandom,
     mailer: FakeMailer,
 }
@@ -28,6 +29,7 @@ impl World {
             store: MemStore::default(),
             pickups: MemPickups::default(),
             names: MemNames::default(),
+            codes: MemCodes::default(),
             random: FakeRandom::default(),
             mailer: FakeMailer::default(),
         };
@@ -66,6 +68,7 @@ impl World {
         MemNames,
         FakeMailer,
         FakeRandom,
+        MemCodes,
     > {
         FirstPayment {
             provider: &self.provider,
@@ -75,6 +78,7 @@ impl World {
             names: &self.names,
             mailer: &self.mailer,
             random: &self.random,
+            codes: &self.codes,
         }
     }
 
@@ -514,8 +518,10 @@ async fn a_checkout_without_a_usable_username_is_an_error_and_keeps_nothing() {
     }
 }
 
+/// No code was verified for the name, so the token proves nothing: the payment is an ordinary
+/// one, and a free name becomes an account with an invite like any other.
 #[tokio::test]
-async fn a_returning_customers_payment_is_not_made_into_a_second_account() {
+async fn a_return_token_with_no_verified_code_behind_it_is_an_ordinary_payment() {
     let w = World::new();
     w.provider.set_checkout(
         ID,
@@ -525,9 +531,11 @@ async fn a_returning_customers_payment_is_not_made_into_a_second_account() {
             return_token: Some("TOKEN".into()),
         },
     );
-    assert!(w.payment().handle(ID, NOW).await.is_err());
-    assert!(w.store.records.borrow().is_empty());
-    assert!(w.api.calls.borrow().is_empty());
+    assert_eq!(
+        w.payment().handle(ID, NOW).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.invites(), [("ana".to_owned(), Some(500_000_000_000))]);
 }
 
 #[tokio::test]
@@ -602,6 +610,7 @@ async fn an_event_that_arrives_while_another_makes_the_invite_leaves_the_name_al
         names: &w.names,
         mailer: &w.mailer,
         random: &w.random,
+        codes: &w.codes,
     };
     assert_eq!(first.handle(ID, NOW).await.unwrap(), Outcome::Provisioned);
 
@@ -695,6 +704,7 @@ fn payment_through<'a>(
     MemNames,
     AnotherEventWhileMailing<'a>,
     FakeRandom,
+    MemCodes,
 > {
     FirstPayment {
         provider: &w.provider,
@@ -704,6 +714,7 @@ fn payment_through<'a>(
         names: &w.names,
         mailer,
         random: &w.random,
+        codes: &w.codes,
     }
 }
 
@@ -785,4 +796,196 @@ async fn an_invite_mail_whose_sender_was_cut_off_is_sent_again_after_a_wait_not_
         Outcome::Provisioned
     );
     assert_eq!(w.mails().len(), 2);
+}
+
+// ---- A returning customer (D14) ----------------------------------------------------------
+
+const OLD: &str = "sub_old";
+const TOKEN: &str = "TOKEN0TOKEN0TOKEN0TOKEN0TO";
+const DAY: i64 = 86_400;
+
+impl World {
+    /// `ana` lapsed 20 days ago on `sub_old` and has an account with no quota left; the
+    /// customer verified a code for it, and now pays for `ID` with the token.
+    fn lapsed_account_and_a_return(&self) {
+        let mut old =
+            Subscription::new(OLD, "ana", "old@example.com", Plan::Gb100, Period::Monthly);
+        old.lapsed_at = Some(NOW - 20 * DAY);
+        old.lapse_warned_at = Some(NOW - 20 * DAY);
+        self.store.insert(old);
+        self.api.add_user("ana", 7, Some(0));
+        self.codes
+            .codes
+            .borrow_mut()
+            .insert("ana".to_owned(), verified_code(TOKEN));
+        self.provider.set_checkout(
+            ID,
+            Checkout {
+                email: "new@example.com".to_owned(),
+                username: Some("ana".to_owned()),
+                return_token: Some(TOKEN.to_owned()),
+            },
+        );
+    }
+}
+
+fn verified_code(token: &str) -> crate::record::ReturnCode {
+    crate::record::ReturnCode {
+        username: "ana".to_owned(),
+        email: "old@example.com".to_owned(),
+        code: "ABCDEFGH".to_owned(),
+        issued_at: NOW - 60,
+        tries: 1,
+        token: Some(token.to_owned()),
+        verified_at: Some(NOW - 30),
+    }
+}
+
+#[tokio::test]
+async fn a_returning_customers_payment_takes_over_the_lapsed_account_and_makes_no_invite() {
+    let w = World::new();
+    w.lapsed_account_and_a_return();
+    assert_eq!(
+        w.payment().handle(ID, NOW).await.unwrap(),
+        Outcome::Returned
+    );
+
+    let kept = w.store.record(ID);
+    assert_eq!(kept.username, "ana");
+    assert_eq!(
+        kept.email, "new@example.com",
+        "the new address replaces the old"
+    );
+    assert_eq!(kept.plan, Plan::Gb500);
+    assert_eq!(kept.lapsed_at, None, "the lapse is cleared");
+    assert_eq!(kept.lapse_warned_at, None);
+    assert!(kept.attached_at.is_some());
+    assert!(
+        w.store.get(OLD).await.unwrap().is_none(),
+        "the account has one record"
+    );
+    assert_eq!(
+        w.api.quota_of("ana"),
+        Some(500_000_000_000),
+        "the new plan's"
+    );
+    assert!(w.invites().is_empty(), "the account exists: no invite");
+    assert!(w.mails().is_empty(), "and nothing to mail");
+    assert!(
+        w.codes.get("ana").await.unwrap().is_none(),
+        "the token is used up"
+    );
+}
+
+#[tokio::test]
+async fn an_attach_that_stopped_half_way_is_finished_without_asking_for_an_invite() {
+    let w = World::new();
+    w.lapsed_account_and_a_return();
+    // What the first delivery left if it died after the record changed hands and before the
+    // quota was set: the record has the new subscription, the account still has no quota.
+    let new = Subscription::new(ID, "ana", "new@example.com", Plan::Gb500, Period::Monthly);
+    assert!(w.store.attach(OLD, &new, NOW).await.unwrap());
+    assert_eq!(w.api.quota_of("ana"), Some(0));
+
+    assert_eq!(
+        w.payment().handle(ID, NOW + 5).await.unwrap(),
+        Outcome::Returned
+    );
+    assert_eq!(w.api.quota_of("ana"), Some(500_000_000_000));
+    // Without the marker the retry asked for an invite, was told the name had an account, and
+    // mailed the customer a link to choose another name for their own account.
+    assert!(
+        w.api
+            .calls
+            .borrow()
+            .iter()
+            .all(|c| !c.starts_with("invite"))
+    );
+    assert!(w.names.get(ID).await.unwrap().is_none());
+    assert!(w.mails().is_empty());
+
+    // And again, after the token is gone.
+    assert_eq!(
+        w.payment().handle(ID, NOW + 10).await.unwrap(),
+        Outcome::Returned
+    );
+}
+
+#[tokio::test]
+async fn a_token_that_does_not_hold_leaves_the_lapsed_account_alone() {
+    let w = World::new();
+    w.lapsed_account_and_a_return();
+    w.provider.set_checkout(
+        ID,
+        Checkout {
+            email: "new@example.com".to_owned(),
+            username: Some("ana".to_owned()),
+            return_token: Some("NOT-THE-TOKEN".to_owned()),
+        },
+    );
+    // An ordinary first payment for a name that has an account: the customer is sent the
+    // link to choose another, and the account is as it was.
+    assert_eq!(
+        w.payment().handle(ID, NOW).await.unwrap(),
+        Outcome::NameTaken
+    );
+    assert!(w.store.get(OLD).await.unwrap().is_some());
+    assert_eq!(w.api.quota_of("ana"), Some(0));
+    assert!(w.invites().is_empty());
+}
+
+#[tokio::test]
+async fn a_token_expired_after_a_day_does_not_hold() {
+    let w = World::new();
+    w.lapsed_account_and_a_return();
+    assert_eq!(
+        w.payment()
+            .handle(ID, NOW + crate::returning::TOKEN_TTL + 1_000)
+            .await
+            .unwrap(),
+        Outcome::NameTaken
+    );
+    assert_eq!(w.api.quota_of("ana"), Some(0));
+}
+
+#[tokio::test]
+async fn an_account_that_is_not_lapsed_is_not_attached_to() {
+    let w = World::new();
+    w.lapsed_account_and_a_return();
+    let mut active = w.store.record(OLD);
+    active.lapsed_at = None;
+    w.store.insert(active);
+    assert_eq!(
+        w.payment().handle(ID, NOW).await.unwrap(),
+        Outcome::NameTaken
+    );
+    assert!(w.store.get(OLD).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn an_account_deleted_before_the_payment_is_an_ordinary_new_account() {
+    let w = World::new();
+    w.lapsed_account_and_a_return();
+    let mut gone = w.store.record(OLD);
+    gone.deleted_at = Some(NOW - DAY);
+    w.store.insert(gone);
+    w.api.users.borrow_mut().clear();
+    assert_eq!(
+        w.payment().handle(ID, NOW).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.invites(), [("ana".to_owned(), Some(500_000_000_000))]);
+}
+
+#[tokio::test]
+async fn a_returning_payment_for_an_account_that_was_never_made_makes_it() {
+    let w = World::new();
+    w.lapsed_account_and_a_return();
+    // The first invite was never used, so the server has no such user.
+    w.api.users.borrow_mut().clear();
+    assert_eq!(
+        w.payment().handle(ID, NOW).await.unwrap(),
+        Outcome::Provisioned
+    );
+    assert_eq!(w.invites(), [("ana".to_owned(), Some(500_000_000_000))]);
 }

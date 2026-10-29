@@ -224,6 +224,13 @@ pub trait Store {
     -> Result<bool>;
     /// Gives the claim back, after the invite could not be made, so that the next event tries.
     async fn release_invite(&self, subscription_id: &str) -> Result<()>;
+    /// A returning customer's new subscription takes over the account of the lapsed record
+    /// `old_id` (D14): the record becomes `new`'s subscription, with its plan and address, the
+    /// lapse and the notices cleared, and `attached_at` set to `at`. `true` if this call did
+    /// it; `false` if the old record is not live and lapsed, holds another username, or the
+    /// new subscription already has a record. In one step, so that two events handled at once
+    /// attach it once, and the deletion pass sees either the lapse or the new subscription.
+    async fn attach(&self, old_id: &str, new: &Subscription, at: i64) -> Result<bool>;
     /// Every record, deleted ones too.
     async fn all(&self) -> Result<Vec<Subscription>>;
     /// Appends to the deletion log, which is never rewritten.

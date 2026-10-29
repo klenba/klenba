@@ -499,6 +499,31 @@ impl Store for MemStore {
         Ok(())
     }
 
+    async fn attach(&self, old_id: &str, new: &Subscription, at: i64) -> Result<bool> {
+        let mut records = self.records.borrow_mut();
+        let usable = records.get(old_id).is_some_and(|old| {
+            old.deleted_at.is_none() && old.lapsed_at.is_some() && old.username == new.username
+        });
+        if !usable || records.contains_key(&new.subscription_id) {
+            return Ok(false);
+        }
+        let Some(mut record) = records.remove(old_id) else {
+            return Ok(false);
+        };
+        record.subscription_id = new.subscription_id.clone();
+        record.email = new.email.clone();
+        record.plan = new.plan;
+        record.period = new.period;
+        record.lapsed_at = None;
+        record.lapse_warned_at = None;
+        record.final_warned_at = None;
+        record.attached_at = Some(at);
+        records.insert(record.subscription_id.clone(), record);
+        drop(records);
+        self.inviting.borrow_mut().remove(old_id);
+        Ok(true)
+    }
+
     async fn put(&self, record: &Subscription) -> Result<()> {
         let mut record = record.clone();
         let mut records = self.records.borrow_mut();
@@ -692,6 +717,99 @@ pub mod store_contract {
             true,
         )?;
         store.release_invite("sub_a").await.map_err(fail)?;
+
+        // A returning customer's subscription takes over a lapsed record (D14), once, and
+        // only the lapsed record of its own username.
+        let mut old = Subscription::new(
+            "sub_old",
+            "olga",
+            "old@example.com",
+            Plan::Gb100,
+            Period::Monthly,
+        );
+        old.lapsed_at = Some(10);
+        old.lapse_warned_at = Some(11);
+        check(
+            "the lapsed record is kept",
+            store.claim(&old).await.map_err(fail)?,
+            true,
+        )?;
+        let new = Subscription::new(
+            "sub_new",
+            "olga",
+            "new@example.com",
+            Plan::Gb500,
+            Period::Yearly,
+        );
+        let other = Subscription::new(
+            "sub_new",
+            "someone",
+            "new@example.com",
+            Plan::Gb500,
+            Period::Yearly,
+        );
+        check(
+            "an attach under another username",
+            store.attach("sub_old", &other, 77).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "an attach to a record that is not lapsed",
+            store.attach("sub_a", &new, 77).await.map_err(fail)?,
+            false,
+        )?;
+        check(
+            "an attach",
+            store.attach("sub_old", &new, 77).await.map_err(fail)?,
+            true,
+        )?;
+        check(
+            "the old record is gone",
+            store.get("sub_old").await.map_err(fail)?,
+            None,
+        )?;
+        let attached = store
+            .get("sub_new")
+            .await
+            .map_err(fail)?
+            .ok_or("no attached record")?;
+        check(
+            "the attached record",
+            (
+                attached.username.as_str(),
+                attached.email.as_str(),
+                attached.plan,
+                attached.period,
+                attached.lapsed_at,
+                attached.lapse_warned_at,
+                attached.attached_at,
+            ),
+            (
+                "olga",
+                "new@example.com",
+                Plan::Gb500,
+                Period::Yearly,
+                None,
+                None,
+                Some(77),
+            ),
+        )?;
+        check(
+            "an attach again",
+            store.attach("sub_old", &new, 78).await.map_err(fail)?,
+            false,
+        )?;
+        store.put(&attached).await.map_err(fail)?;
+        check(
+            "a put keeps the attach",
+            store
+                .get("sub_new")
+                .await
+                .map_err(fail)?
+                .map(|r| r.attached_at),
+            Some(Some(77)),
+        )?;
+        store.release("sub_new").await.map_err(fail)?;
 
         // A notice is claimed once, by one caller, and a put cannot undo the claim.
         let lapse = Notice::LapseBegan;
