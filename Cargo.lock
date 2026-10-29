@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-api-conformance"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "futures",
  "klenba-client",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-billing"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "getrandom 0.4.3",
  "hmac",
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-billing-cron"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "console_error_panic_hook",
  "klenba-billing",
@@ -2147,7 +2147,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-billing-web"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "console_error_panic_hook",
  "klenba-billing",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-client"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-core"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "argon2",
  "bip39",
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-protocol"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.23.1",
  "klenba-core",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-rules"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-server"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "async-trait",
  "axum",
@@ -2268,7 +2268,7 @@ dependencies = [
 
 [[package]]
 name = "klenba-worker"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "bytes",
  "console_error_panic_hook",
