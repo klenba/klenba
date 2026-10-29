@@ -196,3 +196,46 @@ async fn an_invite_carries_the_quota_of_its_user() {
     assert_eq!(users["users"][0]["username"], "bob");
     assert_eq!(users["users"][0]["quota_bytes"], 100_000_000_000u64);
 }
+
+/// The hosted service asks whether a name can be given out before a customer pays, and a
+/// name held by an invite nobody has used yet is not free: it is not in the users' list.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_name_held_by_an_unused_invite_is_reserved() {
+    let w = worker().await;
+    let base = format!("{}/__test/{}", w.url, namespace());
+    let http = common::client();
+    let reserved = |name: &'static str| {
+        let http = http.clone();
+        let url = format!("{base}/v1/admin/users/{name}/reserved");
+        async move {
+            let answer = http
+                .get(url)
+                .bearer_auth(common::provisioning_token())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), 200);
+            answer.json::<serde_json::Value>().await.unwrap()["reserved"]
+                .as_bool()
+                .unwrap()
+        }
+    };
+    assert!(!reserved("bob").await, "nobody has the name");
+    let sent = http
+        .post(format!("{base}/v1/admin/invites"))
+        .bearer_auth(common::provisioning_token())
+        .json(&serde_json::json!({ "username": "bob" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), 200);
+    let code = sent.json::<serde_json::Value>().await.unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(reserved("bob").await, "an unused invite holds the name");
+    assert!(!reserved("alice").await, "another name is still free");
+    signup(&base, &code).await;
+    assert!(reserved("bob").await, "an account holds the name");
+}

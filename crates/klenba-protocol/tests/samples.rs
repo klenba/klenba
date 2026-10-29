@@ -193,6 +193,7 @@ fn admin_samples() {
             ],
         },
     );
+    check("admin_reserved", AdminReservedResponse { reserved: true });
     check(
         "admin_disabled_request",
         AdminDisabledRequest { disabled: true },

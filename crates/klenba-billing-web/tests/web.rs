@@ -447,6 +447,11 @@ async fn a_username_is_checked_against_the_records_and_the_server() {
     assert_eq!(username_is("fresh9").await, "free");
     assert_eq!(username_is("Not A Name").await, "invalid");
     assert_eq!(username_is("inuse").await, "taken", "a user the server has");
+    assert_eq!(
+        username_is("held9").await,
+        "taken",
+        "an invite nobody has used: the users list does not show it"
+    );
 
     // A customer who has paid holds the name, though the server has no such user yet.
     assert_eq!(

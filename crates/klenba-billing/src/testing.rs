@@ -66,7 +66,7 @@ pub struct FakeApi {
     pub invite_expires: RefCell<i64>,
     /// Making an invite fails while this is set.
     pub invite_down: RefCell<bool>,
-    /// Listing the users fails while this is set.
+    /// Listing the users, or asking whether a name is reserved, fails while this is set.
     pub users_down: RefCell<bool>,
 }
 
@@ -118,6 +118,18 @@ impl ProvisioningApi for FakeApi {
             return Err(Error("the users cannot be listed".into()));
         }
         Ok(self.users.borrow().clone())
+    }
+
+    async fn reserved(&self, username: &str) -> Result<bool> {
+        if *self.users_down.borrow() {
+            return Err(Error("the names cannot be asked about".into()));
+        }
+        Ok(self.has_user(username)
+            || self
+                .invites
+                .borrow()
+                .iter()
+                .any(|(name, _)| name == username))
     }
 
     async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool> {

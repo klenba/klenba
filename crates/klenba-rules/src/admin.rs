@@ -38,6 +38,17 @@ pub async fn users<S: AccountStore>(store: &S) -> ApiResult<Vec<(UserListing, Ve
     Ok(users)
 }
 
+/// Whether `username` cannot be given out at `now`: a user has it, or an invite for it is
+/// unused and unexpired. It asks the question that refuses an invite, so the two agree.
+pub async fn username_reserved<S: AccountStore>(
+    store: &S,
+    username: &str,
+    now: i64,
+) -> ApiResult<bool> {
+    let mut read = store.read_accounts().await?;
+    Ok(read.username_reserved(username, now).await?)
+}
+
 fn no_such_user(username: &str) -> ApiError {
     ApiError::new(ErrorCode::NotFound, format!("no user named `{username}`"))
 }

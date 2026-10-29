@@ -276,6 +276,10 @@ are in `tests/samples/` under `admin_*`.
 - `GET /v1/admin/users` returns `{"users": [...]}`, each with `username`, `disabled`,
   `usage_bytes` (the total of the namespaces the user owns), `quota_bytes` (`null`:
   unlimited) and `devices`.
+- `GET /v1/admin/users/{username}/reserved` returns `{"reserved": true}` when the name
+  cannot be given out: a user has it, or an invite for it is unused and has not expired.
+  That is the rule that refuses an invite for the name. A pending invite's name shows only
+  here, not in `users`.
 - `PUT /v1/admin/users/{username}/disabled`: `{"disabled": true}` returns 204. A
   disabled user's requests are `forbidden`.
 - `PUT /v1/admin/users/{username}/quota`: `{"quota_bytes": <n or null>}` returns 204.

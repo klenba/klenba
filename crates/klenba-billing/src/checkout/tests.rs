@@ -31,6 +31,20 @@ async fn a_name_is_free_unless_someone_has_it() {
     assert_eq!(check("").await, Availability::Invalid);
 }
 
+/// The users list does not show a name that an invite nobody has used holds, and the server
+/// refuses an invite for it, so the page must not tell the customer it is free.
+#[tokio::test]
+async fn a_name_held_by_an_unused_invite_is_taken() {
+    let store = MemStore::default();
+    let api = FakeApi::default();
+    api.invite("dora", None).await.unwrap();
+    assert!(!api.has_user("dora"), "no account yet");
+    assert_eq!(
+        availability(&store, &api, "dora").await.unwrap(),
+        Availability::Taken
+    );
+}
+
 #[tokio::test]
 async fn a_deleted_accounts_name_is_free_again() {
     let store = MemStore::default();

@@ -189,6 +189,11 @@ impl AccountsStub {
         self.call(&AccountsCall::AdminUsers).await
     }
 
+    pub async fn admin_reserved(&self, username: String, now: i64) -> ApiResult<bool> {
+        self.call(&AccountsCall::AdminReserved { username, now })
+            .await
+    }
+
     pub async fn admin_set_disabled(&self, username: String, disabled: bool) -> ApiResult<()> {
         self.call(&AccountsCall::AdminSetDisabled { username, disabled })
             .await

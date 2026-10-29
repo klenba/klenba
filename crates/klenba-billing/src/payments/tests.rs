@@ -577,6 +577,10 @@ impl ProvisioningApi for AnotherEventWhileInviting<'_> {
         self.world.api.users().await
     }
 
+    async fn reserved(&self, username: &str) -> Result<bool> {
+        self.world.api.reserved(username).await
+    }
+
     async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool> {
         self.world.api.set_quota(username, quota_bytes).await
     }

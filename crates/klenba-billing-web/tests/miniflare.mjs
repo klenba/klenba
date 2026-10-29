@@ -18,7 +18,8 @@ const [crate, port, storage] = process.argv.slice(2);
 // plan, active, for the username `<name>`, and `sub_gone` is cancelled; a transaction
 // `txn_<name>` started `sub_<name>`, `txn_pending…` has started none yet and `txn_missing`
 // is unknown) and the klenba admin API (a username that starts with `taken` has an account
-// already, and `inuse` is a user). It checks the
+// already, `inuse` is a user, and `held…` has an invite nobody has used, so is reserved but
+// not in the users list). It checks the
 // bearer tokens, records what it was asked, and shows it at `/__world`.
 const PRICE_500_MONTHLY = "pri_01m5w3z6893zexx1fd60fg11ay";
 const PADDLE_KEY = "paddle-test-key";
@@ -103,6 +104,11 @@ const server = createServer(async (req, res) => {
     world.users_calls += 1;
     const inuse = { username: "inuse", disabled: false, usage_bytes: 0, quota_bytes: null, devices: 1 };
     return reply(res, 200, { users: [inuse] });
+  }
+  if ((m = pathname.match(/^\/v1\/admin\/users\/([a-z0-9._-]+)\/reserved$/)) && req.method === "GET") {
+    // As the server answers: a user has the name, or an invite nobody has used does.
+    const held = m[1] === "inuse" || m[1].startsWith("held") || world.invites.some((i) => i.username === m[1]);
+    return reply(res, 200, { reserved: held });
   }
   if ((m = pathname.match(/^\/v1\/admin\/users\/([a-z0-9._-]+)\/quota$/)) && req.method === "PUT") {
     world.quota_calls.push({ username: m[1], quota: (await body(req)).quota_bytes });

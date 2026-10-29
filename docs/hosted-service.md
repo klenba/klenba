@@ -80,6 +80,12 @@ answered 500, so Paddle sends the event again; the rules are safe to run twice. 
 
 Never paste a key anywhere else.
 
+*Order of a deploy that adds an API route.* `klenba-billing-web` asks the API whether a name
+is reserved (`GET /v1/admin/users/{username}/reserved`, which sees the names that an unused
+invite holds and the users list does not). The API Worker must have that route first, so
+release the version (the tag deploys `klenba-worker`) and only then deploy
+`klenba-billing-web`; deployed first, the name check answers an error until the API catches up.
+
 *Email.* The invite and the warnings go out through Cloudflare Email Service's `send_email`
 binding (`EMAIL` in `crates/klenba-billing-web/wrangler.toml`), from `MAIL_FROM`
 (`noreply@klenba.app`), with replies to `support@klenba.app`. There is no key to set. It needs the

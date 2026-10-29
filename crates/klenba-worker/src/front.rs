@@ -68,6 +68,7 @@ pub enum Route<'a> {
     Wait,
     AdminInvite,
     AdminUsers,
+    AdminReserved(&'a str),
     AdminDisabled(&'a str),
     AdminQuota(&'a str),
     AdminDeleteUser(&'a str),
@@ -113,6 +114,7 @@ impl Route<'_> {
             Route::Wait => "wait",
             Route::AdminInvite => "admin_invite",
             Route::AdminUsers => "admin_users",
+            Route::AdminReserved(_) => "admin_reserved",
             Route::AdminDisabled(_) => "admin_disabled",
             Route::AdminQuota(_) => "admin_quota",
             Route::AdminDeleteUser(_) => "admin_delete_user",
@@ -130,9 +132,10 @@ impl Route<'_> {
     /// Which token opens this route, if it is an admin route.
     pub fn admin_scope(&self) -> Option<Scope> {
         match self {
-            Route::AdminInvite | Route::AdminUsers | Route::AdminQuota(_) => {
-                Some(Scope::Provisioning)
-            }
+            Route::AdminInvite
+            | Route::AdminUsers
+            | Route::AdminReserved(_)
+            | Route::AdminQuota(_) => Some(Scope::Provisioning),
             Route::AdminDisabled(_) | Route::AdminDeleteUser(_) => Some(Scope::Deletion),
             Route::AdminImportAccounts
             | Route::AdminImportNamespace(_)
@@ -187,6 +190,7 @@ pub fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
         (Method::Post, ["v1", "wait"]) => Route::Wait,
         (Method::Post, ["v1", "admin", "invites"]) => Route::AdminInvite,
         (Method::Get, ["v1", "admin", "users"]) => Route::AdminUsers,
+        (Method::Get, ["v1", "admin", "users", name, "reserved"]) => Route::AdminReserved(name),
         (Method::Put, ["v1", "admin", "users", name, "disabled"]) => Route::AdminDisabled(name),
         (Method::Put, ["v1", "admin", "users", name, "quota"]) => Route::AdminQuota(name),
         (Method::Delete, ["v1", "admin", "users", name]) => Route::AdminDeleteUser(name),
@@ -509,6 +513,9 @@ impl Front<'_> {
                 }
                 json(&AdminUsersResponse { users })
             }
+            Route::AdminReserved(name) => json(&AdminReservedResponse {
+                reserved: accounts.admin_reserved(name.to_owned(), now).await?,
+            }),
             Route::AdminDisabled(name) => {
                 let request: AdminDisabledRequest = self.json()?;
                 accounts
@@ -842,6 +849,10 @@ mod tests {
             (Method::Post, "/v1/admin/invites".to_owned()),
             (Method::Get, "/v1/admin/users".to_owned()),
             (
+                Method::Get,
+                "/v1/admin/users/secret-username/reserved".to_owned(),
+            ),
+            (
                 Method::Put,
                 "/v1/admin/users/secret-username/disabled".to_owned(),
             ),
@@ -916,6 +927,10 @@ mod tests {
         let routes = [
             (route(&Method::Post, "/v1/admin/invites"), "provisioning"),
             (route(&Method::Get, "/v1/admin/users"), "provisioning"),
+            (
+                route(&Method::Get, "/v1/admin/users/bob/reserved"),
+                "provisioning",
+            ),
             (
                 route(&Method::Put, "/v1/admin/users/bob/quota"),
                 "provisioning",

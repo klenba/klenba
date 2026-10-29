@@ -49,6 +49,18 @@ async fn the_users_come_back_with_their_usage_and_quota() {
 }
 
 #[tokio::test]
+async fn a_reserved_name_is_asked_of_the_server_by_its_own_route() {
+    let api = client(vec![
+        ok(200, r#"{"reserved":true}"#),
+        ok(200, r#"{"reserved":false}"#),
+        ok(500, ""),
+    ]);
+    assert!(api.reserved("dora").await.unwrap());
+    assert!(!api.reserved("eve").await.unwrap());
+    assert!(api.reserved("eve").await.is_err());
+}
+
+#[tokio::test]
 async fn a_quota_for_a_user_who_does_not_exist_yet_is_false_not_an_error() {
     let api = client(vec![
         ok(204, ""),

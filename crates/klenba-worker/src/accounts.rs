@@ -108,6 +108,11 @@ pub enum AccountsCall {
     },
     /// Every user, as [`ListedUser`]s.
     AdminUsers,
+    /// Whether `username` has an account or an unused, unexpired invite.
+    AdminReserved {
+        username: String,
+        now: i64,
+    },
     AdminSetDisabled {
         username: String,
         disabled: bool,
@@ -365,6 +370,9 @@ impl AccountsObject {
                     })
                     .collect::<Vec<_>>())
             }),
+            AccountsCall::AdminReserved { username, now } => {
+                run!(admin::username_reserved(&s, &username, now).await)
+            }
             AccountsCall::AdminSetDisabled { username, disabled } => {
                 run!(admin::set_disabled(&s, &username, disabled).await)
             }

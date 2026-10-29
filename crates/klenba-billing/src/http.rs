@@ -8,8 +8,8 @@
 //! does not open answers 404, and is an error here.
 
 use klenba_protocol::{
-    AdminDisabledRequest, AdminInviteRequest, AdminQuotaRequest, AdminUser, AdminUsersResponse,
-    ErrorBody,
+    AdminDisabledRequest, AdminInviteRequest, AdminQuotaRequest, AdminReservedResponse, AdminUser,
+    AdminUsersResponse, ErrorBody,
 };
 use serde::de::DeserializeOwned;
 
@@ -123,6 +123,12 @@ impl<H: Http> ProvisioningApi for AdminClient<H> {
     async fn users(&self) -> Result<Vec<AdminUser>> {
         let answer: AdminUsersResponse = self.json("GET", "/v1/admin/users", None).await?;
         Ok(answer.users)
+    }
+
+    async fn reserved(&self, username: &str) -> Result<bool> {
+        let path = user_path(username, "/reserved")?;
+        let answer: AdminReservedResponse = self.json("GET", &path, None).await?;
+        Ok(answer.reserved)
     }
 
     async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool> {

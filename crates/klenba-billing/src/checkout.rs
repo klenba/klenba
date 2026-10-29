@@ -31,8 +31,8 @@ pub async fn availability<S: Store, A: ProvisioningApi>(
     if store.live_by_username(username).await?.is_some() {
         return Ok(Availability::Taken);
     }
-    let users = api.users().await?;
-    Ok(if users.iter().any(|u| u.username == username) {
+    // The server's own answer: its users list leaves out a name that an unused invite holds.
+    Ok(if api.reserved(username).await? {
         Availability::Taken
     } else {
         Availability::Free

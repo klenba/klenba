@@ -330,6 +330,13 @@ pub struct AdminUsersResponse {
     pub users: Vec<AdminUser>,
 }
 
+/// Whether a username cannot be given out: it has an account, or an unused invite that has
+/// not expired. The same rule that refuses an invite for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminReservedResponse {
+    pub reserved: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminDisabledRequest {
     pub disabled: bool,

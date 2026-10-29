@@ -80,6 +80,9 @@ pub trait ProvisioningApi {
     /// user who does not exist yet.
     async fn invite(&self, username: &str, quota_bytes: Option<u64>) -> Result<Invited>;
     async fn users(&self) -> Result<Vec<AdminUser>>;
+    /// Whether the server would refuse an invite for `username`: a user has it, or an
+    /// invite for it is unused and unexpired. The users list does not show the second.
+    async fn reserved(&self, username: &str) -> Result<bool>;
     /// `Ok(false)`: no such user yet, as with an invite not yet used to sign up.
     async fn set_quota(&self, username: &str, quota_bytes: Option<u64>) -> Result<bool>;
 }
