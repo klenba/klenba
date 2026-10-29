@@ -22,7 +22,8 @@ use klenba_billing::payments::Chosen;
 use klenba_billing::signature;
 use serde::Deserialize;
 use worker::{
-    Context, Date, Env, Method, Request, Response, Result, console_error, console_log, event,
+    Context, Date, Env, Method, Request, Response, Result, ScheduleContext, ScheduledEvent,
+    console_error, console_log, event,
 };
 
 /// The commit this Worker was built from, as the API Worker reports its own.
@@ -51,6 +52,39 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             Response::error("not found", 404)
         }
     }
+}
+
+/// The daily cron trigger (`wrangler.toml`): the lapse pass (tasks 5.1 and 5.2). It puts every
+/// live record right with Paddle's state of the subscription, keeps a lapsed account's quota at
+/// zero and its usage for the deletion log, and sends the warnings that are due. It is here
+/// and not in `klenba-billing-cron` because it sets quotas, which that Worker's token cannot
+/// do (D8). It runs an hour before that Worker's deletion pass, so that the last warning is
+/// on record by the time the pass looks for it.
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    console_error_panic_hook::set_once();
+    let services = match events::Services::from_env(&env) {
+        Ok(services) => services,
+        Err(e) => {
+            console_error!("the lapse pass did not start: {e}");
+            return;
+        }
+    };
+    match services.lapse().daily(now()).await {
+        Ok(failures) if failures.is_empty() => console_log!("{}", lapse_pass_line(&failures)),
+        Ok(failures) => console_error!("{}", lapse_pass_line(&failures)),
+        Err(e) => console_error!("the lapse pass stopped: {e}"),
+    }
+}
+
+/// What a pass did, for the log: the subscriptions that failed and why, and never a name or
+/// an address. A pass that fails for one account has still done the rest.
+fn lapse_pass_line(failures: &[(String, klenba_billing::Error)]) -> String {
+    let mut line = format!("lapse pass: {} failed", failures.len());
+    for (id, error) in failures {
+        line.push_str(&format!("; {id} failed: {error}"));
+    }
+    line
 }
 
 /// Paddle's events. Nothing is believed until the signature verifies (task 4.2). A verified
@@ -233,6 +267,31 @@ async fn checkout_status(mut req: Request, env: &Env) -> Result<Response> {
             console_error!("checking a payment's status failed: {e}");
             status(500, "error")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lapse_pass_line_names_the_subscriptions_that_failed_and_nothing_personal() {
+        assert_eq!(lapse_pass_line(&[]), "lapse pass: 0 failed");
+        let failed = [
+            (
+                "sub_1".to_owned(),
+                klenba_billing::Error("sending mail failed: E_DAILY_LIMIT_EXCEEDED".into()),
+            ),
+            (
+                "sub_2".to_owned(),
+                klenba_billing::Error("the provider is down".into()),
+            ),
+        ];
+        assert_eq!(
+            lapse_pass_line(&failed),
+            "lapse pass: 2 failed; sub_1 failed: sending mail failed: E_DAILY_LIMIT_EXCEEDED; \
+             sub_2 failed: the provider is down"
+        );
     }
 }
 

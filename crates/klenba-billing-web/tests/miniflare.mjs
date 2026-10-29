@@ -41,6 +41,29 @@ async function body(req) {
 const server = createServer(async (req, res) => {
   const { pathname } = new URL(req.url, "http://world");
   if (pathname === "/__world") return reply(res, 200, world);
+  // The daily cron trigger, run now; a record put in the database for it to find; and a
+  // record as the database holds it.
+  if (pathname === "/__run") {
+    await (await mf.getWorker("billing")).scheduled({ cron: "0 3 * * *" });
+    return reply(res, 200, {});
+  }
+  if (pathname === "/__seed" && req.method === "POST") {
+    const r = await body(req);
+    await db
+      .prepare(
+        "INSERT INTO subscriptions (subscription_id, username, email, plan, period, lapsed_at, lapse_warned_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+      )
+      .bind(r.subscription_id, r.username, r.email, "gb500", "monthly", r.lapsed_at, r.lapse_warned_at)
+      .run();
+    return reply(res, 200, {});
+  }
+  if (pathname.startsWith("/__record/")) {
+    const row = await db
+      .prepare("SELECT * FROM subscriptions WHERE subscription_id = ?1")
+      .bind(pathname.slice("/__record/".length))
+      .first();
+    return reply(res, 200, row);
+  }
   // The mail the stand-in mailbox below was handed. A recipient that starts with `bounce`
   // is refused, as Cloudflare refuses an address it will not send to.
   if (pathname === "/__mail") {

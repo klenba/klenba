@@ -106,10 +106,23 @@ async fn a_refusal_carries_the_servers_message() {
     )]);
     let e = api.delete("ana").await.unwrap_err();
     assert!(
-        e.0.contains("DELETE /v1/admin/users/ana answered 400"),
+        e.0.contains("DELETE /v1/admin/users/{username} answered 400"),
         "{e}"
     );
     assert!(e.0.contains("not disabled"), "{e}");
+}
+
+#[tokio::test]
+async fn a_failure_names_the_route_and_not_the_username_in_it() {
+    let api = client(vec![ok(500, ""), ok(500, "")]);
+    let e = api.set_quota("ana", Some(0)).await.unwrap_err();
+    assert!(
+        e.0.contains("PUT /v1/admin/users/{username}/quota answered 500"),
+        "{e}"
+    );
+    assert!(!e.0.contains("ana"), "{e}");
+    let e = api.reserved("ana").await.unwrap_err();
+    assert!(!e.0.contains("ana"), "{e}");
 }
 
 #[tokio::test]

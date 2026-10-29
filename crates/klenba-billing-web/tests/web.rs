@@ -576,3 +576,115 @@ async fn the_delivery_that_makes_the_record_does_not_read_the_servers_again() {
     // A delivery that finds the record reads it, and then reconciles: also two.
     assert_eq!(second, 2, "a delivery that finds the record");
 }
+
+async fn seed(id: &str, username: &str, email: &str, lapsed_at: Option<i64>) {
+    let w = worker().await;
+    let sent = client()
+        .post(format!("{}/__seed", w.world_url))
+        .json(&serde_json::json!({
+            "subscription_id": id,
+            "username": username,
+            "email": email,
+            "lapsed_at": lapsed_at,
+            "lapse_warned_at": lapsed_at,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), 200);
+}
+
+/// The daily cron trigger, run now.
+async fn run_daily() {
+    let w = worker().await;
+    let ran = client()
+        .get(format!("{}/__run", w.world_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ran.status(), 200);
+}
+
+async fn record(id: &str) -> serde_json::Value {
+    let w = worker().await;
+    client()
+        .get(format!("{}/__record/{id}", w.world_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+const DAY: i64 = 86_400;
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_daily_pass_makes_a_cancelled_account_read_only_and_tells_the_customer_once() {
+    // `sub_gone…` is cancelled at Paddle; `inuse` has an account on the server.
+    seed("sub_gone1", "inuse", "lapsed1@example.com", None).await;
+    run_daily().await;
+    run_daily().await;
+
+    let kept = record("sub_gone1").await;
+    assert!(kept["lapsed_at"].is_i64(), "the lapse began: {kept}");
+    assert!(
+        kept["lapse_warned_at"].is_i64(),
+        "and the notice is noted: {kept}"
+    );
+    let asked = world().await["quota_calls"].clone();
+    assert!(
+        asked
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["username"] == "inuse" && c["quota"] == 0),
+        "the quota was set to zero: {asked}"
+    );
+    let mail = mail_to("lapsed1@example.com", "Your klenba subscription has ended").await;
+    assert_eq!(mail.len(), 1, "one notice, however many passes");
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_daily_pass_sends_the_last_reminder_once_when_it_falls_due() {
+    // The lapse began 54 days ago, so the reminder is due: 7 days before the 60th.
+    seed(
+        "sub_gone2",
+        "reminded2",
+        "reminded2@example.com",
+        Some(now() - 54 * DAY),
+    )
+    .await;
+    run_daily().await;
+    run_daily().await;
+
+    assert!(record("sub_gone2").await["final_warned_at"].is_i64());
+    let last = mail_to("reminded2@example.com", "Last reminder").await;
+    assert_eq!(last.len(), 1, "one reminder, however many passes");
+    let first = mail_to(
+        "reminded2@example.com",
+        "Your klenba subscription has ended",
+    )
+    .await;
+    assert!(first.is_empty(), "the first notice went out on day 0");
+}
+
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn a_payment_on_day_twenty_ends_the_lapse() {
+    // `sub_paid20` is active at Paddle again, though the record says it lapsed 20 days ago.
+    seed(
+        "sub_paid20",
+        "paid20",
+        "paid20@example.com",
+        Some(now() - 20 * DAY),
+    )
+    .await;
+    run_daily().await;
+
+    let kept = record("sub_paid20").await;
+    assert!(kept["lapsed_at"].is_null(), "{kept}");
+    assert!(kept["lapse_warned_at"].is_null(), "{kept}");
+}

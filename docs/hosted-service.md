@@ -9,7 +9,7 @@ built. Nothing here is done by a version tag: the owner deploys each Worker by h
 | Worker | Directory | Reachable | Holds | Can |
 | --- | --- | --- | --- | --- |
 | klenba (the API) | `crates/klenba-worker` | `api.klenba.app` | the admin token, and the two scoped tokens it checks | everything the server does |
-| klenba-billing | `crates/klenba-billing-web` | public | the provisioning token | create invites, list users, set quotas; **cannot** disable or delete |
+| klenba-billing | `crates/klenba-billing-web` | public | the provisioning token | create invites, list users, set quotas; **cannot** disable or delete. Runs the daily lapse pass (below) |
 | klenba-billing-cron | `crates/klenba-billing-cron` | nobody: no route, no fetch handler | the deletion token | disable and delete users; **cannot** create accounts or set quotas |
 
 You keep the admin token. Neither billing Worker holds it. The billing Workers share one
@@ -103,6 +103,25 @@ was written, so test delivery before you rely on it:
    raises over time; a refusal appears in the Worker's log as
    `sending mail failed: E_DAILY_LIMIT_EXCEEDED`. The code is all the log keeps of a failure:
    never an address.
+
+*The daily lapse pass.* `klenba-billing-web` also runs a cron at 03:00 UTC, an hour before the
+deletion pass (`[triggers]` in its `wrangler.toml`; a deploy sets it up). For each live
+record it reads the subscription from Paddle and puts the account right: a cancelled
+subscription whose term has ended is made read-only (quota zero) and the customer is
+emailed the deletion date; a subscription paid again clears the lapse and restores the
+plan's quota; a lapse 53 days old or more gets the last reminder, 7 days before the
+deletion. It also keeps a lapsed account's usage for the deletion log. Each notice goes
+out once, however many passes run. Read it in the Worker's logs (`npx wrangler tail`):
+
+```
+lapse pass: 0 failed
+lapse pass: 1 failed; sub_01h... failed: sending mail failed: E_DAILY_LIMIT_EXCEEDED
+```
+
+A subscription that fails is tried again the next day, and the others are done. The
+deletion pass will not delete an account whose last reminder is not recorded, so a failing
+sender stops deletions as well as emails. Events already do the same work as they arrive;
+the pass is what catches a missed one.
 
 *The checkout pages.* `site/public/checkout.html` and `welcome.html` are served by `site`
 with the other pages (`npx wrangler@4.145.0 deploy` in `site`), at `klenba.app/checkout`.

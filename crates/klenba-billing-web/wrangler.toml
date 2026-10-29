@@ -14,6 +14,11 @@ routes = [{ pattern = "pay.klenba.app", custom_domain = true }]
 [build]
 command = "worker-build --release"
 
+# The daily lapse pass (tasks 5.1 and 5.2), an hour before klenba-billing-cron's deletion
+# pass (04:00 UTC), so that the last warning is on record when that pass looks for it.
+[triggers]
+crons = ["0 3 * * *"]
+
 [vars]
 # The API Worker it provisions accounts on.
 KLENBA_API_URL = "https://api.klenba.app"

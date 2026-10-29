@@ -54,9 +54,22 @@ impl<H: Http> AdminClient<H> {
         let response = self.call(method, path, body).await?;
         serde_json::from_str(&response.body).map_err(|_| {
             Error(format!(
-                "{method} {path}: an answer that is not as expected"
+                "{method} {}: an answer that is not as expected",
+                route_of(path)
             ))
         })
+    }
+}
+
+/// A path for a message: the username in `/v1/admin/users/<username>/…` left out, since an
+/// error ends up in the log, and a log never holds one.
+fn route_of(path: &str) -> String {
+    match path.strip_prefix("/v1/admin/users/") {
+        Some(rest) => {
+            let after = rest.find('/').map_or("", |i| &rest[i..]);
+            format!("/v1/admin/users/{{username}}{after}")
+        }
+        None => path.to_owned(),
     }
 }
 
@@ -67,7 +80,8 @@ fn failed(method: &str, path: &str, response: &Response) -> Error {
         .map(|e| format!(": {}", e.message))
         .unwrap_or_default();
     Error(format!(
-        "{method} {path} answered {}{said}",
+        "{method} {} answered {}{said}",
+        route_of(path),
         response.status
     ))
 }
