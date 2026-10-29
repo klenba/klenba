@@ -120,6 +120,13 @@ pub async fn handle(env: &Env, body: &[u8], now: i64) -> Result<()> {
         return Ok(());
     };
     let began = Date::now().as_millis();
+    // A delivery that Paddle gives up on is cut off before it finishes, so only a line
+    // written on arrival shows that it came; its time is the gap to the next line.
+    console_log!(
+        "event {} ({}) on {subscription_id}: started",
+        event.id,
+        event.kind
+    );
     let services = Services::from_env(env)?;
     let outcome = services.payment().handle(subscription_id, now).await?;
     // The IDs, the outcome and how long it took (Paddle gives an endpoint five seconds):
@@ -133,5 +140,11 @@ pub async fn handle(env: &Env, body: &[u8], now: i64) -> Result<()> {
     if services.store.get(subscription_id).await?.is_some() {
         services.lapse().reconcile(subscription_id, now).await?;
     }
+    console_log!(
+        "event {} ({}) on {subscription_id}: finished in {} ms",
+        event.id,
+        event.kind,
+        Date::now().as_millis() - began
+    );
     Ok(())
 }
