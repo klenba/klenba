@@ -25,7 +25,7 @@ const PRICE_500_MONTHLY = "pri_01m5w3z6893zexx1fd60fg11ay";
 const PADDLE_KEY = "paddle-test-key";
 const PROVISIONING_TOKEN = "test-provisioning-token";
 
-const world = { invites: [], quota_calls: [], users_calls: 0, mail: [] };
+const world = { invites: [], quota_calls: [], users_calls: 0, subscription_reads: {}, mail: [] };
 
 function reply(res, status, body) {
   res.writeHead(status, { "content-type": "application/json" });
@@ -62,6 +62,7 @@ const server = createServer(async (req, res) => {
   let m;
   if ((m = pathname.match(/^\/subscriptions\/sub_([a-z0-9]+)$/))) {
     const name = m[1];
+    world.subscription_reads[name] = (world.subscription_reads[name] ?? 0) + 1;
     if (name === "missing") return reply(res, 404, { error: { code: "not_found" } });
     const gone = name.startsWith("gone");
     return reply(res, 200, {

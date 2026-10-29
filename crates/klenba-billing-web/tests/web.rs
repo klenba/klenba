@@ -553,3 +553,26 @@ async fn the_status_takes_only_a_transaction_id_and_keeps_it_out_of_the_log() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert!(!w.log().contains("txn_logcheck1"));
 }
+
+/// The first delivery of a purchase made the invite and the mail, and Paddle gives an
+/// endpoint five seconds: it does not then read Paddle and the API again to put right a
+/// record it has just made. A later delivery, which finds the record, does.
+#[tokio::test]
+#[ignore = "needs Node.js and worker-build: run with --ignored"]
+async fn the_delivery_that_makes_the_record_does_not_read_the_servers_again() {
+    let reads = || async {
+        world().await["subscription_reads"]["speedy1"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    let body = event("subscription.created", Some("sub_speedy1"));
+    assert_eq!(deliver(&body).await, 200);
+    let first = reads().await;
+    assert_eq!(deliver(&body).await, 200);
+    let second = reads().await - first;
+    // The handler reads the subscription, and so does the checkout's details: two. Putting
+    // the record right would be a third.
+    assert_eq!(first, 2, "the delivery that made the record");
+    // A delivery that finds the record reads it, and then reconciles: also two.
+    assert_eq!(second, 2, "a delivery that finds the record");
+}

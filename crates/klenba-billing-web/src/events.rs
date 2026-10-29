@@ -7,7 +7,7 @@ use klenba_billing::cloudflare::{D1Names, D1Pickups, D1Store, FetchHttp};
 use klenba_billing::http::AdminClient;
 use klenba_billing::lapse::Lapse;
 use klenba_billing::paddle::{PaddleClient, Prices, parse_event};
-use klenba_billing::payments::FirstPayment;
+use klenba_billing::payments::{FirstPayment, Outcome};
 use klenba_billing::returning::System;
 use klenba_billing::{Error, Result, Store};
 use worker::{Date, Env, console_log};
@@ -128,6 +128,8 @@ pub async fn handle(env: &Env, body: &[u8], now: i64) -> Result<()> {
         event.kind
     );
     let services = Services::from_env(env)?;
+    // Read before the payment is handled: a record that is not there yet is made by this event.
+    let first = services.store.get(subscription_id).await?.is_none();
     let outcome = services.payment().handle(subscription_id, now).await?;
     // The IDs, the outcome and how long it took (Paddle gives an endpoint five seconds):
     // never an address, a name or a code.
@@ -137,7 +139,12 @@ pub async fn handle(env: &Env, body: &[u8], now: i64) -> Result<()> {
         event.kind,
         Date::now().as_millis() - began
     );
-    if services.store.get(subscription_id).await?.is_some() {
+    // A record made by this very event has the provider's state of a moment ago, and its
+    // invite carries the plan's quota, so there is nothing to put right; reading both
+    // servers again made the first delivery of a purchase run past Paddle's five seconds.
+    // A change after that arrives as an event of its own, and the daily pass puts it right.
+    let just_made = first && outcome == Outcome::Provisioned;
+    if !just_made && services.store.get(subscription_id).await?.is_some() {
         services.lapse().reconcile(subscription_id, now).await?;
     }
     console_log!(
