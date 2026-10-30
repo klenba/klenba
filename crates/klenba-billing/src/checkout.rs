@@ -52,15 +52,18 @@ pub enum Landing {
     Expired,
     /// The name was taken after the payment, and the customer has a link to choose another.
     NameTaken,
+    /// A returning customer's payment went to their own account, which needs no invite.
+    Returned,
 }
 
-pub struct Return<'a, T, K, N> {
+pub struct Return<'a, T, K, N, S> {
     pub transactions: &'a T,
     pub pickups: &'a K,
     pub names: &'a N,
+    pub store: &'a S,
 }
 
-impl<T: Transactions, K: Pickups, N: NameRequests> Return<'_, T, K, N> {
+impl<T: Transactions, K: Pickups, N: NameRequests, S: Store> Return<'_, T, K, N, S> {
     /// What to tell the customer who paid in `transaction_id`, at `now` (unix seconds). The
     /// transaction's ID is all they hold, as unguessable as the code it leads to.
     pub async fn landing(&self, transaction_id: &str, now: i64) -> Result<Landing> {
@@ -81,6 +84,13 @@ impl<T: Transactions, K: Pickups, N: NameRequests> Return<'_, T, K, N> {
         }
         if self.names.get(&subscription_id).await?.is_some() {
             return Ok(Landing::NameTaken);
+        }
+        // A payment that attached a lapsed account made no invite: the record the payment
+        // took over is the sign that it was handled.
+        if let Some(record) = self.store.get(&subscription_id).await?
+            && record.attached_at.is_some()
+        {
+            return Ok(Landing::Returned);
         }
         Ok(Landing::Pending)
     }

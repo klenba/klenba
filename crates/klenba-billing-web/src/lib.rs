@@ -339,6 +339,7 @@ async fn checkout_status(mut req: Request, env: &Env) -> Result<Response> {
         Ok(Landing::AlreadyShown) => status(200, "already_shown"),
         Ok(Landing::Expired) => status(200, "expired"),
         Ok(Landing::NameTaken) => status(200, "name_taken"),
+        Ok(Landing::Returned) => status(200, "returned"),
         Err(e) => {
             console_error!("checking a payment's status failed: {e}");
             status(500, "error")

@@ -76,6 +76,7 @@ struct World {
     transactions: FakeTransactions,
     pickups: MemPickups,
     names: MemNames,
+    store: MemStore,
 }
 
 impl World {
@@ -84,6 +85,7 @@ impl World {
             transactions: FakeTransactions::default(),
             pickups: MemPickups::default(),
             names: MemNames::default(),
+            store: MemStore::default(),
         }
     }
 
@@ -112,6 +114,7 @@ impl World {
             transactions: &self.transactions,
             pickups: &self.pickups,
             names: &self.names,
+            store: &self.store,
         }
         .landing(TXN, now)
         .await
@@ -194,8 +197,27 @@ async fn a_provider_that_cannot_be_asked_is_an_error() {
         transactions: &w.transactions,
         pickups: &w.pickups,
         names: &w.names,
+        store: &w.store,
     }
     .landing(TXN, NOW)
     .await;
     assert!(answer.is_err());
+}
+
+#[tokio::test]
+async fn a_payment_that_returned_to_a_lapsed_account_says_so() {
+    let w = World::new();
+    w.paid(Some(SUB));
+    assert_eq!(w.landing(NOW).await, Landing::Pending, "nothing yet");
+    let mut record = Subscription::new(SUB, "ana", "ana@example.com", Plan::Gb100, Period::Monthly);
+    w.store.insert(record.clone());
+    assert_eq!(
+        w.landing(NOW).await,
+        Landing::Pending,
+        "an ordinary record is not a return"
+    );
+    record.attached_at = Some(NOW);
+    w.store.insert(record);
+    assert_eq!(w.landing(NOW + 1).await, Landing::Returned);
+    assert_eq!(w.landing(NOW + 2).await, Landing::Returned, "every time");
 }

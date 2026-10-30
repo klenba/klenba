@@ -91,11 +91,12 @@ impl Services {
     }
 
     /// The page a customer returns to after paying.
-    pub fn returning(&self) -> Return<'_, PaddleClient<FetchHttp>, D1Pickups, D1Names> {
+    pub fn returning(&self) -> Return<'_, PaddleClient<FetchHttp>, D1Pickups, D1Names, D1Store> {
         Return {
             transactions: &self.paddle,
             pickups: &self.pickups,
             names: &self.names,
+            store: &self.store,
         }
     }
 

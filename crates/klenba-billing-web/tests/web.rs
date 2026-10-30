@@ -829,6 +829,12 @@ async fn a_returning_customer_who_pays_gets_their_account_back_without_an_invite
     let invite = mail_to("retpay1@example.com", "Your klenba invite code").await;
     assert!(invite.is_empty(), "no invite mail");
 
+    // The page after paying has no code to wait for: it says the account is back, every time.
+    for _ in 0..2 {
+        let (code, body) = landing_of("txn_retpay1").await;
+        assert_eq!((code, body["status"].as_str()), (200, Some("returned")));
+    }
+
     // The token was used up: the same payment handled again changes nothing.
     assert_eq!(
         deliver(&event("subscription.created", Some("sub_retpay1"))).await,

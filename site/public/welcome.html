@@ -47,6 +47,11 @@
 <p>You do not need to pay again. We emailed you a link to choose another username. If it has not arrived, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
 </section>
 
+<section id="returned" hidden>
+<p class="lede">Welcome back. Your account is active again.</p>
+<p>Your plan is restored and uploads work as before. Nothing else to set up: your devices sign in with the password you already have.</p>
+</section>
+
 <section id="expired" hidden>
 <p class="lede">Your invite expired before it was used.</p>
 <p>Write to <a href="mailto:support@klenba.app">support@klenba.app</a> and we will send you a new one.</p>
@@ -99,6 +104,8 @@ function ask(left) {
       show("shown");
     } else if (body.status === "name_taken") {
       show("taken");
+    } else if (body.status === "returned") {
+      show("returned");
     } else if (body.status === "expired") {
       show("expired");
     } else if (left > 0) {
