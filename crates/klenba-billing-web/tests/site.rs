@@ -81,7 +81,7 @@ fn the_page_after_paying_gives_the_signup_command_and_the_recovery_words_warning
 
 #[test]
 fn neither_page_is_for_search_engines_yet() {
-    for name in ["checkout.html", "welcome.html"] {
+    for name in ["checkout.html", "welcome.html", "choose-name.html"] {
         assert!(
             page(name).contains(r#"<meta name="robots" content="noindex">"#),
             "{name}"
@@ -127,4 +127,28 @@ fn the_checkout_has_the_returning_path_that_the_emails_tell_a_customer_to_choose
     for needed in ["/v1/return/ask", "/v1/return/check", "return_token"] {
         assert!(html.contains(needed), "{needed}");
     }
+}
+
+#[test]
+fn the_link_in_the_name_taken_email_opens_a_page_that_chooses_another_name() {
+    use klenba_billing::mail;
+
+    let link = mail::name_taken_message("ana@example.com", "TOKEN").body;
+    assert!(
+        link.contains(&format!("{}#TOKEN", mail::CHOOSE_NAME_URL)),
+        "{link}"
+    );
+    assert_eq!(mail::CHOOSE_NAME_URL, "https://klenba.app/choose-name");
+
+    // The token stays in the fragment and goes to the Worker in a body, like the transaction's ID.
+    let choose = page("choose-name.html");
+    let script = page("choose.js");
+    assert!(choose.contains("location.hash") && choose.contains("/choose.js"));
+    assert!(script.contains("/v1/choose-name"));
+    assert!(!choose.contains("location.search") && !script.contains("location.search"));
+
+    // The page after paying offers the same form with the token the Worker gave it.
+    let welcome = page("welcome.html");
+    assert!(welcome.contains("setUpChoose(body.token"));
+    assert!(welcome.contains("/choose.js"));
 }

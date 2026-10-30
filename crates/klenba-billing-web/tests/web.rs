@@ -320,6 +320,14 @@ async fn a_name_taken_after_payment_keeps_the_payment_and_lets_the_customer_choo
         .collect();
     assert_eq!(token.len(), 26);
 
+    // The page that holds the transaction's ID is handed the token, as often as it asks.
+    for _ in 0..2 {
+        let (code, body) = landing_of("txn_taken1").await;
+        assert_eq!(code, 200);
+        assert_eq!(body["status"], "name_taken");
+        assert_eq!(body["token"], token.as_str());
+    }
+
     let choose = |token: &str, username: &str| {
         let w = worker();
         let body = serde_json::json!({ "token": token, "username": username });
@@ -344,12 +352,17 @@ async fn a_name_taken_after_payment_keeps_the_payment_and_lets_the_customer_choo
         chosen.headers()["access-control-allow-origin"],
         "https://klenba.app"
     );
-    assert_eq!(
-        chosen.json::<serde_json::Value>().await.unwrap()["status"],
-        "provisioned"
+    let chosen = chosen.json::<serde_json::Value>().await.unwrap();
+    assert_eq!(chosen["status"], "provisioned");
+    assert!(
+        chosen["code"].as_str().is_some_and(|c| c.len() == 32),
+        "the code is on the page this once: {chosen}"
     );
-    // Chosen again, it is the same account; another name is refused.
-    assert_eq!(choose(&token, "fresh1").await.status(), 200);
+    // Chosen again, it is the same account, and the code is not shown twice; another name
+    // is refused.
+    let again = choose(&token, "fresh1").await;
+    assert_eq!(again.status(), 200);
+    assert!(again.json::<serde_json::Value>().await.unwrap()["code"].is_null());
     assert_eq!(choose(&token, "fresh2").await.status(), 409);
 
     let seen = world().await;

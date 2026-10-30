@@ -177,12 +177,11 @@ async fn a_name_taken_after_payment_says_so_and_then_shows_the_code_of_the_name_
             mailed_at: None,
         },
     );
-    assert_eq!(w.landing(NOW).await, Landing::NameTaken);
-    assert_eq!(
-        w.landing(NOW + 1).await,
-        Landing::NameTaken,
-        "as often as asked"
-    );
+    let taken = Landing::NameTaken {
+        token: "T".repeat(26),
+    };
+    assert_eq!(w.landing(NOW).await, taken);
+    assert_eq!(w.landing(NOW + 1).await, taken, "as often as asked");
 
     w.invite(NOW + 1_000);
     assert!(matches!(w.landing(NOW + 2).await, Landing::Code { .. }));
@@ -220,4 +219,55 @@ async fn a_payment_that_returned_to_a_lapsed_account_says_so() {
     w.store.insert(record);
     assert_eq!(w.landing(NOW + 1).await, Landing::Returned);
     assert_eq!(w.landing(NOW + 2).await, Landing::Returned, "every time");
+}
+
+#[tokio::test]
+async fn the_holder_of_a_token_is_told_what_the_holder_of_the_payment_is() {
+    let w = World::new();
+    let token = "T".repeat(26);
+    w.names.requests.borrow_mut().insert(
+        SUB.to_owned(),
+        NameRequest {
+            subscription_id: SUB.to_owned(),
+            email: "ana@example.com".into(),
+            token: token.clone(),
+            created_at: NOW,
+            mailed_at: None,
+        },
+    );
+    let by_token = |now: i64| {
+        let (w, token) = (&w, token.clone());
+        async move {
+            Return {
+                transactions: &w.transactions,
+                pickups: &w.pickups,
+                names: &w.names,
+                store: &w.store,
+            }
+            .landing_for_token(&token, now)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        by_token(NOW).await,
+        Landing::NameTaken {
+            token: token.clone()
+        }
+    );
+
+    w.invite(NOW + 1_000);
+    assert!(matches!(by_token(NOW + 1).await, Landing::Code { .. }));
+    assert_eq!(by_token(NOW + 2).await, Landing::AlreadyShown, "once");
+
+    let strangers = Return {
+        transactions: &w.transactions,
+        pickups: &w.pickups,
+        names: &w.names,
+        store: &w.store,
+    }
+    .landing_for_token("NOBODYS", NOW)
+    .await
+    .unwrap();
+    assert_eq!(strangers, Landing::Pending, "no token, nothing said");
 }

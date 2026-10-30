@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Choose a username: klenba</title>
+<meta name="description" content="Choose another klenba username.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="/">klenba</a>
+<nav aria-label="Main">
+<a href="/pricing">Pricing</a>
+<a href="/install">Install</a>
+<a href="/privacy">Privacy</a>
+<a href="/contact">Contact</a>
+</nav>
+</header>
+<main>
+<h1>Choose another username</h1>
+
+<section id="ask">
+<p class="lede">Your payment is kept. The username you chose was taken by someone else just before it went through.</p>
+<p>Choose another and your account is made at once. You do not need to pay again.</p>
+<label class="field" for="choose-username">Another username</label>
+<div class="inline">
+<input type="text" id="choose-username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64">
+<button type="button" class="button" id="choose-go">Choose this username</button>
+</div>
+<p id="choose-status" class="status" aria-live="polite"></p>
+</section>
+
+<section id="code-box" hidden>
+<p class="lede">Your account is ready. Here is your invite code:</p>
+<code class="code" id="code"></code>
+<p class="note"><strong>This page shows the code once</strong>, so copy it now. We have also emailed it to the address you paid with. The code can be used once, and expires on <span id="expires"></span>.</p>
+<h2>Sign up</h2>
+<ol>
+<li>Install klenba, following <a href="/install">the install guide</a>.</li>
+<li>Run this command, and enter the code when it asks for it:
+<pre><code>klenba signup https://api.klenba.app</code></pre></li>
+<li>klenba asks you to set a password, then shows you <strong>24 recovery words</strong>. Write them on paper and keep them somewhere safe. If you forget your password, they are the only way back into your account, and nobody at klenba can recover it for you.</li>
+</ol>
+</section>
+
+<section id="emailed" hidden>
+<p class="lede">Your account is ready.</p>
+<p>We emailed the invite code to the address you paid with. If it has not arrived, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
+</section>
+
+<section id="nolink" hidden>
+<p class="lede">This page needs the link in the email we sent you.</p>
+<p>Open that link, or write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
+</section>
+</main>
+<footer>
+<nav aria-label="Legal">
+<a href="/terms">Terms of service</a>
+<a href="/privacy">Privacy policy</a>
+<a href="/refunds">Refund policy</a>
+<a href="/contact">Contact</a>
+</nav>
+<p>klenba is operated by Yuri Tománek, Australia.</p>
+</footer>
+<script src="/choose.js"></script>
+<script>
+var token = location.hash.slice(1);
+
+if (/^[A-Za-z0-9]{20,64}$/.test(token)) {
+  setUpChoose(token, function (made) {
+    document.getElementById("ask").hidden = true;
+    if (made.code) {
+      document.getElementById("code").textContent = made.code;
+      document.getElementById("expires").textContent =
+        new Date(made.expires_at * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+      document.getElementById("code-box").hidden = false;
+    } else {
+      document.getElementById("emailed").hidden = false;
+    }
+  });
+} else {
+  document.getElementById("ask").hidden = true;
+  document.getElementById("nolink").hidden = false;
+}
+</script>
+</body>
+</html>

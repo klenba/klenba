@@ -51,7 +51,9 @@ pub enum Landing {
     /// The invite ended before the code was used.
     Expired,
     /// The name was taken after the payment, and the customer has a link to choose another.
-    NameTaken,
+    /// The token is the link's: the page holding the transaction's ID is as entitled to it as
+    /// to the invite code, and offers the choice at once.
+    NameTaken { token: String },
     /// A returning customer's payment went to their own account, which needs no invite.
     Returned,
 }
@@ -70,6 +72,20 @@ impl<T: Transactions, K: Pickups, N: NameRequests, S: Store> Return<'_, T, K, N,
         let Some(subscription_id) = self.transactions.subscription_of(transaction_id).await? else {
             return Ok(Landing::Pending);
         };
+        self.landing_of(&subscription_id, now).await
+    }
+
+    /// What to tell the customer who holds the token of a name request, as `landing` does for
+    /// the one who holds the transaction's ID: after they choose a name, the code once.
+    pub async fn landing_for_token(&self, token: &str, now: i64) -> Result<Landing> {
+        let Some(request) = self.names.by_token(token).await? else {
+            return Ok(Landing::Pending);
+        };
+        self.landing_of(&request.subscription_id, now).await
+    }
+
+    async fn landing_of(&self, subscription_id: &str, now: i64) -> Result<Landing> {
+        let subscription_id = subscription_id.to_owned();
         if let Some(pickup) = self.pickups.get(&subscription_id).await? {
             if pickup.expires_at <= now {
                 return Ok(Landing::Expired);
@@ -82,8 +98,10 @@ impl<T: Transactions, K: Pickups, N: NameRequests, S: Store> Return<'_, T, K, N,
                 expires_at: pickup.expires_at,
             });
         }
-        if self.names.get(&subscription_id).await?.is_some() {
-            return Ok(Landing::NameTaken);
+        if let Some(request) = self.names.get(&subscription_id).await? {
+            return Ok(Landing::NameTaken {
+                token: request.token,
+            });
         }
         // A payment that attached a lapsed account made no invite: the record the payment
         // took over is the sign that it was handled.

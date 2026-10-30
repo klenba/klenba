@@ -44,7 +44,18 @@
 
 <section id="taken" hidden>
 <p class="lede">Your payment went through, but someone else took your username a moment earlier.</p>
-<p>You do not need to pay again. We emailed you a link to choose another username. If it has not arrived, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
+<p>You do not need to pay again. Choose another username here, or use the link we emailed you. If it has not arrived, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
+<label class="field" for="choose-username">Another username</label>
+<div class="inline">
+<input type="text" id="choose-username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64">
+<button type="button" class="button" id="choose-go">Choose this username</button>
+</div>
+<p id="choose-status" class="status" aria-live="polite"></p>
+</section>
+
+<section id="emailed" hidden>
+<p class="lede">Your account is ready.</p>
+<p>We emailed the invite code to the address you paid with. If it has not arrived, write to <a href="mailto:support@klenba.app">support@klenba.app</a>.</p>
 </section>
 
 <section id="returned" hidden>
@@ -71,6 +82,7 @@
 </nav>
 <p>klenba is operated by Yuri Tománek, Australia.</p>
 </footer>
+<script src="/choose.js"></script>
 <script>
 var BILLING = "https://pay.klenba.app";
 var TRIES = 45;
@@ -104,6 +116,17 @@ function ask(left) {
       show("shown");
     } else if (body.status === "name_taken") {
       show("taken");
+      setUpChoose(body.token, function (made) {
+        document.getElementById("taken").hidden = true;
+        if (made.code) {
+          document.getElementById("code").textContent = made.code;
+          document.getElementById("expires").textContent =
+            new Date(made.expires_at * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+          show("code-box");
+        } else {
+          show("emailed");
+        }
+      });
     } else if (body.status === "returned") {
       show("returned");
     } else if (body.status === "expired") {

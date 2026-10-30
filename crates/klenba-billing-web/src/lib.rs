@@ -204,7 +204,24 @@ async fn choose_name(mut req: Request, env: &Env) -> Result<Response> {
         .choose(&body.token, &body.username, now())
         .await
     {
-        Ok(Chosen::Provisioned) => status(200, "provisioned"),
+        Ok(Chosen::Provisioned) => {
+            // The code goes on the page once, as it does after paying; the mail has it too.
+            let landing = services
+                .returning()
+                .landing_for_token(&body.token, now())
+                .await;
+            match landing {
+                Ok(Landing::Code { code, expires_at }) => reply(
+                    200,
+                    &serde_json::json!({ "status": "provisioned", "code": code, "expires_at": expires_at }),
+                ),
+                Ok(_) => status(200, "provisioned"),
+                Err(e) => {
+                    console_error!("showing a chosen name's code failed: {e}");
+                    status(200, "provisioned")
+                }
+            }
+        }
         Ok(Chosen::NoSuchToken) => status(404, "unknown"),
         Ok(Chosen::Invalid) => status(400, "invalid"),
         Ok(Chosen::Taken) => status(409, "taken"),
@@ -338,7 +355,10 @@ async fn checkout_status(mut req: Request, env: &Env) -> Result<Response> {
         ),
         Ok(Landing::AlreadyShown) => status(200, "already_shown"),
         Ok(Landing::Expired) => status(200, "expired"),
-        Ok(Landing::NameTaken) => status(200, "name_taken"),
+        Ok(Landing::NameTaken { token }) => reply(
+            200,
+            &serde_json::json!({ "status": "name_taken", "token": token }),
+        ),
         Ok(Landing::Returned) => status(200, "returned"),
         Err(e) => {
             console_error!("checking a payment's status failed: {e}");
