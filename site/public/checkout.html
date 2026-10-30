@@ -53,12 +53,16 @@
 <div id="return-box" hidden>
 <p>Your subscription ended and your account has not been deleted yet. Enter your username and we email a code to the address on the account, to show it is yours. Pay again and your files and uploads are back as you left them.</p>
 <label class="field" for="return-username">Your username</label>
+<div class="inline">
 <input type="text" id="return-username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64">
-<p><button type="button" class="button" id="send-code">Email me a code</button></p>
+<button type="button" class="button" id="send-code">Email me a code</button>
+</div>
 <p id="sent-status" class="status" aria-live="polite"></p>
 <label class="field" for="return-code">The code</label>
+<div class="inline">
 <input type="text" id="return-code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16">
-<p><button type="button" class="button" id="check-code">Check the code</button></p>
+<button type="button" class="button" id="check-code">Check the code</button>
+</div>
 <p id="code-status" class="status" aria-live="polite"></p>
 </div>
 
