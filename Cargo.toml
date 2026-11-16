@@ -22,8 +22,15 @@ klenba-server = { path = "crates/klenba-server" }
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Our own code keeps file and line in backtraces but not the variables and types a
+# debugger needs: full debug info was seven tenths of every test binary, because every
+# generic of tokio, sqlx and the AWS SDK instantiated in our crates carried it, and a
+# version bump leaves a whole new set of binaries beside the old ones in `target/`.
+[profile.dev]
+debug = "line-tables-only"
+
 # Optimise dependencies (Argon2, BLAKE3, ChaCha20) even in dev and test builds so
-# the crypto-heavy test suite stays fast; our own code stays unoptimised for debugging.
+# the crypto-heavy test suite stays fast; our own code stays unoptimised.
 # Optimised code is little use in a debugger, so dependencies carry no debug info: it was
 # nine tenths of every test binary, and old binaries filled `target/` by the hundred GB.
 [profile.dev.package."*"]
