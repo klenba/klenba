@@ -368,11 +368,22 @@ project's owner releases, from the repository:
 
 1. Set the new version in `Cargo.toml` (`[workspace.package]`), build once so
    `Cargo.lock` follows, commit to `main` and push. Wait for CI to pass.
-2. Tag that commit with the version, and push the tag:
+2. Tag that commit with the version, signed, with the release notes as the tag's
+   message (its first line is the version, then a blank line, then the notes), and push
+   the tag. The tag comes first, never a GitHub release, which would make an unsigned
+   tag and announce the version before anything is published:
 
    ```sh
-   git tag v0.2.0
+   git tag -s v0.2.0
    git push origin v0.2.0
+   ```
+
+3. When the run CI starts for the tag has passed, make the GitHub release from the tag,
+   with its notes:
+
+   ```sh
+   gh release create v0.2.0 --verify-tag --title v0.2.0 \
+     --notes "$(git tag -l --format='%(contents:body)' v0.2.0)"
    ```
 
 CI then runs the whole suite on the tagged commit, and goes on only if it passes:
@@ -390,7 +401,7 @@ CI then runs the whole suite on the tagged commit, and goes on only if it passes
 6. Last, it updates the Homebrew formula in the GitHub tap `klenba/homebrew-klenba`.
 
 A release that fails part way can be finished: run its failed jobs again from the run's
-page on the forge. Each step overwrites what it publishes, so nothing is left half done.
+page on GitHub. Each step overwrites what it publishes, so nothing is left half done.
 
 To undo a bad Worker, roll it back to the version before (`npx wrangler rollback`), or
 release a fixed version. Package managers never move to an older version by themselves,
@@ -399,7 +410,7 @@ so a bad client is fixed by releasing a newer one.
 A deploy by hand (`npx wrangler deploy`) is for emergencies only: it ships whatever the
 checkout holds, which the next release then replaces.
 
-What a release needs set up once, on Cloudflare, GitHub and the forge, is in
+What a release needs set up once, on Cloudflare and GitHub, is in
 [release-setup.md](release-setup.md).
 
 ### What is deployed
