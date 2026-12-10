@@ -1,6 +1,6 @@
 # Issue tracker: OpenSpec
 
-Work for this repo is tracked as OpenSpec changes under `openspec/changes/`, not as Forgejo issues. One change is one issue: a directory `openspec/changes/<kebab-name>/` holding `proposal.md` (why and what), `design.md` (how), `specs/` (delta specs) and `tasks.md` (numbered checkbox tasks). Finished changes are archived to `openspec/changes/archive/YYYY-MM-DD-<kebab-name>/`.
+Work for this repo is tracked as OpenSpec changes under `openspec/changes/`, not as GitHub issues. One change is one issue: a directory `openspec/changes/<kebab-name>/` holding `proposal.md` (why and what), `design.md` (how), `specs/` (delta specs) and `tasks.md` (numbered checkbox tasks). Finished changes are archived to `openspec/changes/archive/YYYY-MM-DD-<kebab-name>/`.
 
 Use the OpenSpec skills rather than hand-rolling the files: `/opsx:propose` creates a change, `/opsx:update` revises one, `/opsx:apply` works through its tasks, `/opsx:archive` finishes it.
 
@@ -17,7 +17,7 @@ Use the OpenSpec skills rather than hand-rolling the files: `/opsx:propose` crea
 
 ## Pull requests as a triage surface
 
-**PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs on Forgejo as feature requests; `/triage` reads this flag.)_
+**PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs on GitHub as feature requests; `/triage` reads this flag.)_
 
 ## When a skill says "publish to the issue tracker"
 

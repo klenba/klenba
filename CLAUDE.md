@@ -6,7 +6,7 @@ klenba is a self-hosted, end-to-end-encrypted Dropbox alternative in Rust. Clien
 
 ## Commands
 
-The toolchain is pinned in `rust-toolchain.toml` (1.98.1). CI (`.forgejo/workflows/ci.yml`) runs, and expects clean:
+The toolchain is pinned in `rust-toolchain.toml` (1.98.1). CI (`.github/workflows/ci.yml`) runs, and expects clean:
 
 ```sh
 cargo fmt --check
@@ -93,7 +93,7 @@ Change the doc with the code.
 
 ### Issue tracker
 
-Work is tracked as OpenSpec changes under `openspec/changes/`, not Forgejo issues. See `docs/agents/issue-tracker.md`. The CLI runs through mise: `mise exec node@24.15.0 -- openspec <command>` (for example `validate <change> --strict`).
+Work is tracked as OpenSpec changes under `openspec/changes/`, not GitHub issues. See `docs/agents/issue-tracker.md`. The CLI runs through mise: `mise exec node@24.15.0 -- openspec <command>` (for example `validate <change> --strict`).
 
 ### Triage labels
 
