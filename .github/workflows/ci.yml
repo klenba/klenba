@@ -280,8 +280,24 @@ jobs:
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
 
-      - name: Test
-        run: cargo test --workspace
+      # The runner starts empty every time: crates and compiled dependencies come from a
+      # cache, restored, trimmed and saved as `check` does with its own.
+      - name: Restore the cargo cache
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/target/klenba
+          key: macos-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            macos-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - name: Build the tests
+        run: cargo test --workspace --no-run
 
       # klenba-rules is what a Cloudflare Worker would run, so it must keep building for
       # WebAssembly: with its default features, which leave out the server's axum.
@@ -289,6 +305,26 @@ jobs:
         run: |
           rustup target add wasm32-unknown-unknown
           cargo check -p klenba-rules --target wasm32-unknown-unknown
+
+      - name: Trim the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo clean -p klenba-core -p klenba-protocol -p klenba-rules -p klenba-server -p klenba-client
+
+      - name: Save the cargo cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/target/klenba
+          key: macos-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test
+        run: cargo test --workspace
 
   # The client for Linux, as static executables for x86_64 and aarch64 that run on any
   # distribution (packaging/build-linux.sh). On main, to catch a broken build before a
@@ -384,6 +420,21 @@ jobs:
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
 
+      # Crates and compiled dependencies, for both architectures, as build-linux keeps its.
+      - name: Restore the cache
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/target/klenba-release
+          key: macos-release-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            macos-release-${{ hashFiles('rust-toolchain.toml') }}-
+
       - name: Build
         run: packaging/build-macos.sh dist
 
@@ -394,6 +445,26 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 1
+
+      - name: Trim the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo clean --release -p klenba-core -p klenba-protocol -p klenba-client --target "$target"
+          done
+
+      - name: Save the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/target/klenba-release
+          key: macos-release-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
 
   # ---- A release: only for a version tag, after the whole suite (docs/server.md,
   # Releasing). In order: the Worker, then the downloads and repositories, then the
