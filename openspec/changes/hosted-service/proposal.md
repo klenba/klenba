@@ -1,5 +1,3 @@
-Status: needs-info
-
 # Proposal
 
 ## Why

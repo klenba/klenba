@@ -86,6 +86,7 @@ Change the doc with the code.
 ## Conventions
 
 - Commits are plain prose, with no co-author or AI attribution lines.
+- Work goes through draft PRs: branch from `main`, push, and open a draft PR whose body says `Closes #N` for its issue. Never merge it and never push to `main`: the owner marks it ready and merges. Only the owner pushes to `main` directly, for a release's version commit.
 - The workspace has 500+ native tests; run the affected crate's tests before the whole suite.
 - Before every push that changes code, run all of CI's checks above locally (format, clippy, `cargo test --workspace`, both wasm32 checks), plus `cargo test -p klenba-worker -- --ignored` when the Worker or a crate it is built from changed. Push only when every one passes. CI confirms; it is not where tests are first run. A push that changes only `docs/` needs `cargo test --workspace`, which checks the docs. Every push needs `cargo deny check`, since CI runs it whatever changed. The `pre-push` hook in `.githooks/` runs exactly this; enable it once per clone with `git config core.hooksPath .githooks`.
 
@@ -93,11 +94,11 @@ Change the doc with the code.
 
 ### Issue tracker
 
-Work is tracked as OpenSpec changes under `openspec/changes/`, not GitHub issues. See `docs/agents/issue-tracker.md`. The CLI runs through mise: `mise exec node@24.15.0 -- openspec <command>` (for example `validate <change> --strict`).
+Tickets are GitHub issues on the org project **klenba** (`github.com/orgs/klenba/projects/1`), one issue per OpenSpec change under `openspec/changes/`, which holds the content. Status runs Backlog → Ready → In progress → In review → Done, and nothing in Backlog is yours to start. Work only on an issue in Ready or one the owner names; claim it (In progress, and a comment naming the branch) before you branch, set In review when the draft PR is finished and CI is green, and never set Done yourself. See `docs/agents/issue-tracker.md`, which has the commands. The OpenSpec CLI runs through mise: `mise exec node@24.15.0 -- openspec <command>` (for example `validate <change> --strict`).
 
 ### Triage labels
 
-The five default triage labels, recorded as a `Status:` line in each change's `proposal.md`. See `docs/agents/triage-labels.md`.
+The five default triage labels, as GitHub labels on the issues. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
