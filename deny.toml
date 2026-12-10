@@ -21,6 +21,13 @@ ignore = [
     # restore opens only a database whose backup was authenticated with the backup key
     # (backup/restore.rs). Remove this once a sqlx release allows libsqlite3-sys 0.39.
     { id = "RUSTSEC-2026-0459", reason = "bundled SQLite; sqlx 0.9.0 caps libsqlite3-sys below the fix; only our own databases are opened" },
+    # Unmaintained, not vulnerable. klenba-client uses chrono itself (five files), and
+    # chrono-tz only in its tests; jiff, the advisory's suggested replacement, is already in
+    # the tree. The Workers' `worker` crate needs chrono too, in 0.8.7 and in 0.9.0, the
+    # newest release (checked 2026-12-10). Remove these once klenba-client is on jiff and
+    # `worker` no longer needs chrono.
+    { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained; klenba-client not yet on jiff, and worker 0.9 still needs it" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz: unmaintained; klenba-client's tests only" },
 ]
 
 [licenses]
