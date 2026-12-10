@@ -234,7 +234,9 @@ async fn log_with(text: &str) -> String {
 #[ignore = "needs Node.js and worker-build: run with --ignored"]
 async fn an_event_about_no_subscription_is_acknowledged_and_does_nothing() {
     assert_eq!(deliver(&event("customer.created", None)).await, 200);
-    assert_eq!(world().await["invites"].as_array().unwrap().len(), 0);
+    // The Worker returns straight after saying so. Not a count of every invite: the other
+    // tests make theirs on the same stand-in at the same time.
+    log_with("event evt_customer.created_none (customer.created) is about no subscription").await;
 }
 
 #[tokio::test]

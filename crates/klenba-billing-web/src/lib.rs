@@ -400,10 +400,14 @@ mod test_routes {
     };
     use worker::{Env, Response, Result};
 
-    /// Runs the record store's contract on the Worker's D1 database: 200 when it holds, 500
-    /// with what failed otherwise.
+    /// The contracts' own D1 database, which no other test writes to: each contract starts
+    /// from empty tables, while the webhook tests run beside them on `DB`.
+    const CONTRACTS: &str = "CONTRACTS";
+
+    /// Runs the record store's contract on D1: 200 when it holds, 500 with what failed
+    /// otherwise.
     pub async fn store_contract(env: &Env) -> Result<Response> {
-        let store = match D1Store::new(env, "DB") {
+        let store = match D1Store::new(env, CONTRACTS) {
             Ok(store) => store,
             Err(e) => return Response::error(e.to_string(), 500),
         };
@@ -413,10 +417,9 @@ mod test_routes {
         }
     }
 
-    /// Runs the codes' contract on the Worker's D1 database, as [`store_contract`] does the
-    /// records'.
+    /// Runs the codes' contract on D1, as [`store_contract`] does the records'.
     pub async fn codes_contract(env: &Env) -> Result<Response> {
-        let codes = match D1Codes::new(env, "DB") {
+        let codes = match D1Codes::new(env, CONTRACTS) {
             Ok(codes) => codes,
             Err(e) => return Response::error(e.to_string(), 500),
         };
@@ -426,9 +429,9 @@ mod test_routes {
         }
     }
 
-    /// Runs the pickups' contract on the Worker's D1 database.
+    /// Runs the pickups' contract on D1.
     pub async fn pickups_contract(env: &Env) -> Result<Response> {
-        let pickups = match D1Pickups::new(env, "DB") {
+        let pickups = match D1Pickups::new(env, CONTRACTS) {
             Ok(pickups) => pickups,
             Err(e) => return Response::error(e.to_string(), 500),
         };
@@ -438,9 +441,9 @@ mod test_routes {
         }
     }
 
-    /// Runs the name requests' contract on the Worker's D1 database.
+    /// Runs the name requests' contract on D1.
     pub async fn names_contract(env: &Env) -> Result<Response> {
-        let names = match D1Names::new(env, "DB") {
+        let names = match D1Names::new(env, CONTRACTS) {
             Ok(names) => names,
             Err(e) => return Response::error(e.to_string(), 500),
         };

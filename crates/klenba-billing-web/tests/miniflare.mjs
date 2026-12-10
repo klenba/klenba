@@ -4,8 +4,10 @@
 //
 //   node tests/miniflare.mjs <crate directory> <port, or 0 for any> <storage directory>
 //
-// It prints `ready on <url>` once it listens. The D1 database is the tests' own, made
-// with the migrations the deployed one is made with.
+// It prints `ready on <url>` once it listens. The D1 databases are the tests' own, made
+// with the migrations the deployed one is made with: `DB`, which the Worker uses, and
+// `CONTRACTS`, which only the stores' contracts use, so they start from empty tables
+// while the other tests write to `DB` beside them.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
@@ -197,7 +199,7 @@ const options = convertV4MiniflareOptions({
     { type: "CompiledWasm", path: `${crate}/build/index_bg.wasm` },
   ],
   compatibilityDate: "2025-09-01",
-  d1Databases: { DB: "klenba-billing-test" },
+  d1Databases: { DB: "klenba-billing-test", CONTRACTS: "klenba-billing-contracts" },
   bindings: {
     KLENBA_API_URL: worldUrl,
     KLENBA_PROVISIONING_TOKEN: PROVISIONING_TOKEN,
@@ -230,8 +232,11 @@ const statements = migration
   .split(";")
   .map((s) => s.trim())
   .filter((s) => s.length > 0);
-for (const statement of statements) {
-  await db.prepare(statement).run();
+const contracts = await mf.getD1Database("CONTRACTS", "billing");
+for (const database of [db, contracts]) {
+  for (const statement of statements) {
+    await database.prepare(statement).run();
+  }
 }
 
 console.log(`world on ${worldUrl}`);
