@@ -362,8 +362,11 @@ fn the_bundle_is_signed() {
     use std::process::Command;
 
     let w = world(true);
+    // This test's own executable, built like klenba's. A copy of a system one such as
+    // /usr/bin/true is arm64e on Apple silicon, which macOS may refuse to run once it is
+    // signed by anyone but Apple (GitHub's macos-15 runner kills it).
     let s = Setup {
-        exe: PathBuf::from("/usr/bin/true"),
+        exe: std::env::current_exe().unwrap(),
         ..setup(&w, Platform::MacOs)
     };
     let program = build_app(&s, &mut System).unwrap();
@@ -390,5 +393,7 @@ fn the_bundle_is_signed() {
         details.contains("Identifier=klenba.daemon") && details.contains("Info.plist entries="),
         "{details}"
     );
-    assert!(Command::new(&program).status().unwrap().success());
+    // `--list` only names the tests, so the copy exits at once instead of running them.
+    let ran = Command::new(&program).arg("--list").output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
 }
