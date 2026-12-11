@@ -121,6 +121,16 @@ mod tests {
         std::fs::create_dir_all(root.join(".klenba/tmp")).unwrap();
         std::fs::create_dir_all(root.join("docs")).unwrap();
         let mut watcher = Watcher::start(root).unwrap();
+        // FSEvents can report the folders just made after the watch has started, most
+        // often on a busy machine, so wait until it is quiet before testing for quiet.
+        for _ in 0..10 {
+            if within(&mut watcher, Duration::from_millis(500))
+                .await
+                .is_none()
+            {
+                break;
+            }
+        }
 
         std::fs::write(root.join(".klenba/tmp/dl-1234"), b"downloading").unwrap();
         assert_eq!(
