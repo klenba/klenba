@@ -327,6 +327,35 @@ async fn a_synced_folder_replaced_by_a_link_is_kept() {
     );
 }
 
+/// A file another computer creates below a path that is a link here is not written through
+/// the link, and so is not later read as deleted here (issue #7).
+#[tokio::test]
+async fn nothing_is_downloaded_below_a_link() {
+    let (_server, a, b) = two_computers().await;
+    let outside = tempfile::tempdir().unwrap();
+    b.mkdir("");
+    std::os::unix::fs::symlink(outside.path(), b.path("Projects")).unwrap();
+
+    a.write("Projects/a.txt", "a");
+    a.write("Projects/deep/b.txt", "b");
+    a.synced().await;
+    let theirs = a.tree();
+
+    for _ in 0..2 {
+        let report = b.sync().await.unwrap();
+        assert!(skipped(&report, "Projects/a.txt"), "{:?}", report.skipped);
+        assert!(skipped(&report, "Projects/deep"), "{:?}", report.skipped);
+        assert_eq!(report.deleted_there, 0);
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+    a.synced().await;
+    assert_eq!(a.tree(), theirs);
+
+    std::fs::remove_file(b.path("Projects")).unwrap();
+    b.synced().await;
+    assert_eq!(b.tree(), theirs);
+}
+
 /// A synced file renamed to a name another platform forbids is skipped under its new
 /// name, and kept under its old one on the server.
 #[tokio::test]
