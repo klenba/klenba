@@ -94,7 +94,7 @@ Change the doc with the code.
 
 ### Issue tracker
 
-Tickets are GitHub issues on the org project **klenba** (`github.com/orgs/klenba/projects/1`), one issue per OpenSpec change under `openspec/changes/`, which holds the content. Status runs Backlog → Ready → In progress → In review → Done, and nothing in Backlog is yours to start. Work only on an issue in Ready or one the owner names; claim it (In progress, and a comment naming the branch) before you branch, set In review when the draft PR is finished and CI is green, and never set Done yourself. See `docs/agents/issue-tracker.md`, which has the commands. The OpenSpec CLI runs through mise: `mise exec node@24.15.0 -- openspec <command>` (for example `validate <change> --strict`).
+Tickets are GitHub issues on the org project **klenba** (`github.com/orgs/klenba/projects/1`). The issue comes first; its OpenSpec change under `openspec/changes/` is created when the owner names the issue to work on, on the branch of its draft PR, and the work is iterated in the change. Status runs Backlog → Ready → In progress → In review → Done. Work only on the issue the owner names; claim it (In progress, and a comment naming the branch and the change) before you branch, set In review when the draft PR is finished and CI is green, and never set Done yourself. See `docs/agents/issue-tracker.md`, which has the commands. The OpenSpec CLI runs through mise: `mise exec node@24.15.0 -- openspec <command>` (for example `validate <change> --strict`).
 
 ### Triage labels
 
