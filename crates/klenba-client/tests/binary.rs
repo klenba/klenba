@@ -169,7 +169,9 @@ fn this_commit() -> String {
     let git = |args: &[&str]| {
         Command::new("git")
             .arg("-C")
-            .arg(env!("CARGO_MANIFEST_DIR"))
+            // The root, as the build script: with GIT_DIR set and no work tree, as in a git
+            // hook of a linked worktree, git takes this directory for the work tree.
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .args(args)
             .output()
             .ok()
