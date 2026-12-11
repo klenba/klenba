@@ -13,4 +13,4 @@
 ## 3. Integration
 
 - [x] 3.1 Run CI's checks locally (`CLAUDE.md`), and verify each passes.
-- [ ] 3.2 Archive the change with `/opsx:archive`, and verify `openspec/specs/sync-safety/spec.md` has the new requirement.
+- [x] 3.2 Archive the change with `/opsx:archive`, and verify `openspec/specs/sync-safety/spec.md` has the new requirement.
