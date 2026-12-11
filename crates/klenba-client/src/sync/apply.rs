@@ -78,6 +78,12 @@ fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+/// Whether every folder above `path` is a real folder, so that nothing placed at `path`
+/// goes through a symbolic link to somewhere outside the sync folder.
+fn parents_are_folders(root: &Path, path: &[String]) -> bool {
+    (1..path.len()).all(|n| is_folder(&disk_path(root, &path[..n])))
+}
+
 /// Moves `from` to `to` without ever replacing something at `to`: a file by linking it
 /// there first (which fails if the name is taken), a folder after checking.
 fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -309,7 +315,7 @@ impl Applier<'_> {
             DiskStep::Unstash { id, name, to } => {
                 let at = self.abs(&stash_slot(*id)).join(name);
                 let dest = self.abs(to);
-                let parent_ok = to.len() == 1 || is_folder(&self.abs(&to[..to.len() - 1]));
+                let parent_ok = parents_are_folders(self.root, to);
                 if !parent_ok || present(&dest) {
                     // Left stashed; put back at the end of the run.
                     out.skipped
@@ -339,6 +345,13 @@ impl Applier<'_> {
             DiskStep::Create { id, to } => {
                 let target = &plan.target[id];
                 let dest = self.abs(to);
+                if !parents_are_folders(self.root, to) {
+                    out.skipped.push(NotSynced::new(
+                        shown(to),
+                        "not downloaded, the folder it belongs in is not a folder here",
+                    ));
+                    return Ok(());
+                }
                 if present(&dest) {
                     out.skipped.push(NotSynced::new(
                         shown(to),
