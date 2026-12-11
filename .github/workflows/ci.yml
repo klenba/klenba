@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # A PR's branch runs once, as the pull request; main and version tags run as pushes.
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
 
 jobs:
